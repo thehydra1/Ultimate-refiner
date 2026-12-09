@@ -1,0 +1,14 @@
+[project]
+name = "ultimate-refiner"
+description = "Hydra's Refiner Nodes (Ultimate Refiner) - Unified 17-node Model Refiner, Hybrid Highres Fix, SDXL & DiT Regional Prompter Studio, Smart Loader, LoRA Stacker, Color & Lighting, and XY Benchmark suite for SDXL and Flow-Matching DiT models."
+version = "1.0.0"
+license = { text = "MIT" }
+
+[project.urls]
+Repository = "https://github.com/thehydra1/Ultimate-refiner"
+
+[tool.comfy]
+PublisherId = "thehydra1"
+DisplayName = "Hydra's Refiner Nodes (Ultimate Refiner)"
+Icon = ""
+web = "web"

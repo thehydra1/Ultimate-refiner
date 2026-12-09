@@ -1,0 +1,644 @@
+"""
+Ultimate Refiner - Smart Loader (`UltimateRefinerSmartLoader`)
+
+Unified Efficiency-style Model, LoRA Stack, Trigger Word, and Positive/Negative CLIP Loader
+for BOTH SDXL (EPS & V-Prediction ZSNR) and Flow-Matching DiT models (Anima, Flux, Qwen, Lumina, Wan, etc.):
+- SDXL mode: loads Checkpoint + optional V-Pred ZSNR + Baked/External VAE + Clip Skip.
+- DiT mode: loads Diffusion Model (UNETLoader + dtype) + Single/Dual CLIP (CLIPLoader/DualCLIPLoader) + VAE.
+- Accepts `LORA_STACK` from `Ultimate Refiner - LoRA Stacker` (1 wire) and optional `trigger_words_opt` STRING.
+- Applies LoRA weights to BOTH MODEL & CLIP *before* encoding Positive/Negative prompts, and cleanly
+  merges deduplicated LoRA trigger words without ever overwriting your Positive prompt box.
+"""
+
+import json
+import logging
+import os
+import struct
+from typing import Any, Callable, Dict, List, Optional, Tuple
+
+try:
+    from ..core.regional_engine import _load_lora_file_cached
+except ImportError:
+    from core.regional_engine import _load_lora_file_cached
+
+
+CATEGORY_NAME = "Hydra's Refiner Nodes"
+
+SMART_LOADER_SEARCH_ALIASES = [
+    "Hydra's Refiner Nodes",
+    "Hydras Refiner Nodes",
+    "Ultimate Refiner",
+    "Smart Loader",
+    "Efficient Loader",
+    "Efficiency Loader",
+    "Checkpoint Loader",
+    "DiT Loader",
+    "CLIP Text Encode",
+    "Prompt Encoder",
+]
+
+MODEL_MODES = [
+    "SDXL Checkpoint (All-in-One)",
+    "DiT / Separate Loaders (Anima, Flux, Qwen)",
+]
+
+SAMPLING_TYPES = [
+    "Auto (Checkpoint Default)",
+    "V-Prediction + ZSNR",
+    "EPS (Standard SDXL)",
+]
+
+CLIP_SKIP_MODES = [
+    "Auto (-2 SDXL / -1 Other)",
+    "-2 (SDXL / Pony / NoobAI / Illustrious)",
+    "-1 (None / Last Layer)",
+    "-3",
+    "-4",
+]
+
+WEIGHT_DTYPES = [
+    "default",
+    "fp8_e4m3fn",
+    "fp8_e4m3fn_fast",
+    "fp8_e5m2",
+]
+
+TRIGGER_WORD_MODES = [
+    "Prepend to Positive (Auto)",
+    "Append to Positive (Auto)",
+    "Off (Manual Only)",
+]
+
+_FALLBACK_CLIP_TYPES = [
+    "qwen_image",
+    "stable_diffusion",
+    "flux",
+    "sd3",
+    "lumina2",
+    "wan",
+    "cosmos",
+    "ltxv",
+    "hidream",
+    "hunyuan_image",
+]
+
+
+def _get_checkpoint_choices() -> List[str]:
+    try:
+        import folder_paths  # type: ignore
+
+        items = sorted(folder_paths.get_filename_list("checkpoints"))
+        return ["None"] + items if items else ["None"]
+    except Exception:
+        return ["None"]
+
+
+def _get_diffusion_model_choices() -> List[str]:
+    try:
+        import folder_paths  # type: ignore
+
+        items = sorted(folder_paths.get_filename_list("diffusion_models"))
+        return ["None"] + items if items else ["None"]
+    except Exception:
+        return ["None"]
+
+
+def _get_text_encoder_choices() -> List[str]:
+    try:
+        import folder_paths  # type: ignore
+
+        items = sorted(folder_paths.get_filename_list("text_encoders"))
+        return ["None"] + items if items else ["None"]
+    except Exception:
+        return ["None"]
+
+
+def _get_vae_choices() -> List[str]:
+    try:
+        import folder_paths  # type: ignore
+
+        items = sorted(folder_paths.get_filename_list("vae"))
+        return ["Baked VAE"] + items
+    except Exception:
+        return ["Baked VAE"]
+
+
+def _get_clip_type_choices() -> List[str]:
+    try:
+        import nodes as comfy_nodes  # type: ignore
+
+        types = list(comfy_nodes.CLIPLoader.INPUT_TYPES()["required"]["type"][0])
+        if types:
+            return types
+    except Exception:
+        pass
+    return list(_FALLBACK_CLIP_TYPES)
+
+
+def _read_safetensors_meta(file_path: Optional[str]) -> Dict[str, Any]:
+    if not file_path or not isinstance(file_path, str) or not os.path.isfile(file_path):
+        return {}
+    if not file_path.lower().endswith(".safetensors"):
+        return {}
+    try:
+        with open(file_path, "rb") as f:
+            raw_len = f.read(8)
+            if len(raw_len) < 8:
+                return {}
+            hlen = struct.unpack("<Q", raw_len)[0]
+            if hlen <= 0 or hlen > 32 * 1024 * 1024:
+                return {}
+            hdr = json.loads(f.read(hlen).decode("utf-8", errors="ignore"))
+        meta = hdr.get("__metadata__", {})
+        return meta if isinstance(meta, dict) else {}
+    except Exception:
+        return {}
+
+
+def resolve_smart_clip_skip(
+    clip_skip_setting: Any,
+    model: Any = None,
+    clip: Any = None,
+    ckpt_name: Optional[str] = None,
+    ckpt_path: Optional[str] = None,
+) -> int:
+    """
+    Resolves the effective negative `stop_at_clip_layer` integer for ComfyUI `CLIPSetLastLayer`:
+    - Explicit modes (`-1`, `-2`, `-3`, `-4`, or legacy ints `< 0`) return that exact negative layer.
+    - `Auto (-2 SDXL / -1 Other)` (or `0`):
+      1. Honors explicit `ss_clip_skip` / `clip_skip` in the checkpoint's `.safetensors` metadata if present.
+      2. Detects SDXL dual-encoder checkpoints (via `clip.cond_stage_model.clip_g`, `SDXL` class/config names,
+         or `modelspec.architecture`) and returns `-2`.
+      3. Falls back to `-1` for non-SDXL checkpoints (e.g. SD 1.5).
+    """
+    # Handle legacy integer values cleanly
+    if isinstance(clip_skip_setting, int) and not isinstance(clip_skip_setting, bool):
+        if clip_skip_setting < 0:
+            return int(clip_skip_setting)
+        # 0 -> Auto
+    else:
+        s = str(clip_skip_setting or "").strip()
+        if s.startswith("-"):
+            head = s.split()[0]
+            try:
+                return int(head)
+            except Exception:
+                pass
+        elif not s.lower().startswith("auto"):
+            try:
+                v = int(s)
+                if v < 0:
+                    return v
+            except Exception:
+                pass
+
+    # Auto mode: 1. Check checkpoint metadata header if accessible
+    full_path = ckpt_path
+    if not full_path and ckpt_name and ckpt_name != "None":
+        try:
+            import folder_paths  # type: ignore
+
+            full_path = folder_paths.get_full_path("checkpoints", ckpt_name)
+        except Exception:
+            full_path = None
+
+    meta = _read_safetensors_meta(full_path)
+    for k in ("ss_clip_skip", "clip_skip"):
+        val = meta.get(k)
+        if val is not None and str(val).strip() not in ("", "None", "null"):
+            try:
+                num = int(float(str(val).strip()))
+                if num > 0:
+                    return -num
+                if num < 0:
+                    return num
+            except Exception:
+                pass
+
+    # Auto mode: 2. Detect SDXL from live CLIP / MODEL objects or metadata architecture
+    is_sdxl = False
+    if clip is not None:
+        csm = getattr(clip, "cond_stage_model", None)
+        if csm is not None and hasattr(csm, "clip_g") and hasattr(csm, "clip_l"):
+            is_sdxl = True
+        elif "sdxl" in type(clip).__name__.lower() or (csm is not None and "sdxl" in type(csm).__name__.lower()):
+            is_sdxl = True
+
+    if not is_sdxl and model is not None:
+        inner = getattr(model, "model", None)
+        mcfg = getattr(inner, "model_config", None)
+        names = " ".join(
+            [
+                type(model).__name__,
+                type(inner).__name__ if inner is not None else "",
+                type(mcfg).__name__ if mcfg is not None else "",
+            ]
+        ).lower()
+        if "sdxl" in names:
+            is_sdxl = True
+
+    if not is_sdxl:
+        arch = str(meta.get("modelspec.architecture", "")).lower()
+        if "xl" in arch:
+            is_sdxl = True
+
+    if not is_sdxl and ckpt_name:
+        low_name = str(ckpt_name).lower()
+        if any(tok in low_name for tok in ("sdxl", "xl", "noobai", "illustrious", "pony")):
+            is_sdxl = True
+
+    return -2 if is_sdxl else -1
+
+
+def merge_prompt_with_triggers(
+    positive: str,
+    lora_stack: Optional[List[Dict[str, Any]]] = None,
+    extra_trigger_words: Optional[str] = None,
+    mode: str = "Prepend to Positive (Auto)",
+) -> str:
+    """
+    Merges trigger words from `lora_stack` and optional `extra_trigger_words` into `positive`
+    without overwriting the user's prompt and without duplicating tags already present.
+    """
+    base_pos = str(positive or "").strip()
+    if str(mode or "").startswith("Off"):
+        return base_pos
+
+    existing_tokens = {tok.strip().lower() for tok in base_pos.split(",") if tok.strip()}
+    new_triggers: List[str] = []
+    seen = set(existing_tokens)
+
+    def _collect(raw: Any):
+        if isinstance(raw, list):
+            for item in raw:
+                _collect(item)
+        elif isinstance(raw, str):
+            for part in raw.split(","):
+                clean = part.strip().strip(",;")
+                if not clean:
+                    continue
+                low = clean.lower()
+                if low not in seen:
+                    seen.add(low)
+                    new_triggers.append(clean)
+
+    if isinstance(lora_stack, (list, tuple)):
+        for entry in lora_stack:
+            if isinstance(entry, dict) and entry.get("enabled", True):
+                _collect(entry.get("trigger_words"))
+
+    if extra_trigger_words:
+        _collect(extra_trigger_words)
+
+    if not new_triggers:
+        return base_pos
+
+    trig_str = ", ".join(new_triggers)
+    if not base_pos:
+        return trig_str
+    if str(mode or "").startswith("Append"):
+        return f"{base_pos}, {trig_str}"
+    return f"{trig_str}, {base_pos}"
+
+
+class UltimateRefinerSmartLoader:
+    """
+    Ultimate Refiner - Smart Loader
+    All-in-one SDXL & DiT model loader, LoRA stack applier, trigger-word merger,
+    and Positive/Negative CLIP prompt encoder.
+    """
+
+    CATEGORY = CATEGORY_NAME
+    ESSENTIALS_CATEGORY = CATEGORY_NAME
+    SEARCH_ALIASES = SMART_LOADER_SEARCH_ALIASES
+    RETURN_TYPES = ("MODEL", "CLIP", "VAE", "CONDITIONING", "CONDITIONING")
+    RETURN_NAMES = ("MODEL", "CLIP", "VAE", "POSITIVE", "NEGATIVE")
+    FUNCTION = "load_and_encode"
+    DESCRIPTION = (
+        "All-in-one Smart Loader for SDXL (EPS & V-Pred ZSNR) and DiT models (Anima, Flux, Qwen, etc.). "
+        "Loads Model, CLIP, and VAE, applies an optional LORA_STACK before encoding, cleanly merges "
+        "LoRA trigger words without overwriting your prompt, and encodes both Positive and Negative conditioning."
+    )
+
+    @classmethod
+    def INPUT_TYPES(cls) -> Dict[str, Any]:
+        clip_types = _get_clip_type_choices()
+        default_clip_type = "qwen_image" if "qwen_image" in clip_types else clip_types[0]
+
+        return {
+            "required": {
+                "model_mode": (
+                    MODEL_MODES,
+                    {
+                        "default": MODEL_MODES[0],
+                        "tooltip": "Choose 'SDXL Checkpoint' for single-file SDXL/Illustrious/NoobAI/Pony checkpoints, or 'DiT / Separate Loaders' for Anima, Flux, Qwen, Lumina, and Wan.",
+                    },
+                ),
+                # --- SDXL Checkpoint Fields (hidden in DiT mode by smart_loader_ui.js) ---
+                "ckpt_name": (
+                    _get_checkpoint_choices(),
+                    {
+                        "default": "None",
+                        "tooltip": "SDXL / Illustrious / NoobAI / Pony checkpoint file (used in SDXL Checkpoint mode).",
+                    },
+                ),
+                "sampling_type": (
+                    SAMPLING_TYPES,
+                    {
+                        "default": SAMPLING_TYPES[0],
+                        "tooltip": "Checkpoint sampling mode: Auto uses checkpoint defaults; select 'V-Prediction + ZSNR' for V-Pred checkpoints without needing an extra ModelSamplingDiscrete node.",
+                    },
+                ),
+                "clip_skip": (
+                    CLIP_SKIP_MODES,
+                    {
+                        "default": CLIP_SKIP_MODES[0],
+                        "tooltip": "CLIP last layer: Auto selects -2 for SDXL / Illustrious / NoobAI / Pony checkpoints (or honors checkpoint metadata) and -1 for SD 1.5; or force -2 / -1 / -3 / -4 manually.",
+                    },
+                ),
+                # --- DiT Separate Loader Fields (hidden in SDXL mode by smart_loader_ui.js) ---
+                "unet_name": (
+                    _get_diffusion_model_choices(),
+                    {
+                        "default": "None",
+                        "tooltip": "Diffusion model / UNET file for DiT models (Anima, Flux, Qwen, Krea 2, etc.).",
+                    },
+                ),
+                "weight_dtype": (
+                    WEIGHT_DTYPES,
+                    {
+                        "default": "default",
+                        "tooltip": "Precision for DiT diffusion model loading (default, fp8_e4m3fn, fp8_e4m3fn_fast, fp8_e5m2).",
+                    },
+                ),
+                "clip_name": (
+                    _get_text_encoder_choices(),
+                    {
+                        "default": "None",
+                        "tooltip": "Primary text encoder / CLIP file for DiT models (e.g. Qwen 3 0.6B for Anima, T5/CLIP-L for Flux).",
+                    },
+                ),
+                "clip_name_2": (
+                    _get_text_encoder_choices(),
+                    {
+                        "default": "None",
+                        "tooltip": "Optional second text encoder for Dual-CLIP models (Flux / SD3). Leave 'None' for single-CLIP models like Anima/Qwen.",
+                    },
+                ),
+                "clip_type": (
+                    clip_types,
+                    {
+                        "default": default_clip_type,
+                        "tooltip": "ComfyUI CLIP loader architecture type (e.g. qwen_image for Anima, flux for Flux, sd3, lumina2, cosmos).",
+                    },
+                ),
+                # --- Shared VAE & Prompt Encoding Fields ---
+                "vae_name": (
+                    _get_vae_choices(),
+                    {
+                        "default": "Baked VAE",
+                        "tooltip": "Use 'Baked VAE' from your SDXL checkpoint, or pick an external VAE file (required for DiT / Separate Loaders mode).",
+                    },
+                ),
+                "trigger_word_mode": (
+                    TRIGGER_WORD_MODES,
+                    {
+                        "default": TRIGGER_WORD_MODES[0],
+                        "tooltip": "How to merge automatic LoRA trigger words (from lora_stack_opt / trigger_words_opt) into your Positive prompt without overwriting your text box.",
+                    },
+                ),
+                "positive": (
+                    "STRING",
+                    {
+                        "multiline": True,
+                        "dynamicPrompts": True,
+                        "default": "masterpiece, best quality, newest, safe",
+                        "tooltip": "Positive prompt text (encoded after LoRA CLIP weights and optional trigger words are applied).",
+                    },
+                ),
+                "negative": (
+                    "STRING",
+                    {
+                        "multiline": True,
+                        "dynamicPrompts": True,
+                        "default": "worst quality, bad quality, blurry, watermark, text, extra fingers, bad anatomy",
+                        "tooltip": "Negative prompt text.",
+                    },
+                ),
+            },
+            "optional": {
+                "lora_stack_opt": (
+                    "LORA_STACK",
+                    {
+                        "tooltip": "Optional LORA_STACK from Ultimate Refiner - LoRA Stacker. Applied to both MODEL and CLIP before prompt encoding, with trigger words merged automatically.",
+                    },
+                ),
+                "trigger_words_opt": (
+                    "STRING",
+                    {
+                        "forceInput": True,
+                        "tooltip": "Optional extra trigger words STRING to merge into Positive according to trigger_word_mode (never overwrites your Positive text box).",
+                    },
+                ),
+                "model_opt": (
+                    "MODEL",
+                    {"tooltip": "Optional pre-loaded MODEL override (skips checkpoint/UNET disk load while still applying LoRA Stack and encoding prompts)."},
+                ),
+                "clip_opt": (
+                    "CLIP",
+                    {"tooltip": "Optional pre-loaded CLIP override."},
+                ),
+                "vae_opt": (
+                    "VAE",
+                    {"tooltip": "Optional pre-loaded VAE override."},
+                ),
+            },
+        }
+
+    def load_and_encode(
+        self,
+        model_mode: str = MODEL_MODES[0],
+        ckpt_name: str = "None",
+        sampling_type: str = SAMPLING_TYPES[0],
+        clip_skip: Any = CLIP_SKIP_MODES[0],
+        unet_name: str = "None",
+        weight_dtype: str = "default",
+        clip_name: str = "None",
+        clip_name_2: str = "None",
+        clip_type: str = "qwen_image",
+        vae_name: str = "Baked VAE",
+        trigger_word_mode: str = TRIGGER_WORD_MODES[0],
+        positive: str = "",
+        negative: str = "",
+        lora_stack_opt: Optional[List[Dict[str, Any]]] = None,
+        trigger_words_opt: Optional[str] = None,
+        model_opt=None,
+        clip_opt=None,
+        vae_opt=None,
+        # Test dependency injection hooks
+        _ckpt_loader_fn: Optional[Callable] = None,
+        _unet_loader_fn: Optional[Callable] = None,
+        _clip_loader_fn: Optional[Callable] = None,
+        _dual_clip_loader_fn: Optional[Callable] = None,
+        _vae_loader_fn: Optional[Callable] = None,
+        _sampling_patch_fn: Optional[Callable] = None,
+        _clip_skip_fn: Optional[Callable] = None,
+        _lora_loader_fn: Optional[Callable] = None,
+        _encode_fn: Optional[Callable] = None,
+    ) -> Tuple[Any, Any, Any, Any, Any]:
+        is_dit_mode = str(model_mode or "").startswith("DiT")
+        model = model_opt
+        clip = clip_opt
+        vae = vae_opt
+
+        # 1. Load Model, CLIP, and VAE according to model_mode (respecting any *_opt overrides)
+        if not is_dit_mode:
+            if model is None or clip is None or (vae is None and vae_name == "Baked VAE"):
+                if not ckpt_name or ckpt_name == "None":
+                    if model is None:
+                        raise ValueError("Ultimate Refiner - Smart Loader: please select a checkpoint in ckpt_name (or wire model_opt).")
+                else:
+                    if _ckpt_loader_fn is not None:
+                        ld_m, ld_c, ld_v = _ckpt_loader_fn(ckpt_name)
+                    else:
+                        import nodes as comfy_nodes  # type: ignore
+
+                        ld_m, ld_c, ld_v = comfy_nodes.CheckpointLoaderSimple().load_checkpoint(ckpt_name)
+                    if model is None:
+                        model = ld_m
+                    if clip is None:
+                        clip = ld_c
+                    if vae is None and vae_name == "Baked VAE":
+                        vae = ld_v
+
+            # Optional external VAE override
+            if vae is None and vae_name and vae_name not in ("Baked VAE", "None"):
+                if _vae_loader_fn is not None:
+                    vae = _vae_loader_fn(vae_name)
+                else:
+                    import nodes as comfy_nodes  # type: ignore
+
+                    vae = comfy_nodes.VAELoader().load_vae(vae_name)[0]
+
+            # Optional V-Prediction + ZSNR or EPS sampling override
+            st = str(sampling_type or "")
+            if model is not None and not st.startswith("Auto"):
+                want_vpred = st.startswith("V-Pred")
+                samp_arg = "v_prediction" if want_vpred else "eps"
+                zsnr_arg = bool(want_vpred)
+                if _sampling_patch_fn is not None:
+                    model = _sampling_patch_fn(model, samp_arg, zsnr_arg)
+                else:
+                    from comfy_extras.nodes_model_advanced import ModelSamplingDiscrete  # type: ignore
+
+                    model = ModelSamplingDiscrete().patch(model, samp_arg, zsnr_arg)[0]
+
+            # Automatic or manual CLIP skip (-2 for SDXL / Illustrious / NoobAI / Pony, -1 for SD 1.5)
+            eff_clip_skip = resolve_smart_clip_skip(
+                clip_skip,
+                model=model,
+                clip=clip,
+                ckpt_name=ckpt_name,
+            )
+            if clip is not None and eff_clip_skip < -1:
+                if _clip_skip_fn is not None:
+                    clip = _clip_skip_fn(clip, eff_clip_skip)
+                else:
+                    import nodes as comfy_nodes  # type: ignore
+
+                    clip = comfy_nodes.CLIPSetLastLayer().set_last_layer(clip, eff_clip_skip)[0]
+        else:
+            # DiT / Separate Loaders mode
+            if model is None:
+                if not unet_name or unet_name == "None":
+                    raise ValueError("Ultimate Refiner - Smart Loader (DiT mode): please select a diffusion model in unet_name (or wire model_opt).")
+                if _unet_loader_fn is not None:
+                    model = _unet_loader_fn(unet_name, weight_dtype)
+                else:
+                    import nodes as comfy_nodes  # type: ignore
+
+                    model = comfy_nodes.UNETLoader().load_unet(unet_name, weight_dtype)[0]
+
+            if clip is None:
+                if not clip_name or clip_name == "None":
+                    raise ValueError("Ultimate Refiner - Smart Loader (DiT mode): please select a text encoder in clip_name (or wire clip_opt).")
+                use_dual = bool(clip_name_2 and clip_name_2 != "None")
+                if use_dual:
+                    if _dual_clip_loader_fn is not None:
+                        clip = _dual_clip_loader_fn(clip_name, clip_name_2, clip_type)
+                    else:
+                        import nodes as comfy_nodes  # type: ignore
+
+                        dual_types = comfy_nodes.DualCLIPLoader.INPUT_TYPES()["required"]["type"][0]
+                        eff_dual_type = clip_type if clip_type in dual_types else ("flux" if "flux" in dual_types else dual_types[0])
+                        clip = comfy_nodes.DualCLIPLoader().load_clip(clip_name, clip_name_2, eff_dual_type)[0]
+                else:
+                    if _clip_loader_fn is not None:
+                        clip = _clip_loader_fn(clip_name, clip_type)
+                    else:
+                        import nodes as comfy_nodes  # type: ignore
+
+                        clip = comfy_nodes.CLIPLoader().load_clip(clip_name, clip_type)[0]
+
+            if vae is None:
+                if not vae_name or vae_name in ("Baked VAE", "None"):
+                    raise ValueError("Ultimate Refiner - Smart Loader (DiT mode): please select an external VAE in vae_name (or wire vae_opt).")
+                if _vae_loader_fn is not None:
+                    vae = _vae_loader_fn(vae_name)
+                else:
+                    import nodes as comfy_nodes  # type: ignore
+
+                    vae = comfy_nodes.VAELoader().load_vae(vae_name)[0]
+
+        # 2. Apply LoRA Stack BEFORE prompt encoding so CLIP weights & model weights both take effect
+        if lora_stack_opt and model is not None:
+            for entry in lora_stack_opt:
+                if not isinstance(entry, dict) or not entry.get("enabled", True):
+                    continue
+                name = str(entry.get("name") or "").strip()
+                if not name or name.lower() == "none":
+                    continue
+                sm = float(entry.get("strength_model", 1.0))
+                sc = float(entry.get("strength_clip", sm)) if clip is not None else 0.0
+                if abs(sm) < 1e-6 and abs(sc) < 1e-6:
+                    continue
+
+                if _lora_loader_fn is not None:
+                    model, clip = _lora_loader_fn(model, clip, name, sm, sc)
+                    continue
+
+                lora = _load_lora_file_cached(name)
+                if lora is None:
+                    logging.warning("[Ultimate Refiner Smart Loader] Could not load LoRA '%s'; skipping.", name)
+                    continue
+                try:
+                    import comfy.sd  # type: ignore
+
+                    model, clip = comfy.sd.load_lora_for_models(model, clip, lora, sm, sc)
+                except Exception as exc:
+                    logging.warning("[Ultimate Refiner Smart Loader] Failed to apply LoRA '%s': %s", name, exc)
+
+        # 3. Merge LoRA + optional trigger words cleanly into Positive prompt (never overwrites user text!)
+        final_positive = merge_prompt_with_triggers(
+            positive=positive,
+            lora_stack=lora_stack_opt,
+            extra_trigger_words=trigger_words_opt,
+            mode=trigger_word_mode,
+        )
+        final_negative = str(negative or "")
+
+        # 4. Encode Positive & Negative conditioning
+        if clip is None:
+            raise ValueError("Ultimate Refiner - Smart Loader: CLIP is required to encode positive/negative prompts.")
+
+        if _encode_fn is not None:
+            pos_cond = _encode_fn(clip, final_positive)
+            neg_cond = _encode_fn(clip, final_negative)
+        else:
+            import nodes as comfy_nodes  # type: ignore
+
+            enc = comfy_nodes.CLIPTextEncode()
+            pos_cond = enc.encode(clip, final_positive)[0]
+            neg_cond = enc.encode(clip, final_negative)[0]
+
+        return (model, clip, vae, pos_cond, neg_cond)

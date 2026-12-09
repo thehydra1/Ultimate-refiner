@@ -1,0 +1,33 @@
+# Byte-compiled / optimized / DLL files
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Virtual environments
+.venv/
+venv/
+env/
+
+# IDE / OS metadata
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# Local rules, secrets & scratch files
+.env
+.env.*
+AGENTS.md
+GEMINI.md
+handover.md
+.agents/
+.agent/
+scratch/
+*.png
+*.jpg
+*.jpeg
+*.webp
+!docs/images/*.jpg
+!example_workflows/*.jpg
+web/regional_custom_presets.json
+

@@ -1,0 +1,627 @@
+{
+  "id": "c92606a7-9c45-50e0-89a2-445370f78a7c",
+  "revision": 0,
+  "last_node_id": 11,
+  "last_link_id": 11,
+  "nodes": [
+    {
+      "id": 1,
+      "type": "UltimateRefinerSmartLoader",
+      "pos": [
+        440,
+        100
+      ],
+      "size": [
+        430,
+        560
+      ],
+      "flags": {},
+      "order": 1,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "lora_stack_opt",
+          "type": "LORA_STACK",
+          "link": 1,
+          "shape": 7
+        },
+        {
+          "name": "trigger_words_opt",
+          "type": "STRING",
+          "link": null,
+          "shape": 7
+        },
+        {
+          "name": "model_opt",
+          "type": "MODEL",
+          "link": null,
+          "shape": 7
+        },
+        {
+          "name": "clip_opt",
+          "type": "CLIP",
+          "link": null,
+          "shape": 7
+        },
+        {
+          "name": "vae_opt",
+          "type": "VAE",
+          "link": null,
+          "shape": 7
+        }
+      ],
+      "outputs": [
+        {
+          "name": "MODEL",
+          "type": "MODEL",
+          "links": [
+            5
+          ],
+          "slot_index": 0
+        },
+        {
+          "name": "CLIP",
+          "type": "CLIP",
+          "links": [],
+          "slot_index": 1
+        },
+        {
+          "name": "VAE",
+          "type": "VAE",
+          "links": [
+            8
+          ],
+          "slot_index": 2
+        },
+        {
+          "name": "POSITIVE",
+          "type": "CONDITIONING",
+          "links": [
+            6
+          ],
+          "slot_index": 3
+        },
+        {
+          "name": "NEGATIVE",
+          "type": "CONDITIONING",
+          "links": [
+            7
+          ],
+          "slot_index": 4
+        }
+      ],
+      "title": "Ultimate Refiner - Smart Loader",
+      "properties": {
+        "Node name for S&R": "UltimateRefinerSmartLoader"
+      },
+      "widgets_values": [
+        "SDXL Checkpoint (All-in-One)",
+        "None",
+        "Auto (Checkpoint Default)",
+        "Auto (-2 SDXL / -1 Other)",
+        "None",
+        "default",
+        "None",
+        "None",
+        "qwen_image",
+        "Baked VAE",
+        "Prepend to Positive (Auto)",
+        "masterpiece, best quality, 1girl, detailed portrait, intricate outfit, dramatic twilight lighting, crisp eyes",
+        "worst quality, low quality, blurry, watermark, text, extra fingers, bad anatomy"
+      ],
+      "color": "#223344",
+      "bgcolor": "#1a2634"
+    },
+    {
+      "id": 2,
+      "type": "UltimateRefinerLoraStacker",
+      "pos": [
+        40,
+        100
+      ],
+      "size": [
+        360,
+        390
+      ],
+      "flags": {},
+      "order": 0,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "model",
+          "type": "MODEL",
+          "link": null,
+          "shape": 7
+        },
+        {
+          "name": "clip",
+          "type": "CLIP",
+          "link": null,
+          "shape": 7
+        }
+      ],
+      "outputs": [
+        {
+          "name": "MODEL",
+          "type": "MODEL",
+          "links": [],
+          "slot_index": 0
+        },
+        {
+          "name": "CLIP",
+          "type": "CLIP",
+          "links": [],
+          "slot_index": 1
+        },
+        {
+          "name": "LORA_STACK",
+          "type": "LORA_STACK",
+          "links": [
+            1
+          ],
+          "slot_index": 2
+        }
+      ],
+      "title": "Ultimate Refiner - LoRA Stacker",
+      "properties": {
+        "Node name for S&R": "UltimateRefinerLoraStacker"
+      },
+      "widgets_values": [
+        3,
+        1.0,
+        true,
+        true,
+        "None",
+        1.0,
+        1.0,
+        true,
+        "None",
+        1.0,
+        1.0,
+        true,
+        "None",
+        1.0,
+        1.0,
+        true,
+        "None",
+        1.0,
+        1.0,
+        true,
+        "None",
+        1.0,
+        1.0,
+        true,
+        "None",
+        1.0,
+        1.0,
+        true,
+        "None",
+        1.0,
+        1.0,
+        true,
+        "None",
+        1.0,
+        1.0,
+        true,
+        "None",
+        1.0,
+        1.0,
+        true,
+        "None",
+        1.0,
+        1.0
+      ]
+    },
+    {
+      "id": 3,
+      "type": "UltimateRefinerResolutionSelector",
+      "pos": [
+        40,
+        545
+      ],
+      "size": [
+        360,
+        260
+      ],
+      "flags": {},
+      "order": 2,
+      "mode": 0,
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "width",
+          "type": "INT",
+          "slot_index": 0,
+          "links": []
+        },
+        {
+          "name": "height",
+          "type": "INT",
+          "slot_index": 1,
+          "links": []
+        },
+        {
+          "name": "upscale_factor",
+          "type": "FLOAT",
+          "slot_index": 2,
+          "links": []
+        },
+        {
+          "name": "batch_size",
+          "type": "INT",
+          "slot_index": 3,
+          "links": []
+        },
+        {
+          "name": "empty_latent",
+          "type": "LATENT",
+          "slot_index": 4,
+          "links": [
+            9
+          ]
+        }
+      ],
+      "properties": {
+        "cnr_id": "ultimate-refiner",
+        "Node name for S&R": "UltimateRefinerResolutionSelector"
+      },
+      "widgets_values": [
+        832,
+        1216,
+        "5:8 portrait 832x1216",
+        "Off",
+        1.0,
+        1,
+        "SDXL / Standard (4ch, 8x)"
+      ],
+      "title": "Ultimate Refiner - Resolution Selector"
+    },
+    {
+      "id": 6,
+      "type": "Note",
+      "pos": [
+        440,
+        715
+      ],
+      "size": [
+        430,
+        210
+      ],
+      "flags": {},
+      "order": 5,
+      "mode": 0,
+      "inputs": [],
+      "outputs": [],
+      "properties": {
+        "cnr_id": "comfy-core",
+        "Node name for S&R": "Note"
+      },
+      "widgets_values": [
+        "\u2022 Keep seed = fixed inside XY Grid Benchmark so every panel starts from identical initial noise.\n\u2022 Configure steps, CFG, sampler, and scheduler in XY Grid Benchmark to match your checkpoint author's recommendations.\n\u2022 For V-Prediction checkpoints, set Smart Loader sampling_type = 'V-Prediction + ZSNR'."
+      ],
+      "title": "GUIDE \u2014 Running Fair Seed-Locked Benchmarks",
+      "color": "#432",
+      "bgcolor": "#653"
+    },
+    {
+      "id": 7,
+      "type": "UltimateRefinerXYGrid",
+      "pos": [
+        1002,
+        100
+      ],
+      "size": [
+        470,
+        560
+      ],
+      "flags": {},
+      "order": 6,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "model",
+          "type": "MODEL",
+          "link": 5
+        },
+        {
+          "name": "positive",
+          "type": "CONDITIONING",
+          "link": 6
+        },
+        {
+          "name": "negative",
+          "type": "CONDITIONING",
+          "link": 7
+        },
+        {
+          "name": "vae",
+          "type": "VAE",
+          "link": 8
+        },
+        {
+          "name": "latent_image",
+          "type": "LATENT",
+          "link": 9
+        }
+      ],
+      "outputs": [
+        {
+          "name": "XY_GRID_IMAGE",
+          "type": "IMAGE",
+          "slot_index": 0,
+          "links": [
+            10
+          ]
+        },
+        {
+          "name": "IMAGE_BATCH",
+          "type": "IMAGE",
+          "slot_index": 1,
+          "links": [
+            11
+          ]
+        },
+        {
+          "name": "BENCHMARK_REPORT",
+          "type": "STRING",
+          "slot_index": 2,
+          "links": []
+        }
+      ],
+      "properties": {
+        "cnr_id": "ultimate-refiner",
+        "Node name for S&R": "UltimateRefinerXYGrid"
+      },
+      "widgets_values": [
+        "SDXL",
+        "Style Tiers (Safe \u2014 No Ultra): Off vs Low vs Medium vs High",
+        "Anime",
+        "Medium",
+        "None (Full Effect on Upscale)",
+        "Preset Default",
+        "Preset Default",
+        "Preset Default (Standard)",
+        42,
+        "fixed",
+        28,
+        5.5,
+        "euler_ancestral",
+        "normal",
+        1.0
+      ],
+      "title": "Ultimate Refiner - XY Grid Benchmark",
+      "color": "#223447",
+      "bgcolor": "#2d4459"
+    },
+    {
+      "id": 8,
+      "type": "Note",
+      "pos": [
+        1002,
+        715
+      ],
+      "size": [
+        470,
+        215
+      ],
+      "flags": {},
+      "order": 7,
+      "mode": 0,
+      "inputs": [],
+      "outputs": [],
+      "properties": {
+        "cnr_id": "comfy-core",
+        "Node name for S&R": "Note"
+      },
+      "widgets_values": [
+        "\u2022 Style Tiers (Safe \u2014 No Ultra): Recommended starting test comparing Off -> Low -> Medium -> High.\n\u2022 Spectral 3-Band CFG Shootout: Compares anti-burn modes at higher CFG.\n\u2022 Creative Variety & Weirdness: Compares CADS pose variation and Weirdness framing shifts.\n\u2022 Split-Brain Timestep / FreeU Modes: Evaluates zero-pass depth and surface balance."
+      ],
+      "title": "GUIDE \u2014 Selecting a Benchmark Sweep",
+      "color": "#432",
+      "bgcolor": "#653"
+    },
+    {
+      "id": 9,
+      "type": "SaveImage",
+      "pos": [
+        1604,
+        100
+      ],
+      "size": [
+        410,
+        280
+      ],
+      "flags": {},
+      "order": 8,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "images",
+          "type": "IMAGE",
+          "link": 10
+        }
+      ],
+      "outputs": [],
+      "properties": {
+        "cnr_id": "comfy-core",
+        "Node name for S&R": "SaveImage"
+      },
+      "widgets_values": [
+        "UltimateRefiner_XY_Grid"
+      ],
+      "title": "Save Labeled XY Contact Sheet"
+    },
+    {
+      "id": 10,
+      "type": "PreviewImage",
+      "pos": [
+        1604,
+        435
+      ],
+      "size": [
+        410,
+        165
+      ],
+      "flags": {},
+      "order": 9,
+      "mode": 4,
+      "inputs": [
+        {
+          "name": "images",
+          "type": "IMAGE",
+          "link": 11
+        }
+      ],
+      "outputs": [],
+      "properties": {
+        "cnr_id": "comfy-core",
+        "Node name for S&R": "PreviewImage"
+      },
+      "widgets_values": [],
+      "title": "Optional Full-Res Frames (Bypassed \u2014 Ctrl+B)"
+    },
+    {
+      "id": 11,
+      "type": "Note",
+      "pos": [
+        1604,
+        655
+      ],
+      "size": [
+        410,
+        255
+      ],
+      "flags": {},
+      "order": 10,
+      "mode": 0,
+      "inputs": [],
+      "outputs": [],
+      "properties": {
+        "cnr_id": "comfy-core",
+        "Node name for S&R": "Note"
+      },
+      "widgets_values": [
+        "\u2022 To benchmark a DiT model, switch Smart Loader model_mode to 'DiT / Separate Loaders', match Resolution Selector latent_type, and set XY Grid target_architecture accordingly.\n\u2022 To XY-test external upscalers or multi-pass chains, use XY Pipeline Source + XY Grid Collector.\n\u2022 Runtime scales linearly with panel count (e.g., 4 panels = ~4x one generation)."
+      ],
+      "title": "GUIDE \u2014 Testing DiT Models or Upscalers",
+      "color": "#432",
+      "bgcolor": "#653"
+    }
+  ],
+  "links": [
+    [
+      1,
+      2,
+      2,
+      1,
+      0,
+      "LORA_STACK"
+    ],
+    [
+      5,
+      1,
+      0,
+      7,
+      0,
+      "MODEL"
+    ],
+    [
+      6,
+      1,
+      3,
+      7,
+      1,
+      "CONDITIONING"
+    ],
+    [
+      7,
+      1,
+      4,
+      7,
+      2,
+      "CONDITIONING"
+    ],
+    [
+      8,
+      1,
+      2,
+      7,
+      3,
+      "VAE"
+    ],
+    [
+      9,
+      3,
+      4,
+      7,
+      4,
+      "LATENT"
+    ],
+    [
+      10,
+      7,
+      0,
+      9,
+      0,
+      "IMAGE"
+    ],
+    [
+      11,
+      7,
+      1,
+      10,
+      0,
+      "IMAGE"
+    ]
+  ],
+  "groups": [
+    {
+      "title": "Step 1: Smart Loader, LoRAs & Resolution",
+      "bounding": [
+        4.0,
+        14.0,
+        902.0,
+        947.0
+      ],
+      "color": "#3f789e",
+      "font_size": 24,
+      "flags": {}
+    },
+    {
+      "title": "Step 2: 1-Node XY Benchmark Sweep",
+      "bounding": [
+        966.0,
+        14.0,
+        542.0,
+        952.0
+      ],
+      "color": "#4b8a5c",
+      "font_size": 24,
+      "flags": {}
+    },
+    {
+      "title": "Step 3: XY Contact Sheet Output",
+      "bounding": [
+        1568.0,
+        14.0,
+        482.0,
+        932.0
+      ],
+      "color": "#a36c3e",
+      "font_size": 24,
+      "flags": {}
+    }
+  ],
+  "config": {},
+  "extra": {
+    "ds": {
+      "scale": 0.62,
+      "offset": [
+        80,
+        120
+      ]
+    },
+    "workflowRendererVersion": "LG"
+  },
+  "version": 0.4
+}

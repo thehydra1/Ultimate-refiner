@@ -1,0 +1,320 @@
+"""
+Unit & Integration Tests for:
+1. Ultimate Refiner - LoRA Stacker (`UltimateRefinerLoraStacker`)
+2. Ultimate Refiner - Smart Loader (`UltimateRefinerSmartLoader`)
+"""
+
+import json
+import os
+import struct
+import tempfile
+import unittest
+
+import __init__ as pkg
+from nodes.lora_stacker_node import (
+    MAX_LORA_SLOTS,
+    UltimateRefinerLoraStacker,
+    extract_safetensors_trigger_words,
+)
+from nodes.smart_loader_node import (
+    CLIP_SKIP_MODES,
+    MODEL_MODES,
+    SAMPLING_TYPES,
+    TRIGGER_WORD_MODES,
+    UltimateRefinerSmartLoader,
+    merge_prompt_with_triggers,
+    resolve_smart_clip_skip,
+)
+
+
+def _write_mock_safetensors(path: str, metadata: dict) -> None:
+    header = {"__metadata__": metadata, "dummy": {"dtype": "F32", "shape": [1], "data_offsets": [0, 4]}}
+    header_bytes = json.dumps(header).encode("utf-8")
+    with open(path, "wb") as f:
+        f.write(struct.pack("<Q", len(header_bytes)))
+        f.write(header_bytes)
+        f.write(b"\x00\x00\x00\x00")
+
+
+class TestLoraStackerAndSmartLoader(unittest.TestCase):
+    def test_01_registration_and_schema(self):
+        self.assertIn("UltimateRefinerLoraStacker", pkg.NODE_CLASS_MAPPINGS)
+        self.assertIn("UltimateRefinerSmartLoader", pkg.NODE_CLASS_MAPPINGS)
+        self.assertEqual(
+            pkg.NODE_DISPLAY_NAME_MAPPINGS["UltimateRefinerLoraStacker"],
+            "Ultimate Refiner - LoRA Stacker",
+        )
+        self.assertEqual(
+            pkg.NODE_DISPLAY_NAME_MAPPINGS["UltimateRefinerSmartLoader"],
+            "Ultimate Refiner - Smart Loader",
+        )
+
+        # LoRA Stacker: model & clip are optional, returns (MODEL, CLIP, LORA_STACK)
+        ls_spec = UltimateRefinerLoraStacker.INPUT_TYPES()
+        self.assertEqual(UltimateRefinerLoraStacker.RETURN_TYPES, ("MODEL", "CLIP", "LORA_STACK"))
+        self.assertIn("model", ls_spec["optional"])
+        self.assertIn("clip", ls_spec["optional"])
+        for i in range(1, MAX_LORA_SLOTS + 1):
+            self.assertIn(f"lora_{i}_enabled", ls_spec["required"])
+            self.assertIn(f"lora_{i}_name", ls_spec["required"])
+            self.assertIn(f"lora_{i}_model_strength", ls_spec["required"])
+            self.assertIn(f"lora_{i}_clip_strength", ls_spec["required"])
+
+        # Smart Loader schema
+        sl_spec = UltimateRefinerSmartLoader.INPUT_TYPES()
+        self.assertEqual(
+            UltimateRefinerSmartLoader.RETURN_TYPES,
+            ("MODEL", "CLIP", "VAE", "CONDITIONING", "CONDITIONING"),
+        )
+        for k in ("model_mode", "ckpt_name", "sampling_type", "clip_skip", "unet_name", "clip_name", "clip_name_2", "clip_type", "vae_name", "trigger_word_mode", "positive", "negative"):
+            self.assertIn(k, sl_spec["required"])
+        self.assertIn("lora_stack_opt", sl_spec["optional"])
+        self.assertIn("trigger_words_opt", sl_spec["optional"])
+
+    def test_02_lora_stacker_standalone_and_stack_only_modes(self):
+        node = UltimateRefinerLoraStacker()
+        applied = []
+
+        def fake_loader(m, c, name, sm, sc):
+            applied.append((name, round(sm, 4), round(sc, 4), c is not None))
+            return (f"{m}+{name}({sm:.2f})", f"{c}+{name}({sc:.2f})" if c is not None else None)
+
+        # 1. Stack-only mode (model=None, clip=None -> feeds Smart Loader without loading tensors twice)
+        m_none, c_none, stack = node.apply_lora_stack(
+            lora_count=3,
+            global_strength=0.5,
+            link_clip_strength=True,
+            _lora_loader_fn=fake_loader,
+            lora_1_enabled=True,
+            lora_1_name="style_a.safetensors",
+            lora_1_model_strength=0.8,
+            lora_1_clip_strength=0.2,
+            lora_2_enabled=False,
+            lora_2_name="muted_b.safetensors",
+            lora_2_model_strength=1.0,
+            lora_3_enabled=True,
+            lora_3_name="char_c.safetensors",
+            lora_3_model_strength=1.0,
+            lora_4_enabled=True,
+            lora_4_name="hidden_d.safetensors",
+            lora_4_model_strength=1.0,
+        )
+        self.assertIsNone(m_none)
+        self.assertIsNone(c_none)
+        self.assertEqual(applied, [])  # No eager loading when model is None!
+        self.assertEqual(len(stack), 2)
+        self.assertEqual(stack[0]["name"], "style_a.safetensors")
+        self.assertAlmostEqual(stack[0]["strength_model"], 0.4)
+        self.assertAlmostEqual(stack[0]["strength_clip"], 0.4)
+        self.assertEqual(stack[1]["name"], "char_c.safetensors")
+        self.assertAlmostEqual(stack[1]["strength_model"], 0.5)
+
+        # 2. Standalone mode (model & clip wired, unlinked CLIP strength)
+        m_out, c_out, stack2 = node.apply_lora_stack(
+            model="M0",
+            clip="C0",
+            lora_count=1,
+            global_strength=1.0,
+            link_clip_strength=False,
+            _lora_loader_fn=fake_loader,
+            lora_1_enabled=True,
+            lora_1_name="split.safetensors",
+            lora_1_model_strength=0.9,
+            lora_1_clip_strength=0.35,
+        )
+        self.assertEqual(applied, [("split.safetensors", 0.9, 0.35, True)])
+        self.assertIn("split.safetensors", m_out)
+        self.assertIn("split.safetensors", c_out)
+        self.assertEqual(len(stack2), 1)
+
+        # 3. global_strength=0.0 bypasses stack cleanly
+        m_byp, c_byp, stack_byp = node.apply_lora_stack(
+            model="M0",
+            clip="C0",
+            lora_count=3,
+            global_strength=0.0,
+            _lora_loader_fn=fake_loader,
+            lora_1_enabled=True,
+            lora_1_name="style_a.safetensors",
+            lora_1_model_strength=1.0,
+        )
+        self.assertEqual((m_byp, c_byp, stack_byp), ("M0", "C0", []))
+
+    def test_03_trigger_word_extraction_and_smart_merging(self):
+        with tempfile.TemporaryDirectory() as td:
+            p1 = os.path.join(td, "explicit.safetensors")
+            _write_mock_safetensors(p1, {"modelspec.trigger_phrase": "cel_ink, bold_outline"})
+
+            p2 = os.path.join(td, "freq.safetensors")
+            _write_mock_safetensors(
+                p2,
+                {
+                    "ss_tag_frequency": json.dumps(
+                        {
+                            "10_ds": {
+                                "solo": 500,
+                                "masterpiece": 400,
+                                "cel_ink": 300,
+                                "velvet_shade": 250,
+                                "soft_rim": 120,
+                            }
+                        }
+                    )
+                },
+            )
+
+            self.assertEqual(extract_safetensors_trigger_words(p1), ["cel_ink", "bold_outline"])
+            self.assertEqual(extract_safetensors_trigger_words(p2), ["cel_ink", "velvet_shade", "soft_rim"])
+
+            stacker = UltimateRefinerLoraStacker()
+            path_map = {"explicit.safetensors": p1, "freq.safetensors": p2}
+            _, _, lora_stack = stacker.apply_lora_stack(
+                lora_count=2,
+                global_strength=1.0,
+                _resolve_path_fn=lambda n: path_map.get(n),
+                lora_1_enabled=True,
+                lora_1_name="explicit.safetensors",
+                lora_1_model_strength=0.8,
+                lora_2_enabled=True,
+                lora_2_name="freq.safetensors",
+                lora_2_model_strength=0.7,
+            )
+
+            # Prepend merges without overwriting user prompt and deduplicates existing tags (bold_outline)
+            merged_pre = merge_prompt_with_triggers(
+                positive="masterpiece, bold_outline, sunlit forest",
+                lora_stack=lora_stack,
+                extra_trigger_words="extra_tag, cel_ink",
+                mode=TRIGGER_WORD_MODES[0],
+            )
+            self.assertEqual(
+                merged_pre,
+                "cel_ink, velvet_shade, soft_rim, extra_tag, masterpiece, bold_outline, sunlit forest",
+            )
+
+            # Append mode
+            merged_app = merge_prompt_with_triggers(
+                positive="sunlit forest",
+                lora_stack=lora_stack,
+                mode=TRIGGER_WORD_MODES[1],
+            )
+            self.assertTrue(merged_app.startswith("sunlit forest, cel_ink"))
+
+            # Off mode leaves prompt 100% untouched
+            merged_off = merge_prompt_with_triggers(
+                positive="sunlit forest",
+                lora_stack=lora_stack,
+                extra_trigger_words="extra_tag",
+                mode=TRIGGER_WORD_MODES[2],
+            )
+            self.assertEqual(merged_off, "sunlit forest")
+
+    def test_04_smart_loader_sdxl_and_dit_end_to_end(self):
+        loader = UltimateRefinerSmartLoader()
+        events = []
+
+        # 1. SDXL Checkpoint + V-Pred ZSNR + Clip Skip -2 + LoRA Stack + Auto Trigger Prepend
+        stack = [
+            {"name": "style_x.safetensors", "strength_model": 0.85, "strength_clip": 0.85, "trigger_words": ["velvet_fur"], "enabled": True}
+        ]
+        m, c, v, pos, neg = loader.load_and_encode(
+            model_mode=MODEL_MODES[0],
+            ckpt_name="sdxl_vpred.safetensors",
+            sampling_type=SAMPLING_TYPES[1],  # V-Prediction + ZSNR
+            clip_skip=-2,
+            vae_name="Baked VAE",
+            trigger_word_mode=TRIGGER_WORD_MODES[0],
+            positive="masterpiece, fox, sunlit forest",
+            negative="worst quality, blurry",
+            lora_stack_opt=stack,
+            trigger_words_opt="starlight_aura",
+            _ckpt_loader_fn=lambda name: (f"CKPT_M({name})", f"CKPT_C({name})", f"CKPT_V({name})"),
+            _sampling_patch_fn=lambda model, samp, zsnr: (events.append(("samp", samp, zsnr)) or f"{model}[{samp},zsnr={zsnr}]"),
+            _clip_skip_fn=lambda clip, skip: (events.append(("skip", skip)) or f"{clip}[skip={skip}]"),
+            _lora_loader_fn=lambda model, clip, name, sm, sc: (events.append(("lora", name, sm, sc)) or (f"{model}+{name}", f"{clip}+{name}")),
+            _encode_fn=lambda clip, text: (clip, text),
+        )
+        self.assertIn("v_prediction,zsnr=True", m)
+        self.assertIn("+style_x.safetensors", m)
+        self.assertIn("skip=-2", c)
+        self.assertIn("+style_x.safetensors", c)
+        self.assertEqual(v, "CKPT_V(sdxl_vpred.safetensors)")
+        # Prompt encoded using LoRA-patched CLIP with deduplicated triggers prepended!
+        self.assertEqual(pos[0], c)
+        self.assertEqual(pos[1], "velvet_fur, starlight_aura, masterpiece, fox, sunlit forest")
+        self.assertEqual(neg[1], "worst quality, blurry")
+
+        # 2. DiT Separate Loaders mode (Single CLIP Anima + External VAE)
+        m2, c2, v2, pos2, neg2 = loader.load_and_encode(
+            model_mode=MODEL_MODES[1],
+            unet_name="anima_preview.safetensors",
+            weight_dtype="fp8_e4m3fn",
+            clip_name="qwen_3_06b.safetensors",
+            clip_name_2="None",
+            clip_type="qwen_image",
+            vae_name="qwen_image_vae.safetensors",
+            trigger_word_mode=TRIGGER_WORD_MODES[1],
+            positive="a fox in a sunlit forest",
+            negative="blurry",
+            lora_stack_opt=stack,
+            _unet_loader_fn=lambda name, dt: f"UNET({name},{dt})",
+            _clip_loader_fn=lambda name, ct: f"CLIP({name},{ct})",
+            _vae_loader_fn=lambda name: f"VAE({name})",
+            _lora_loader_fn=lambda model, clip, name, sm, sc: (f"{model}+{name}", f"{clip}+{name}"),
+            _encode_fn=lambda clip, text: (clip, text),
+        )
+        self.assertEqual(m2, "UNET(anima_preview.safetensors,fp8_e4m3fn)+style_x.safetensors")
+        self.assertEqual(c2, "CLIP(qwen_3_06b.safetensors,qwen_image)+style_x.safetensors")
+        self.assertEqual(v2, "VAE(qwen_image_vae.safetensors)")
+        self.assertEqual(pos2[1], "a fox in a sunlit forest, velvet_fur")
+
+        # 3. DiT Dual-CLIP mode (clip_name_2 != None)
+        m3, c3, v3, _, _ = loader.load_and_encode(
+            model_mode=MODEL_MODES[1],
+            unet_name="flux_dev.safetensors",
+            weight_dtype="default",
+            clip_name="clip_l.safetensors",
+            clip_name_2="t5xxl.safetensors",
+            clip_type="flux",
+            vae_name="ae.safetensors",
+            positive="test",
+            negative="",
+            _unet_loader_fn=lambda name, dt: f"UNET({name})",
+            _dual_clip_loader_fn=lambda c1, c2, ct: f"DUAL({c1},{c2},{ct})",
+            _vae_loader_fn=lambda name: f"VAE({name})",
+            _encode_fn=lambda clip, text: (clip, text),
+        )
+        self.assertEqual(c3, "DUAL(clip_l.safetensors,t5xxl.safetensors,flux)")
+
+    def test_05_smart_clip_skip_auto_detection_and_overrides(self):
+        # 1. Auto detects SDXL via dual clip_g + clip_l -> -2
+        class _SDXLClip:
+            cond_stage_model = type("CSM", (), {"clip_g": object(), "clip_l": object()})()
+
+        class _SD15Clip:
+            cond_stage_model = type("CSM", (), {"clip_l": object()})()
+
+        self.assertEqual(resolve_smart_clip_skip(CLIP_SKIP_MODES[0], clip=_SDXLClip()), -2)
+        self.assertEqual(resolve_smart_clip_skip(CLIP_SKIP_MODES[0], clip=_SD15Clip(), ckpt_name="v1-5-pruned.safetensors"), -1)
+        self.assertEqual(resolve_smart_clip_skip(CLIP_SKIP_MODES[0], ckpt_name="NoobAI-XL-v1.1.safetensors"), -2)
+
+        # 2. Explicit safetensors metadata ss_clip_skip / modelspec.architecture honored
+        with tempfile.TemporaryDirectory() as td:
+            p_meta = os.path.join(td, "custom_skip.safetensors")
+            _write_mock_safetensors(p_meta, {"ss_clip_skip": "3"})
+            self.assertEqual(resolve_smart_clip_skip(CLIP_SKIP_MODES[0], ckpt_path=p_meta), -3)
+
+            p_xl = os.path.join(td, "generic_name.safetensors")
+            _write_mock_safetensors(p_xl, {"modelspec.architecture": "stable-diffusion-xl-v1-base"})
+            self.assertEqual(resolve_smart_clip_skip(CLIP_SKIP_MODES[0], ckpt_path=p_xl), -2)
+
+        # 3. Manual modes & legacy integers
+        self.assertEqual(resolve_smart_clip_skip("-1 (None / Last Layer)", clip=_SDXLClip()), -1)
+        self.assertEqual(resolve_smart_clip_skip("-2 (SDXL / Pony / NoobAI / Illustrious)", clip=_SD15Clip()), -2)
+        self.assertEqual(resolve_smart_clip_skip("-3"), -3)
+        self.assertEqual(resolve_smart_clip_skip(-2), -2)
+        self.assertEqual(resolve_smart_clip_skip(-1), -1)
+
+
+if __name__ == "__main__":
+    unittest.main()
