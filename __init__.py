@@ -5,7 +5,10 @@ Smart Loader, LoRA Stacker, GPU Color & Lighting, and XY Benchmark Suite for SDX
 and Flow-Matching DiT models (Krea 2 RAW / Turbo, Flux 1 / Flux 2, Qwen-Image, Anima, Lumina 2, SD3.5, Wan).
 """
 
+import os
+
 try:
+    from .core.template_routes import register_workflow_template_routes
     from .nodes.mega_enhancer_node import (
         SDXLMegaEnhancerSimple,
         SDXLMegaEnhancerAdvanced,
@@ -40,6 +43,7 @@ try:
         UltimateRefinerSmartLoader,
     )
 except ImportError:
+    from core.template_routes import register_workflow_template_routes
     from nodes.mega_enhancer_node import (
         SDXLMegaEnhancerSimple,
         SDXLMegaEnhancerAdvanced,
@@ -115,6 +119,8 @@ NODE_DISPLAY_NAME_MAPPINGS = {
 }
 
 WEB_DIRECTORY = "./web"
+
+register_workflow_template_routes(os.path.dirname(os.path.abspath(__file__)))
 
 __all__ = [
     "NODE_CLASS_MAPPINGS",

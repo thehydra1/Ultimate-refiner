@@ -1850,6 +1850,111 @@ class TestUltimateRefiner(unittest.TestCase):
         referenced_docs = {r for r in all_img_refs if r.startswith("docs/images/")}
         self.assertEqual(on_disk_docs, referenced_docs, "docs/images/ should match README.md + WALKTHROUGH.md references with zero orphan images")
 
+    def test_27_workflow_template_routes_and_space_folder_compat(self):
+        """
+        Verifies `core/template_routes.py` serves all 5 `.json` templates and `.jpg` thumbnails
+        with HTTP 200 across space/apostrophe custom-node folder names (`Ultimate Refiner`,
+        `Hydra's Refiner Nodes`, `Ultimate-refiner`), blocks path traversal, and sorts
+        ext4 unsorted `/workflow_templates` responses naturally (`1_..` -> `5_..`).
+        """
+        import asyncio
+        import json
+        import urllib.parse
+        import urllib.request
+        from aiohttp import web
+        from core.template_routes import attach_workflow_template_routes
+
+        repo_root = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+        wf_dir = os.path.join(repo_root, "example_workflows")
+
+        def _sync_http_get(url: str):
+            try:
+                with urllib.request.urlopen(url) as resp:
+                    return resp.status, resp.read()
+            except urllib.error.HTTPError as err:
+                return err.code, b""
+
+        async def _verify_all():
+            for mod_name in ("Ultimate Refiner", "Hydra's Refiner Nodes", "Ultimate-refiner"):
+                app = web.Application()
+                routes = web.RouteTableDef()
+
+                @routes.get("/workflow_templates")
+                async def _mock_templates(_req):
+                    return web.json_response(
+                        {
+                            mod_name: [
+                                "4_SDXL_Regional_Prompter_Double_Highres_Fix",
+                                "2_DiT_Simple_and_Hybrid_Highres_Fix",
+                                "3_XY_Benchmark_Model_Tester",
+                                "5_DiT_Regional_Prompter_Highres_Fix",
+                                "1_SDXL_Simple_and_Hybrid_Highres_Fix",
+                            ],
+                            "other_node": ["z_wf", "a_wf"],
+                        }
+                    )
+
+                attached = attach_workflow_template_routes(routes, app, mod_name, wf_dir)
+                self.assertTrue(attached)
+                self.assertFalse(attach_workflow_template_routes(routes, app, mod_name, wf_dir))
+
+                # Mirror ComfyUI server.py route registration order: web.static first, then /api + root routes
+                app.add_routes([web.static("/api/workflow_templates/" + mod_name, wf_dir)])
+                api_routes = web.RouteTableDef()
+                for route in routes:
+                    if isinstance(route, web.RouteDef):
+                        api_routes.route(route.method, "/api" + route.path)(route.handler, **route.kwargs)
+                app.add_routes(api_routes)
+                app.add_routes(routes)
+
+                runner = web.AppRunner(app)
+                await runner.setup()
+                site = web.TCPSite(runner, "127.0.0.1", 0)
+                await site.start()
+                port = site._server.sockets[0].getsockname()[1]
+                try:
+                    # 1. Natural 1..5 sorting on /api/workflow_templates without touching other_node
+                    st_list, raw_list = await asyncio.to_thread(
+                        _sync_http_get, f"http://127.0.0.1:{port}/api/workflow_templates"
+                    )
+                    self.assertEqual(st_list, 200)
+                    parsed = json.loads(raw_list.decode("utf-8"))
+                    self.assertEqual(
+                        parsed[mod_name],
+                        [
+                            "1_SDXL_Simple_and_Hybrid_Highres_Fix",
+                            "2_DiT_Simple_and_Hybrid_Highres_Fix",
+                            "3_XY_Benchmark_Model_Tester",
+                            "4_SDXL_Regional_Prompter_Double_Highres_Fix",
+                            "5_DiT_Regional_Prompter_Highres_Fix",
+                        ],
+                    )
+                    self.assertEqual(parsed["other_node"], ["z_wf", "a_wf"])
+
+                    # 2. All 5 .jpg thumbnails and .json workflows serve 200 OK under browser & full percent-encoding
+                    for enc_mod in (urllib.parse.quote(mod_name, safe="'"), urllib.parse.quote(mod_name, safe="")):
+                        for wf_stem in parsed[mod_name]:
+                            for ext in (".jpg", ".json"):
+                                st_asset, body = await asyncio.to_thread(
+                                    _sync_http_get,
+                                    f"http://127.0.0.1:{port}/api/workflow_templates/{enc_mod}/{wf_stem}{ext}",
+                                )
+                                self.assertEqual(st_asset, 200, f"Failed {mod_name} -> {wf_stem}{ext}")
+                                self.assertGreater(len(body), 10_000)
+
+                    # 3. Path traversal / non-template files return 404
+                    enc_full = urllib.parse.quote(mod_name, safe="")
+                    for bad in ("..%2F__init__.py", "__init__.py"):
+                        st_bad, _ = await asyncio.to_thread(
+                            _sync_http_get,
+                            f"http://127.0.0.1:{port}/api/workflow_templates/{enc_full}/{bad}",
+                        )
+                        self.assertEqual(st_bad, 404)
+                finally:
+                    await runner.cleanup()
+
+        asyncio.run(_verify_all())
+
 
 if __name__ == "__main__":
     unittest.main()
