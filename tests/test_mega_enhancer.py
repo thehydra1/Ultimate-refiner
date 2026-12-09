@@ -1796,6 +1796,7 @@ class TestUltimateRefiner(unittest.TestCase):
         scan_dirs = ["core", "nodes", os.path.join("web", "js"), "example_workflows"]
         scan_files = [
             os.path.join(repo_root, "README.md"),
+            os.path.join(repo_root, "WALKTHROUGH.md"),
             os.path.join(repo_root, "pyproject.toml"),
             os.path.join(repo_root, "__init__.py"),
         ]
@@ -1822,24 +1823,32 @@ class TestUltimateRefiner(unittest.TestCase):
             self.assertTrue(os.path.isfile(thumb), f"Missing workflow thumbnail: {thumb}")
             self.assertGreater(os.path.getsize(thumb), 10_000, f"Workflow thumbnail too small: {thumb}")
 
-        # 4. Verify every image referenced in README.md exists (>10 KB) and zero orphan docs/images/*.jpg files remain
+        # 4. Verify every image referenced in README.md & WALKTHROUGH.md exists (>10 KB) and zero orphan docs/images/* files remain
         readme_path = os.path.join(repo_root, "README.md")
+        walkthrough_path = os.path.join(repo_root, "WALKTHROUGH.md")
+        self.assertTrue(os.path.isfile(walkthrough_path), "WALKTHROUGH.md must exist in repository root")
         with open(readme_path, "r", encoding="utf-8") as fh:
             readme_txt = fh.read()
-        self.assertIsNone(
-            re.search(r"\\text\{[^}]*_[^}]*\}", readme_txt),
-            "GitHub MathJax breaks on underscores inside \\text{...}; use subscripts instead",
-        )
-        img_refs = set(re.findall(r"(?:docs/images|example_workflows)/[^\s\)\"']+\.(?:jpg|jpeg|png)", readme_txt))
-        self.assertGreaterEqual(len(img_refs), 19, "README.md should reference the curated high-impact visual showcase suite")
-        for rel_img in sorted(img_refs):
+        with open(walkthrough_path, "r", encoding="utf-8") as fh:
+            walkthrough_txt = fh.read()
+        for doc_name, doc_txt in (("README.md", readme_txt), ("WALKTHROUGH.md", walkthrough_txt)):
+            self.assertIsNone(
+                re.search(r"\\text\{[^}]*_[^}]*\}", doc_txt),
+                f"GitHub MathJax breaks on underscores inside \\text{{...}} in {doc_name}; use subscripts instead",
+            )
+        readme_imgs = set(re.findall(r"(?:docs/images|example_workflows)/[^\s\)\"']+\.(?:jpg|jpeg|png)", readme_txt))
+        walkthrough_imgs = set(re.findall(r"(?:docs/images|example_workflows)/[^\s\)\"']+\.(?:jpg|jpeg|png)", walkthrough_txt))
+        self.assertGreaterEqual(len(readme_imgs), 19, "README.md should reference the curated high-impact visual showcase suite")
+        self.assertGreaterEqual(len(walkthrough_imgs), 3, "WALKTHROUGH.md should include annotated visual UI guide images")
+        all_img_refs = readme_imgs | walkthrough_imgs
+        for rel_img in sorted(all_img_refs):
             abs_img = os.path.join(repo_root, rel_img.replace("/", os.sep))
-            self.assertTrue(os.path.isfile(abs_img), f"README image missing: {rel_img}")
-            self.assertGreater(os.path.getsize(abs_img), 10_000, f"README image suspiciously small: {rel_img}")
+            self.assertTrue(os.path.isfile(abs_img), f"Doc image missing: {rel_img}")
+            self.assertGreater(os.path.getsize(abs_img), 10_000, f"Doc image suspiciously small: {rel_img}")
         docs_img_dir = os.path.join(repo_root, "docs", "images")
         on_disk_docs = {f"docs/images/{f}" for f in os.listdir(docs_img_dir) if f.lower().endswith((".jpg", ".jpeg", ".png"))}
-        referenced_docs = {r for r in img_refs if r.startswith("docs/images/")}
-        self.assertEqual(on_disk_docs, referenced_docs, "docs/images/ should match README.md references with zero orphan images")
+        referenced_docs = {r for r in all_img_refs if r.startswith("docs/images/")}
+        self.assertEqual(on_disk_docs, referenced_docs, "docs/images/ should match README.md + WALKTHROUGH.md references with zero orphan images")
 
 
 if __name__ == "__main__":

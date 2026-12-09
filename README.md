@@ -16,6 +16,9 @@ Supports **SDXL / Illustrious / NoobAI / Pony / Photoreal** (EPS & V-Prediction 
 
 Instead of chaining half a dozen competing nodes (Detail Daemon, FreeU, PAG, CADS, Rescale CFG, Color Match, and tiled upscalers) and tuning step overlaps by hand, **Ultimate Refiner** coordinates step-windowed model steering, **Spectral 3-Band CFG**, whole-canvas **Hybrid Highres Fix**, an interactive **Regional Prompter Studio** (with isolated per-region LoRAs), and **~10 ms GPU Retinex grading** in one cohesive suite.
 
+> [!TIP]
+> **New to Ultimate Refiner?** Read the **[Step-by-Step Visual Walkthrough (`WALKTHROUGH.md`)](WALKTHROUGH.md)** for a plain-English starter guide covering which template to open first, annotated UI diagrams, the Regional Studio `model` vs. `clean_model` wiring rule, and quick-fix recipes.
+
 ---
 
 ## Installation
@@ -356,6 +359,8 @@ Every showcase image in this repository was generated locally in ComfyUI with fi
 ---
 
 ## Troubleshooting & Bug Reports
+
+For full node-by-node wiring diagrams, Regional Prompter Studio tutorials, and V-Pred / DiT setup recipes, see **[`WALKTHROUGH.md`](WALKTHROUGH.md)**.
 
 | Symptom | Fix |
 | :--- | :--- |
