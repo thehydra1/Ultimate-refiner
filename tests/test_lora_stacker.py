@@ -23,7 +23,9 @@ from nodes.smart_loader_node import (
     TORCH_COMPILE_MODES,
     TRIGGER_WORD_MODES,
     UltimateRefinerSmartLoader,
+    _get_cached_checkpoint,
     apply_cached_torch_compile,
+    clear_smart_loader_caches,
     merge_prompt_with_triggers,
     normalize_lora_stack_entries,
     resolve_smart_clip_skip,
@@ -432,6 +434,43 @@ class TestLoraStackerAndSmartLoader(unittest.TestCase):
         img_5d = torch.rand(1, 1, 64, 64, 3, dtype=torch.float32)
         out_5d = _upscale_with_optional_model(img_5d, target_w=80, target_h=80, upscale_model=None)
         self.assertEqual(tuple(out_5d.shape), (1, 80, 80, 3))
+
+    def test_08_smart_loader_one_slot_ckpt_cache_preserves_base_model_and_evicts_on_switch(self):
+        clear_smart_loader_caches()
+        loads = []
+
+        class _CloneableModel:
+            def __init__(self, base):
+                self.model = base
+
+            def clone(self):
+                return _CloneableModel(self.model)
+
+        class _CloneableClip:
+            def __init__(self, tag):
+                self.tag = tag
+
+            def clone(self):
+                return _CloneableClip(self.tag)
+
+        def fake_disk_load(name):
+            loads.append(name)
+            return (_CloneableModel(object()), _CloneableClip(name), f"VAE({name})")
+
+        m1, c1, v1 = _get_cached_checkpoint("3wolf.safetensors", fake_disk_load)
+        m2, c2, v2 = _get_cached_checkpoint("3wolf.safetensors", fake_disk_load)
+        # Same checkpoint -> 1 disk load, distinct clones sharing the exact same BaseModel for torch.compile cache!
+        self.assertEqual(loads, ["3wolf.safetensors"])
+        self.assertIsNot(m1, m2)
+        self.assertIs(m1.model, m2.model)
+        self.assertIsNot(c1, c2)
+        self.assertEqual(v1, v2)
+
+        # Switching checkpoint evicts old entry and loads the new one once
+        m3, _, _ = _get_cached_checkpoint("noobai.safetensors", fake_disk_load)
+        self.assertEqual(loads, ["3wolf.safetensors", "noobai.safetensors"])
+        self.assertIsNot(m1.model, m3.model)
+        clear_smart_loader_caches()
 
 
 if __name__ == "__main__":

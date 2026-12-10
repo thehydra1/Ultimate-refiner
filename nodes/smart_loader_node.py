@@ -81,6 +81,65 @@ _UR_COMPILE_KEY = "ur_torch_compile"
 _COMPILED_MODEL_CACHE: "weakref.WeakKeyDictionary[Any, Dict[Tuple[Any, ...], Any]]" = weakref.WeakKeyDictionary()
 _COMPILED_VAE_CACHE: "weakref.WeakKeyDictionary[Any, Any]" = weakref.WeakKeyDictionary()
 
+# 1-slot in-memory loader caches (max 1 active entry per loader type so switching checkpoints
+# immediately drops the previous model with zero VRAM leak, while editing prompts or LoRAs
+# reuses the exact same BaseModel object — avoiding disk reloads AND preserving torch.compile!).
+_SMART_LOADER_CACHE: Dict[str, Tuple[Any, Any]] = {}
+
+
+def clear_smart_loader_caches() -> None:
+    _SMART_LOADER_CACHE.clear()
+
+
+def _clone_if_possible(obj: Any) -> Any:
+    if obj is not None and hasattr(obj, "clone") and callable(obj.clone):
+        try:
+            return obj.clone()
+        except Exception:
+            return obj
+    return obj
+
+
+def _get_cached_checkpoint(ckpt_name: str, loader_fn: Callable[[str], Tuple[Any, Any, Any]]) -> Tuple[Any, Any, Any]:
+    key = ("ckpt", str(ckpt_name))
+    cached = _SMART_LOADER_CACHE.get("ckpt")
+    if cached is not None and cached[0] == key:
+        ld_m, ld_c, ld_v = cached[1]
+        return _clone_if_possible(ld_m), _clone_if_possible(ld_c), ld_v
+    loaded = loader_fn(ckpt_name)
+    _SMART_LOADER_CACHE["ckpt"] = (key, loaded)
+    ld_m, ld_c, ld_v = loaded
+    return _clone_if_possible(ld_m), _clone_if_possible(ld_c), ld_v
+
+
+def _get_cached_unet(unet_name: str, weight_dtype: str, loader_fn: Callable[[str, str], Any]) -> Any:
+    key = ("unet", str(unet_name), str(weight_dtype))
+    cached = _SMART_LOADER_CACHE.get("unet")
+    if cached is not None and cached[0] == key:
+        return _clone_if_possible(cached[1])
+    loaded = loader_fn(unet_name, weight_dtype)
+    _SMART_LOADER_CACHE["unet"] = (key, loaded)
+    return _clone_if_possible(loaded)
+
+
+def _get_cached_clip(cache_key: Tuple[Any, ...], loader_fn: Callable[[], Any]) -> Any:
+    cached = _SMART_LOADER_CACHE.get("clip")
+    if cached is not None and cached[0] == cache_key:
+        return _clone_if_possible(cached[1])
+    loaded = loader_fn()
+    _SMART_LOADER_CACHE["clip"] = (cache_key, loaded)
+    return _clone_if_possible(loaded)
+
+
+def _get_cached_vae(vae_name: str, loader_fn: Callable[[str], Any]) -> Any:
+    key = ("vae", str(vae_name))
+    cached = _SMART_LOADER_CACHE.get("vae")
+    if cached is not None and cached[0] == key:
+        return cached[1]
+    loaded = loader_fn(vae_name)
+    _SMART_LOADER_CACHE["vae"] = (key, loaded)
+    return loaded
+
 
 def _skip_transformer_options_guards(guard_entries):
     return [("transformer_options" not in entry.name) for entry in guard_entries]
@@ -733,7 +792,10 @@ class UltimateRefinerSmartLoader:
                     else:
                         import nodes as comfy_nodes  # type: ignore
 
-                        ld_m, ld_c, ld_v = comfy_nodes.CheckpointLoaderSimple().load_checkpoint(ckpt_name)
+                        ld_m, ld_c, ld_v = _get_cached_checkpoint(
+                            ckpt_name,
+                            lambda name: comfy_nodes.CheckpointLoaderSimple().load_checkpoint(name),
+                        )
                     if model is None:
                         model = ld_m
                     if clip is None:
@@ -748,7 +810,10 @@ class UltimateRefinerSmartLoader:
                 else:
                     import nodes as comfy_nodes  # type: ignore
 
-                    vae = comfy_nodes.VAELoader().load_vae(vae_name)[0]
+                    vae = _get_cached_vae(
+                        vae_name,
+                        lambda name: comfy_nodes.VAELoader().load_vae(name)[0],
+                    )
 
             # Optional V-Prediction + ZSNR or EPS sampling override
             st = str(sampling_type or "")
@@ -787,7 +852,11 @@ class UltimateRefinerSmartLoader:
                 else:
                     import nodes as comfy_nodes  # type: ignore
 
-                    model = comfy_nodes.UNETLoader().load_unet(unet_name, weight_dtype)[0]
+                    model = _get_cached_unet(
+                        unet_name,
+                        weight_dtype,
+                        lambda name, dt: comfy_nodes.UNETLoader().load_unet(name, dt)[0],
+                    )
 
             if clip is None:
                 if not clip_name or clip_name == "None":
@@ -801,14 +870,20 @@ class UltimateRefinerSmartLoader:
 
                         dual_types = comfy_nodes.DualCLIPLoader.INPUT_TYPES()["required"]["type"][0]
                         eff_dual_type = clip_type if clip_type in dual_types else ("flux" if "flux" in dual_types else dual_types[0])
-                        clip = comfy_nodes.DualCLIPLoader().load_clip(clip_name, clip_name_2, eff_dual_type)[0]
+                        clip = _get_cached_clip(
+                            ("dual_clip", str(clip_name), str(clip_name_2), str(eff_dual_type)),
+                            lambda: comfy_nodes.DualCLIPLoader().load_clip(clip_name, clip_name_2, eff_dual_type)[0],
+                        )
                 else:
                     if _clip_loader_fn is not None:
                         clip = _clip_loader_fn(clip_name, clip_type)
                     else:
                         import nodes as comfy_nodes  # type: ignore
 
-                        clip = comfy_nodes.CLIPLoader().load_clip(clip_name, clip_type)[0]
+                        clip = _get_cached_clip(
+                            ("clip", str(clip_name), str(clip_type)),
+                            lambda: comfy_nodes.CLIPLoader().load_clip(clip_name, clip_type)[0],
+                        )
 
             if vae is None:
                 if not vae_name or vae_name in ("Baked VAE", "None"):
@@ -818,7 +893,10 @@ class UltimateRefinerSmartLoader:
                 else:
                     import nodes as comfy_nodes  # type: ignore
 
-                    vae = comfy_nodes.VAELoader().load_vae(vae_name)[0]
+                    vae = _get_cached_vae(
+                        vae_name,
+                        lambda name: comfy_nodes.VAELoader().load_vae(name)[0],
+                    )
 
         # 1.5 Optional LoRA-safe cached torch.compile (runs BEFORE LoRA patching & caches per BaseModel!)
         if model is not None:
