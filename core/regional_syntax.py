@@ -101,13 +101,13 @@ LAYOUT_TEMPLATES: Dict[str, List[Dict[str, Any]]] = {
         {"name": "Bottom-Right", "shape": "rect", "rect": {"x": 0.5, "y": 0.5, "w": 0.5, "h": 0.5}, "cutout": False},
     ],
     "Center Subject + Background (Cutout)": [
-        {"name": "Background", "shape": "rect", "rect": {"x": 0.0, "y": 0.0, "w": 1.0, "h": 1.0}, "cutout": False, "feather": 0.04},
-        {"name": "Center Subject", "shape": "rect", "rect": {"x": 0.25, "y": 0.12, "w": 0.50, "h": 0.82}, "cutout": True, "feather": 0.07},
+        {"name": "Background", "shape": "rect", "rect": {"x": 0.0, "y": 0.0, "w": 1.0, "h": 1.0}, "cutout": False, "feather": 0.06},
+        {"name": "Center Subject", "shape": "rect", "rect": {"x": 0.25, "y": 0.12, "w": 0.50, "h": 0.82}, "cutout": True, "feather": 0.10},
     ],
     "Two Subjects + Background (Cutout)": [
-        {"name": "Background", "shape": "rect", "rect": {"x": 0.0, "y": 0.0, "w": 1.0, "h": 1.0}, "cutout": False, "feather": 0.04},
-        {"name": "Left Character", "shape": "rect", "rect": {"x": 0.06, "y": 0.14, "w": 0.41, "h": 0.82}, "cutout": True, "feather": 0.07},
-        {"name": "Right Character", "shape": "rect", "rect": {"x": 0.53, "y": 0.14, "w": 0.41, "h": 0.82}, "cutout": True, "feather": 0.07},
+        {"name": "Background", "shape": "rect", "rect": {"x": 0.0, "y": 0.0, "w": 1.0, "h": 1.0}, "cutout": False, "feather": 0.06},
+        {"name": "Left Character", "shape": "rect", "rect": {"x": 0.06, "y": 0.14, "w": 0.41, "h": 0.82}, "cutout": True, "feather": 0.10},
+        {"name": "Right Character", "shape": "rect", "rect": {"x": 0.53, "y": 0.14, "w": 0.41, "h": 0.82}, "cutout": True, "feather": 0.10},
     ],
     "Golden Ratio (Left Focus)": [
         {"name": "Main Focus (Left)", "shape": "rect", "rect": {"x": 0.0, "y": 0.0, "w": 0.618, "h": 1.0}, "cutout": False},
@@ -146,8 +146,8 @@ def make_default_studio_state(width: int = 1024, height: int = 1024) -> Dict[str
         "base_background_prompt": "",
         "inheritance_mode": INHERITANCE_MODES[0],
         "base_weight": 0.25,
-        "anti_bleed_strength": 0.55,
-        "anti_bleed_end": 0.65,
+        "anti_bleed_strength": 0.0,
+        "anti_bleed_end": 0.35,
         "smooth_release_width": 0.12,
         "global_loras": [],
         "regions": [r1, r2],
@@ -259,8 +259,8 @@ def parse_studio_state(raw_json: str | Dict[str, Any]) -> Dict[str, Any]:
     mode = str(data.get("inheritance_mode", INHERITANCE_MODES[0]))
     out["inheritance_mode"] = mode if mode in INHERITANCE_MODES else INHERITANCE_MODES[0]
     out["base_weight"] = float(max(0.0, min(2.0, float(data.get("base_weight", 0.25)))))
-    out["anti_bleed_strength"] = float(max(0.0, min(1.0, float(data.get("anti_bleed_strength", 0.30)))))
-    out["anti_bleed_end"] = float(max(0.0, min(1.0, float(data.get("anti_bleed_end", 0.45)))))
+    out["anti_bleed_strength"] = float(max(0.0, min(1.0, float(data.get("anti_bleed_strength", 0.0)))))
+    out["anti_bleed_end"] = float(max(0.0, min(1.0, float(data.get("anti_bleed_end", 0.35)))))
     out["smooth_release_width"] = float(max(0.0, min(0.5, float(data.get("smooth_release_width", 0.12)))))
     out["global_loras"] = sanitize_lora_list(data.get("global_loras"))
 

@@ -420,18 +420,18 @@ class TestRegionalPrompter(unittest.TestCase):
             "n_heads": 4,
             "dim_head": 8,
             "original_shape": [2, 4, 128, 128],
-            "sigmas": torch.tensor([13.0]),  # Early step -> strong anti-bleed
+            "sigmas": torch.tensor([6.0]),  # Past 5% warmup -> active gentle symmetric anti-bleed
             "cond_or_uncond": [0, 1],
         }
         out = attn1_replace(q, k, v, extra)
         cond_grid = out[0].view(h_s, w_s, 32)
         uncond_grid = out[1].view(h_s, w_s, 32)
 
-        # Cond left half should heavily favor Left values (0:16) over Right values (16:32)!
-        self.assertGreater(cond_grid[:, :4, 0:16].mean().item(), 0.90)
-        self.assertLess(cond_grid[:, :4, 16:32].mean().item(), 0.10)
-        # Uncond pass is untouched -> 50/50 uniform mix
-        self.assertAlmostEqual(uncond_grid[:, :4, 0:16].mean().item(), 0.5, places=3)
+        # Both cond and uncond get identical symmetric dampening (prevents CFG neon explosion!)
+        # and left half strongly favors Left values (0:16) over Right values (16:32)
+        self.assertGreater(cond_grid[:, :4, 0:16].mean().item(), 0.85)
+        self.assertLess(cond_grid[:, :4, 16:32].mean().item(), 0.15)
+        self.assertTrue(torch.allclose(cond_grid, uncond_grid, atol=1e-4))
 
         # Verify SDXLMegaEnhancerSimple chains cleanly on top of the patched regional model!
         enhancer = SDXLMegaEnhancerSimple()
@@ -611,13 +611,37 @@ class TestRegionalPrompter(unittest.TestCase):
         self.assertEqual(plan["positive"][1][1]["hooks"].name, "char_alice.safetensors")
         self.assertEqual(len(plan["hooked_fingerprints"]), 1)
 
-    def test_11_encoder_decoder_split_and_64x64_antibleed(self):
+    def test_11_symmetric_bottleneck_antibleed_and_background_exclusion(self):
+        # 1. Verify default anti_bleed_strength is 0.0 (pure attn2 coupling -> zero seams & fastest)
+        default_st = make_default_studio_state(width=1024, height=1024)
+        self.assertEqual(default_st["anti_bleed_strength"], 0.0)
+
+        # 2. When explicitly enabled (> 0), verify:
+        #    (a) 64x64 detail layers (L=4096 > 1024) stay 100% unblocked so lineart/lighting never seam
+        #    (b) 5% initial warmup stays unblocked for unified global composition
+        #    (c) Semantic bottleneck layers (L <= 1024) apply symmetric cond+uncond dampening
+        #    (d) Full-canvas Background regions in Cutout layouts are excluded (no glowing phantom boxes!)
         state = make_default_studio_state(width=1024, height=1024)
         state["anti_bleed_strength"] = 0.65
-        state["anti_bleed_end"] = 0.70
+        state["anti_bleed_end"] = 0.50
         state["smooth_release_width"] = 0.10
-        state["regions"][0].update({"positive": "RED_WIZARD", "feather": 0.0})
-        state["regions"][1].update({"positive": "BLUE_KNIGHT", "feather": 0.0})
+        state["regions"] = [
+            {
+                "id": "r0", "name": "Background", "enabled": True, "solo": False,
+                "shape": "rect", "rect": {"x": 0.0, "y": 0.0, "w": 1.0, "h": 1.0},
+                "positive": "park scenery", "feather": 0.0, "cutout": False,
+            },
+            {
+                "id": "r1", "name": "Left Character", "enabled": True, "solo": False,
+                "shape": "rect", "rect": {"x": 0.0, "y": 0.25, "w": 0.5, "h": 0.75},
+                "positive": "RED_WIZARD", "feather": 0.0, "cutout": True,
+            },
+            {
+                "id": "r2", "name": "Right Character", "enabled": True, "solo": False,
+                "shape": "rect", "rect": {"x": 0.5, "y": 0.25, "w": 0.5, "h": 0.75},
+                "positive": "BLUE_KNIGHT", "feather": 0.0, "cutout": True,
+            },
+        ]
 
         clip = MockCLIP(dim=32)
         model = MockModelPatcher()
@@ -628,61 +652,55 @@ class TestRegionalPrompter(unittest.TestCase):
         self.assertIn(("output", 3), attn1_map)
         self.assertIn(("middle", 0), attn1_map)
 
-        # Construct Q=K=V where left-half tokens carry +1.0 and right-half tokens carry -1.0
-        # so unblocked self-attention mixes them toward ~0.0, whereas strong anti-bleed keeps
-        # left-half near +1.0 and right-half near -1.0!
-        h_s, w_s = 64, 64  # SDXL 64x64 detail block (L = 4096 <= 4608)
+        # (a) 64x64 detail block (L=4096 > 1024) MUST pass through unblocked (~0.0 mix)
+        h_s, w_s = 64, 64
         L = h_s * w_s
         q = torch.zeros((2, L, 16), dtype=torch.float32)
         v = torch.zeros((2, L, 16), dtype=torch.float32)
         left_cols = torch.arange(L) % w_s < (w_s // 2)
-        right_cols = ~left_cols
         v[:, left_cols, :] = 1.0
-        v[:, right_cols, :] = -1.0
-
-        # 1) Decoder 64x64 (`output`, 3) at t = 0.0 (sigma = 14.6) -> FULL isolation on cond, native on uncond!
-        extra_dec = {
+        v[:, ~left_cols, :] = -1.0
+        extra_64 = {
             "n_heads": 4,
-            "sigmas": torch.tensor([14.6]),
+            "sigmas": torch.tensor([5.0]),
             "original_shape": [2, 4, 128, 128],
             "cond_or_uncond": [0, 1],
             "block": ("output", 3),
         }
-        out_dec = attn1_map[("output", 3)](q, q, v, extra_dec)
-        # Cond (idx 0): strongly isolated -> left > +0.95, right < -0.95
-        self.assertGreater(out_dec[0, left_cols].mean().item(), 0.95)
-        self.assertLess(out_dec[0, right_cols].mean().item(), -0.95)
-        # Uncond (idx 1): untouched -> mixes equally to ~0.0
-        self.assertAlmostEqual(out_dec[1, left_cols].mean().item(), 0.0, places=3)
+        out_64 = attn1_map[("output", 3)](q, q, v, extra_64)
+        self.assertAlmostEqual(out_64[0, left_cols].mean().item(), 0.0, places=3)
 
-        # 2) Encoder/Bottleneck (`middle`, 0) at t = 0.0 (5% layout warmup) -> unblocked (~0.0) for seamless layout!
+        # (b) 16x16 bottleneck at t = 0.0 (5% layout warmup) -> unblocked (~0.0)
         h_c, w_c = 16, 16
         Lc = h_c * w_c
         qc = torch.zeros((2, Lc, 16), dtype=torch.float32)
         vc = torch.zeros((2, Lc, 16), dtype=torch.float32)
-        lc = torch.arange(Lc) % w_c < (w_c // 2)
-        vc[:, lc, :] = 1.0
-        vc[:, ~lc, :] = -1.0
-        extra_mid_t0 = {
+        grid_v = vc.view(2, h_c, w_c, 16)
+        grid_v[:, 4:, :8, :] = 1.0    # Left Character (+1)
+        grid_v[:, 4:, 8:, :] = -1.0   # Right Character (-1)
+        grid_v[:, :4, :, :] = 0.0     # Top Background strip (0)
+
+        extra_t0 = {
             "n_heads": 4,
             "sigmas": torch.tensor([14.6]),
             "original_shape": [2, 4, 64, 64],
             "cond_or_uncond": [0, 1],
             "block": ("middle", 0),
         }
-        out_mid_t0 = attn1_map[("middle", 0)](qc, qc, vc, extra_mid_t0)
-        self.assertAlmostEqual(out_mid_t0[0, lc].mean().item(), 0.0, places=3)
+        out_t0 = attn1_map[("middle", 0)](qc, qc, vc, extra_t0)
+        self.assertAlmostEqual(out_t0[0].view(h_c, w_c, 16)[4:, :8].mean().item(), 0.0, places=3)
 
-        # 3) At mid-step (t ~ 0.25, sigma ~ 4.5), middle has gentle 0.35x isolation while decoder stays stronger!
-        extra_mid_t25 = dict(extra_mid_t0, sigmas=torch.tensor([4.5]))
-        extra_out0_t25 = dict(extra_mid_t0, sigmas=torch.tensor([4.5]), block=("output", 0))
-        out_mid_t25 = attn1_map[("middle", 0)](qc, qc, vc, extra_mid_t25)
-        out_dec0_t25 = attn1_map[("output", 0)](qc, qc, vc, extra_out0_t25)
-        mid_sep = out_mid_t25[0, lc].mean().item()
-        dec_sep = out_dec0_t25[0, lc].mean().item()
-        self.assertGreater(mid_sep, 0.50)
-        self.assertGreater(dec_sep, mid_sep)
-        self.assertGreater(dec_sep, 0.95)
+        # (c) At mid-step (t ~ 0.25, sigma ~ 4.5): Left & Right isolate symmetrically on BOTH cond & uncond,
+        # while Background <-> Character attention remains UNBLOCKED (zero phantom box wall!)
+        extra_t25 = dict(extra_t0, sigmas=torch.tensor([4.5]))
+        out_t25 = attn1_map[("middle", 0)](qc, qc, vc, extra_t25)
+        cond_g = out_t25[0].view(h_c, w_c, 16)
+        uncond_g = out_t25[1].view(h_c, w_c, 16)
+        self.assertGreater(cond_g[4:, :8].mean().item(), 0.35)
+        self.assertLess(cond_g[4:, 8:].mean().item(), -0.35)
+        self.assertTrue(torch.allclose(cond_g, uncond_g, atol=1e-4))
+        # Background strip sees balanced left (+1) + right (-1) -> stays ~0.0 (unwalled!)
+        self.assertAlmostEqual(cond_g[:4, :].mean().item(), 0.0, places=3)
 
 
 if __name__ == "__main__":

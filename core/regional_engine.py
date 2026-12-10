@@ -736,8 +736,31 @@ def apply_regional_attention_patch(
 
     base_weight = float(studio_state.get("base_weight", 0.25))
     smooth_release_width = float(studio_state.get("smooth_release_width", 0.12))
-    anti_bleed_strength = float(studio_state.get("anti_bleed_strength", 0.30))
-    anti_bleed_end = float(studio_state.get("anti_bleed_end", 0.45))
+    anti_bleed_strength = float(studio_state.get("anti_bleed_strength", 0.0))
+    anti_bleed_end = float(studio_state.get("anti_bleed_end", 0.35))
+
+    # Identify foreground subject regions eligible for anti-bleed isolation.
+    # Full-canvas Background regions (e.g. [0,0,1,1] with cutout=False in "Two Subjects + Background")
+    # must NEVER be walled off from foreground subjects, otherwise self-attention draws glowing
+    # rectangular "phantom boxes" around every character!
+    def _is_full_canvas_bg_region(reg: Dict[str, Any]) -> bool:
+        if reg.get("cutout", False):
+            return False
+        name_low = str(reg.get("name") or "").strip().lower()
+        rect = reg.get("rect") if isinstance(reg.get("rect"), dict) else {}
+        area = float(rect.get("w", 0.0)) * float(rect.get("h", 0.0))
+        if reg.get("shape", "rect") == "rect" and area >= 0.85:
+            return True
+        if name_low in ("background", "bg", "base background") and area >= 0.70:
+            return True
+        return False
+
+    non_bg_indices = {i for i, r in enumerate(active_regions) if not _is_full_canvas_bg_region(r)}
+    # Only exclude full-canvas background regions when at least 2 foreground regions exist
+    if len(non_bg_indices) >= 2:
+        ab_eligible_indices = non_bg_indices
+    else:
+        ab_eligible_indices = set(range(len(active_regions))) if len(non_bg_indices) == 0 else set()
 
     sigma_max, sigma_min = _get_model_sigma_bounds(m, is_flow_matching=False)
 
@@ -992,50 +1015,30 @@ def apply_regional_attention_patch(
 
             heads = int(extra_options["n_heads"])
             batch_size, seq_len, _ = q.shape
-            # Cover BOTH bottleneck (32x32 / 38x26) AND SDXL detail self-attention layers (64x64 / 76x52, <= 4608 tokens, ~30 MB)
-            # where hair strands, eye color, and clothing attributes otherwise bleed between subjects!
-            if seq_len > 4608 or anti_bleed_strength <= 1e-4 or anti_bleed_end <= 1e-4:
+            # Strictly limit optional self-attention anti-bleed to semantic bottleneck/mid layers
+            # (`seq_len <= 1024`, i.e. 32x32 and 16x16 ONLY — NEVER 64x64 detail decoder layers!)
+            # Blocking 64x64 detail self-attention severs lineart/lighting continuity and creates seams.
+            if seq_len > 1024 or anti_bleed_strength <= 1e-4 or anti_bleed_end <= 1e-4 or len(ab_eligible_indices) < 2:
                 return _run_attention(q, k, v, heads, extra_options=extra_options)
 
             t_progress = _extract_progress_from_extra_options(extra_options, sigma_max, sigma_min)
 
-            # Encoder/Decoder Split Anti-Bleed (Verified on SDXL Multi-LoRA OC Isolation):
-            # - SDXL Decoder blocks (`output` 0..5 — all 36 decoder transformer layers, covering BOTH
-            #   32x32 identity/silhouette decoder AND 64x64 fine-detail decoder) synthesize character
-            #   hair, eye color, fur markings, forearm coloration, and outfits -> FULL 1.0x isolation
-            #   across [0.0 .. anti_bleed_end] so traits NEVER leak between characters!
-            # - SDXL Encoder + Bottleneck (`input`, `middle`) govern global scene layout, unified
-            #   horizon, and interacting poses -> 5% layout warmup so the canvas locks one coherent
-            #   scene, gentle 0.35x structural barrier, and earlier release (0.55 * anti_bleed_end).
-            blk = extra_options.get("block", None)
-            is_encoder_layout = False
-            if isinstance(blk, (tuple, list)) and len(blk) >= 2:
-                b_type = str(blk[0])
-                if b_type in ("input", "middle"):
-                    is_encoder_layout = True
+            # 5% initial warmup lets SDXL establish one unified scene/horizon before gentle
+            # semantic bottleneck dampening between distinct foreground subjects.
+            if t_progress < 0.05:
+                return _run_attention(q, k, v, heads, extra_options=extra_options)
 
-            if is_encoder_layout:
-                enc_end = max(0.15, anti_bleed_end * 0.55)
-                if t_progress < 0.05:
-                    ab_gate = 0.0
-                else:
-                    ramp_in = min(1.0, (t_progress - 0.05) / 0.06)
-                    ab_gate = ramp_in * evaluate_region_gate(t_progress, 0.0, enc_end, smooth_release_width)
-                layer_scale = 0.35
-            else:
-                ab_gate = evaluate_region_gate(t_progress, 0.0, anti_bleed_end, smooth_release_width)
-                layer_scale = 1.0
-
+            ramp_in = min(1.0, (t_progress - 0.05) / 0.06)
+            ab_gate = ramp_in * evaluate_region_gate(t_progress, 0.0, anti_bleed_end, smooth_release_width)
             if ab_gate <= 1e-4:
                 return _run_attention(q, k, v, heads, extra_options=extra_options)
 
             gates = _get_active_gates(t_progress)
-            active_indices = [i for i, g in enumerate(gates) if g > 1e-4]
-            if len(active_indices) < 2:
+            active_ab_indices = [i for i, g in enumerate(gates) if g > 1e-4 and i in ab_eligible_indices]
+            if len(active_ab_indices) < 2:
                 return _run_attention(q, k, v, heads, extra_options=extra_options)
 
-            # Hold full isolation strength across [0.0, anti_bleed_end], then smoothly cosine-release
-            eff_strength = anti_bleed_strength * ab_gate * layer_scale
+            eff_strength = anti_bleed_strength * ab_gate
             if eff_strength <= 1e-4:
                 return _run_attention(q, k, v, heads, extra_options=extra_options)
 
@@ -1046,43 +1049,26 @@ def apply_regional_attention_patch(
             if attn_bias is None:
                 if len(anti_bleed_bias_cache) > 12:
                     anti_bleed_bias_cache.clear()
-                sub_masks = _get_resized_masks(h, w, q.device)[active_indices]  # [K_act, L]
+                sub_masks = _get_resized_masks(h, w, q.device)[active_ab_indices]  # [K_act, L]
                 sub_gates = torch.tensor(
-                    [gates[i] for i in active_indices], device=q.device, dtype=torch.float32
+                    [gates[i] for i in active_ab_indices], device=q.device, dtype=torch.float32
                 ).unsqueeze(1)
                 R = (sub_masks * sub_gates).clamp(0.0, 1.0)
                 # Normalize overlapping region ownership so sum_k R_k <= 1
                 r_sum = R.sum(dim=0, keepdim=True).clamp(min=1.0)
                 R = R / r_sum
                 cov = R.sum(dim=0)  # [L]
-                # Cross-region affinity: high ONLY when p is in Region A and q is in Region B != A
-                # Zero for same-region pairs AND zero for region <-> background pairs!
+                # Cross-region affinity strictly between distinct foreground subjects (Region A <-> Region B != A).
+                # Zero for same-region pairs AND zero for subject <-> background pairs!
                 cross = (torch.outer(cov, cov) - (R.t() @ R)).clamp(0.0, 1.0)
-                # Strong, NaN-free additive logit barrier (max_penalty=12.0: at 0.55 -> -6.6 logit = 99.86% isolation!)
-                attn_bias = (-eff_strength * 12.0 * cross).to(dtype=q.dtype)  # [L, L]
+                # Gentle soft dampening (max -3.0 logit instead of hard -12.0 brick wall) to keep seams invisible.
+                attn_bias = (-eff_strength * 3.0 * cross).to(dtype=q.dtype)  # [L, L]
                 anti_bleed_bias_cache[cache_key] = attn_bias
 
-            cond_or_uncond = extra_options.get("cond_or_uncond", None)
-            if not cond_or_uncond or len(cond_or_uncond) != batch_size:
-                # Apply to whole batch
-                return _run_attention(q, k, v, heads, extra_options=extra_options, attn_mask=attn_bias)
-
-            # Apply anti-bleed ONLY to positive (`cond == 0`) batch items; leave `uncond` native
-            cond_idxs = [b for b, flag in enumerate(cond_or_uncond) if flag == 0]
-            uncond_idxs = [b for b, flag in enumerate(cond_or_uncond) if flag != 0]
-            if not cond_idxs:
-                return _run_attention(q, k, v, heads, extra_options=extra_options)
-            if not uncond_idxs:
-                return _run_attention(q, k, v, heads, extra_options=extra_options, attn_mask=attn_bias)
-
-            out = torch.empty_like(q)
-            out[cond_idxs] = _run_attention(
-                q[cond_idxs], k[cond_idxs], v[cond_idxs], heads, extra_options=extra_options, attn_mask=attn_bias
-            )
-            out[uncond_idxs] = _run_attention(
-                q[uncond_idxs], k[uncond_idxs], v[uncond_idxs], heads, extra_options=extra_options, attn_mask=None
-            )
-            return out
+            # CRITICAL: Apply anti-bleed SYMMETRICALLY to BOTH `cond` and `uncond`!
+            # Masking `cond` while leaving `uncond` unmasked makes CFG (`uncond + cfg*(cond - uncond)`)
+            # amplify the self-attention asymmetry by 5x-7x, causing neon corruption and glowing seams.
+            return _run_attention(q, k, v, heads, extra_options=extra_options, attn_mask=attn_bias)
 
         return regional_attn1_replace
 
@@ -1094,7 +1080,7 @@ def apply_regional_attention_patch(
     for block_name, block_idx in blocks:
         m.set_model_attn2_replace(regional_attn2_replace, block_name, block_idx)
 
-    if anti_bleed_strength > 1e-4 and len(active_regions) >= 2:
+    if anti_bleed_strength > 1e-4 and len(ab_eligible_indices) >= 2:
         existing_attn1 = (
             m.model_options.get("transformer_options", {})
             .get("patches_replace", {})

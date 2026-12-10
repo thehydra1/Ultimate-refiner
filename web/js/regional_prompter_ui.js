@@ -133,8 +133,8 @@ function makeDefaultState() {
         base_background_prompt: "",
         inheritance_mode: INHERITANCE_MODES[0],
         base_weight: 0.25,
-        anti_bleed_strength: 0.55,
-        anti_bleed_end: 0.65,
+        anti_bleed_strength: 0.0,
+        anti_bleed_end: 0.35,
         smooth_release_width: 0.12,
         global_loras: [],
         regions: [
