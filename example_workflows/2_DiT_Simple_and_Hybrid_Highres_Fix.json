@@ -111,7 +111,8 @@
         "Baked VAE",
         "Prepend to Positive (Auto)",
         "Detailed natural-light editorial photograph or anime illustration of a scholar traveler standing on a carved stone bridge overlooking a lantern-lit twilight canal city, warm reflections on calm water, crisp architectural texture, sharp focus",
-        "blurry, low quality, worst quality, watermark, text, signature, deformed hands, bad anatomy"
+        "blurry, low quality, worst quality, watermark, text, signature, deformed hands, bad anatomy",
+        "Off"
       ],
       "color": "#223344",
       "bgcolor": "#1a2634"
@@ -301,9 +302,9 @@
         "Node name for S&R": "Note"
       },
       "widgets_values": [
-        "• In DiT mode, Smart Loader loads your Diffusion Model (unet_name), Text Encoder (clip_name + clip_type), and external VAE in one node.\n• For Dual-CLIP models (Flux, SD3), select a second encoder in clip_name_2.\n• LoRA Stacker applies DiT LoRAs and merges trigger words cleanly before prompt encoding.\n• Match Resolution Selector's latent_type to your model's VAE channel count (e.g., DiT 16ch)."
+        "\u2022 In DiT mode, Smart Loader loads your Diffusion Model (unet_name), Text Encoder (clip_name + clip_type), and external VAE in one node.\n\u2022 For Dual-CLIP models (Flux, SD3), select a second encoder in clip_name_2.\n\u2022 LoRA Stacker applies DiT LoRAs and merges trigger words cleanly before prompt encoding.\n\u2022 Match Resolution Selector's latent_type to your model's VAE channel count (e.g., DiT 16ch)."
       ],
-      "title": "GUIDE — Step 1: DiT Smart Loader Setup",
+      "title": "GUIDE \u2014 Step 1: DiT Smart Loader Setup",
       "color": "#432",
       "bgcolor": "#653"
     },
@@ -371,7 +372,7 @@
         "None (Full Effect on Upscale)",
         28,
         "Balanced 3D Pop (Recommended)",
-        "Crisp Anatomy + Rich Texture (+0.14 — Recommended)"
+        "Crisp Anatomy + Rich Texture (+0.14 \u2014 Recommended)"
       ],
       "title": "Pass 1: Ultimate Refiner - DiT (Simple) [Base]",
       "color": "#223447",
@@ -503,9 +504,9 @@
         "Node name for S&R": "Note"
       },
       "widgets_values": [
-        "• DiT FreeU, Spectral 3-Band CFG, and Split-Brain Timestep add zero extra model forward passes.\n• To reduce overly smooth surfaces, try dit_freeu_mode = 'Balanced 3D Pop' or 'Crisp Realism & Micro-Texture'.\n• For maximum speed, set attention_guidance = 'Off (Fastest Speed)'.\n• If highlights clip at higher CFG, enable Spectral 3-Band CFG."
+        "\u2022 DiT FreeU, Spectral 3-Band CFG, and Split-Brain Timestep add zero extra model forward passes.\n\u2022 To reduce overly smooth surfaces, try dit_freeu_mode = 'Balanced 3D Pop' or 'Crisp Realism & Micro-Texture'.\n\u2022 For maximum speed, set attention_guidance = 'Off (Fastest Speed)'.\n\u2022 If highlights clip at higher CFG, enable Spectral 3-Band CFG."
       ],
-      "title": "GUIDE — Step 2: DiT Refiner Controls",
+      "title": "GUIDE \u2014 Step 2: DiT Refiner Controls",
       "color": "#432",
       "bgcolor": "#653"
     },
@@ -530,9 +531,9 @@
         "Node name for S&R": "Note"
       },
       "widgets_values": [
-        "• Configure steps, CFG, sampler, and scheduler according to your DiT model author's recommendations.\n• Distilled / Turbo DiT models typically require CFG = 1.0 and fewer steps (set target_architecture accordingly).\n• On lower-VRAM GPUs, switch Smart Loader's weight_dtype to 'fp8_e4m3fn'."
+        "\u2022 Configure steps, CFG, sampler, and scheduler according to your DiT model author's recommendations.\n\u2022 Distilled / Turbo DiT models typically require CFG = 1.0 and fewer steps (set target_architecture accordingly).\n\u2022 On lower-VRAM GPUs, switch Smart Loader's weight_dtype to 'fp8_e4m3fn'."
       ],
-      "title": "GUIDE — Step 2: DiT KSampler Settings",
+      "title": "GUIDE \u2014 Step 2: DiT KSampler Settings",
       "color": "#432",
       "bgcolor": "#653"
     },
@@ -620,7 +621,7 @@
       "widgets_values": [
         1.5,
         "1x (Single Pass)",
-        "Pixel Upscale -> VAE Encode (Sharpest — Recommended)",
+        "Pixel Upscale -> VAE Encode (Sharpest \u2014 Recommended)",
         42,
         "fixed",
         14,
@@ -658,9 +659,9 @@
         "Node name for S&R": "Note"
       },
       "widgets_values": [
-        "• Whole-canvas Flow-Matching Highres Fix supporting both 5D causal VAEs (Anima / Qwen / Wan) and 4D VAEs (Flux / Krea 2).\n• Uses Single-Pass Native (1x) or Progressive 2-Stage Pyramid (2x) up to ~2.1x, switching automatically to Step-Synchronized Latent MultiDiffusion above 2.1x.\n• Select this node and press Ctrl+B to bypass if you only want the base generation."
+        "\u2022 Whole-canvas Flow-Matching Highres Fix supporting both 5D causal VAEs (Anima / Qwen / Wan) and 4D VAEs (Flux / Krea 2).\n\u2022 Uses Single-Pass Native (1x) or Progressive 2-Stage Pyramid (2x) up to ~2.1x, switching automatically to Step-Synchronized Latent MultiDiffusion above 2.1x.\n\u2022 Select this node and press Ctrl+B to bypass if you only want the base generation."
       ],
-      "title": "GUIDE — Step 3: DiT Highres Fix (Hybrid)",
+      "title": "GUIDE \u2014 Step 3: DiT Highres Fix (Hybrid)",
       "color": "#432",
       "bgcolor": "#653"
     },
@@ -685,9 +686,9 @@
         "Node name for S&R": "Note"
       },
       "widgets_values": [
-        "• Keep dit_denoise_mode = 'Balanced Flow Denoise' for shift-compensated Flow-Matching refinement.\n• Follow your DiT model's recommended sampler, scheduler, and CFG (CFG decay disables automatically at cfg <= 1.15 for distilled models).\n• Tune detail_enhance and structure_protection to balance fine texture gain vs. strict layout preservation."
+        "\u2022 Keep dit_denoise_mode = 'Balanced Flow Denoise' for shift-compensated Flow-Matching refinement.\n\u2022 Follow your DiT model's recommended sampler, scheduler, and CFG (CFG decay disables automatically at cfg <= 1.15 for distilled models).\n\u2022 Tune detail_enhance and structure_protection to balance fine texture gain vs. strict layout preservation."
       ],
-      "title": "GUIDE — Step 3: DiT Highres Fix Controls",
+      "title": "GUIDE \u2014 Step 3: DiT Highres Fix Controls",
       "color": "#432",
       "bgcolor": "#653"
     },
@@ -751,7 +752,7 @@
         0.0,
         0.0,
         0.0,
-        "Single (Fastest — Skip Preview Sheet)"
+        "Single (Fastest \u2014 Skip Preview Sheet)"
       ],
       "title": "Color & Lighting (Simple)",
       "color": "#47331d",
@@ -808,9 +809,9 @@
         "Node name for S&R": "Note"
       },
       "widgets_values": [
-        "• Runs identically whether DiT Highres Fix is active or bypassed.\n• Bypass this node (Ctrl+B) or set effect_strength = 0.0 to save raw DiT output untouched."
+        "\u2022 Runs identically whether DiT Highres Fix is active or bypassed.\n\u2022 Bypass this node (Ctrl+B) or set effect_strength = 0.0 to save raw DiT output untouched."
       ],
-      "title": "GUIDE — Step 4: Color Polish & Save",
+      "title": "GUIDE \u2014 Step 4: Color Polish & Save",
       "color": "#432",
       "bgcolor": "#653"
     }
@@ -979,7 +980,7 @@
       "flags": {}
     },
     {
-      "title": "Step 3: DiT Highres Fix (Hybrid) — Whole-Image / 5D MultiDiffusion",
+      "title": "Step 3: DiT Highres Fix (Hybrid) \u2014 Whole-Image / 5D MultiDiffusion",
       "bounding": [
         1988.0,
         14.0,

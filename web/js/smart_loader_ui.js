@@ -12,6 +12,30 @@ const NODE_TYPE = "UltimateRefinerSmartLoader";
 const SDXL_ONLY_WIDGETS = ["ckpt_name", "sampling_type", "clip_skip"];
 const DIT_ONLY_WIDGETS = ["unet_name", "weight_dtype", "clip_name", "clip_name_2", "clip_type"];
 
+const LEGACY_CLIP_SKIP_MAP = {
+    "0": "Auto (-2 SDXL / -1 Other)",
+    "auto": "Auto (-2 SDXL / -1 Other)",
+    "-2": "-2 (SDXL / Pony / NoobAI / Illustrious)",
+    "-1": "-1 (None / Last Layer)",
+    "-3": "-3",
+    "-4": "-4",
+};
+
+function migrateLegacyClipSkip(node) {
+    if (!node || !node.widgets) return;
+    const w = node.widgets.find((item) => item.name === "clip_skip");
+    if (!w) return;
+    const allowed = Array.isArray(w.options?.values) ? w.options.values : null;
+    if (allowed && allowed.includes(w.value)) return;
+    const key = String(w.value ?? "").trim().toLowerCase();
+    const mapped = LEGACY_CLIP_SKIP_MAP[key];
+    if (mapped && (!allowed || allowed.includes(mapped))) {
+        w.value = mapped;
+    } else if (allowed && allowed.length > 0 && !allowed.includes(w.value)) {
+        w.value = allowed[0];
+    }
+}
+
 function setWidgetVisibility(widget, visible) {
     if (!widget) return;
     if (widget._urOrigType === undefined) {
@@ -52,6 +76,7 @@ function setWidgetVisibility(widget, visible) {
 
 function syncSmartLoaderWidgets(node, resizeNode = false) {
     if (!node || !node.widgets) return;
+    migrateLegacyClipSkip(node);
     const modeWidget = node.widgets.find((w) => w.name === "model_mode");
     const isDit = String(modeWidget?.value || "").startsWith("DiT");
 

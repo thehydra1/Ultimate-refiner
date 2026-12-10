@@ -111,7 +111,8 @@
         "Baked VAE",
         "Prepend to Positive (Auto)",
         "masterpiece, best quality, 1girl, silver hair, sapphire eyes, ornate celestial cloak, starlight terrace at dusk, crisp details",
-        "worst quality, low quality, blurry, watermark, text, extra fingers, bad anatomy"
+        "worst quality, low quality, blurry, watermark, text, extra fingers, bad anatomy",
+        "Off"
       ],
       "color": "#223344",
       "bgcolor": "#1a2634"

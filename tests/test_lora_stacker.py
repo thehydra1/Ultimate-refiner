@@ -20,11 +20,15 @@ from nodes.smart_loader_node import (
     CLIP_SKIP_MODES,
     MODEL_MODES,
     SAMPLING_TYPES,
+    TORCH_COMPILE_MODES,
     TRIGGER_WORD_MODES,
     UltimateRefinerSmartLoader,
+    apply_cached_torch_compile,
     merge_prompt_with_triggers,
+    normalize_lora_stack_entries,
     resolve_smart_clip_skip,
 )
+from core.upscale_utils import _resize_image_tensor_4d, _upscale_with_optional_model
 
 
 def _write_mock_safetensors(path: str, metadata: dict) -> None:
@@ -314,6 +318,120 @@ class TestLoraStackerAndSmartLoader(unittest.TestCase):
         self.assertEqual(resolve_smart_clip_skip("-3"), -3)
         self.assertEqual(resolve_smart_clip_skip(-2), -2)
         self.assertEqual(resolve_smart_clip_skip(-1), -1)
+
+    def test_06_easy_lora_stack_tuple_compatibility_and_cached_torch_compile(self):
+        # 1. Tuple-style LORA_STACK (EasyLoraStack / Efficiency Nodes) + dict entries mixed cleanly
+        raw_stack = [
+            ("Google/NovelGen4.2.safetensors", 0.8, 0.5),
+            ("None", 1.0, 1.0),
+            ("Google/FluffyFur_v2.2.safetensors", 0.6),
+            {"name": "style_dict.safetensors", "strength_model": 0.7, "strength_clip": 0.7, "enabled": True, "trigger_words": "plush"},
+            {"name": "muted.safetensors", "strength_model": 1.0, "enabled": False},
+        ]
+        norm = normalize_lora_stack_entries(raw_stack)
+        self.assertEqual(len(norm), 3)
+        self.assertEqual(norm[0]["name"], "Google/NovelGen4.2.safetensors")
+        self.assertAlmostEqual(norm[0]["strength_model"], 0.8)
+        self.assertAlmostEqual(norm[0]["strength_clip"], 0.5)
+        self.assertEqual(norm[1]["name"], "Google/FluffyFur_v2.2.safetensors")
+        self.assertAlmostEqual(norm[1]["strength_clip"], 0.6)
+        self.assertEqual(norm[2]["trigger_words"], "plush")
+
+        # 2. Cached torch.compile compiles base diffusion_model ONCE and reuses across prompt/LoRA re-runs
+        class _FakeBaseModel:
+            def __init__(self):
+                self.diffusion_model = object()
+
+        class _FakeModelPatcher:
+            def __init__(self, base):
+                self.model = base
+                self.model_options = {}
+                self.wrappers = {}
+
+            def clone(self, disable_dynamic=False):
+                c = _FakeModelPatcher(self.model)
+                c.model_options = dict(self.model_options)
+                c.wrappers = {k: dict(v) for k, v in self.wrappers.items()}
+                return c
+
+            def remove_wrappers_with_key(self, wt, key):
+                self.wrappers.get(wt, {}).pop(key, None)
+
+            def add_wrapper_with_key(self, wt, key, fn):
+                self.wrappers.setdefault(wt, {})[key] = fn
+
+        class _FakeFSM:
+            def __init__(self):
+                self.decoder = object()
+
+        class _FakeVAE:
+            def __init__(self):
+                self.first_stage_model = _FakeFSM()
+
+        base = _FakeBaseModel()
+        patcher = _FakeModelPatcher(base)
+        vae = _FakeVAE()
+        orig_decoder = vae.first_stage_model.decoder
+
+        compile_calls = []
+
+        def fake_compile(mod, **kwargs):
+            compile_calls.append((mod, kwargs))
+            return ("COMPILED", len(compile_calls), kwargs.get("mode", "default"))
+
+        # Run 1: UNet + VAE compiles both once
+        m1, v1 = apply_cached_torch_compile(patcher, vae=vae, compile_mode=TORCH_COMPILE_MODES[3], _compile_fn=fake_compile)
+        self.assertEqual(len(compile_calls), 2)
+        self.assertNotEqual(v1.first_stage_model.decoder, orig_decoder)
+        self.assertEqual(m1.model_options.get("ur_torch_compile_mode"), "default")
+
+        # Run 2 (simulating prompt edit / LoRA change on same cached BaseModel): ZERO new compile calls!
+        m2, v2 = apply_cached_torch_compile(patcher, vae=vae, compile_mode=TORCH_COMPILE_MODES[3], _compile_fn=fake_compile)
+        self.assertEqual(len(compile_calls), 2)
+
+        # Run 3: Toggle Off restores original eager VAE decoder and removes compile wrapper
+        m3, v3 = apply_cached_torch_compile(m2, vae=v2, compile_mode=TORCH_COMPILE_MODES[0], _compile_fn=fake_compile)
+        self.assertIs(v3.first_stage_model.decoder, orig_decoder)
+        self.assertEqual(len(compile_calls), 2)
+
+        # 3. Verify SmartLoader applies tuple LoRAs end-to-end with torch_compile at end of optional schema
+        sl_spec = UltimateRefinerSmartLoader.INPUT_TYPES()
+        self.assertIn("torch_compile", sl_spec["optional"])
+        self.assertEqual(list(sl_spec["optional"].keys())[-1], "torch_compile")
+        self.assertEqual(sl_spec["optional"]["torch_compile"][1]["default"], "Off")
+
+        applied_loras = []
+        loader = UltimateRefinerSmartLoader()
+        loader.load_and_encode(
+            model_mode=MODEL_MODES[0],
+            ckpt_name="None",
+            positive="masterpiece, fox",
+            negative="blurry",
+            lora_stack_opt=[("Google/NovelGen4.2.safetensors", 0.75, 0.5)],
+            model_opt=patcher,
+            clip_opt="CLIP0",
+            vae_opt=vae,
+            torch_compile=TORCH_COMPILE_MODES[1],
+            _lora_loader_fn=lambda m, c, n, sm, sc: (applied_loras.append((n, sm, sc)) or m, c),
+            _encode_fn=lambda c, t: (c, t),
+            _compile_fn=fake_compile,
+        )
+        self.assertEqual(applied_loras, [("Google/NovelGen4.2.safetensors", 0.75, 0.5)])
+
+    def test_07_fast_resize_and_upscale_preserves_shape_and_bounds(self):
+        import torch
+
+        img = torch.rand(2, 64, 64, 3, dtype=torch.float32)
+        out = _resize_image_tensor_4d(img, target_h=96, target_w=128, target_device=torch.device("cpu"))
+        self.assertEqual(tuple(out.shape), (2, 96, 128, 3))
+        self.assertEqual(out.dtype, torch.float32)
+        self.assertGreaterEqual(float(out.min()), 0.0)
+        self.assertLessEqual(float(out.max()), 1.0)
+
+        # 5D DiT-style tensor normalizes and resizes cleanly
+        img_5d = torch.rand(1, 1, 64, 64, 3, dtype=torch.float32)
+        out_5d = _upscale_with_optional_model(img_5d, target_w=80, target_h=80, upscale_model=None)
+        self.assertEqual(tuple(out_5d.shape), (1, 80, 80, 3))
 
 
 if __name__ == "__main__":
