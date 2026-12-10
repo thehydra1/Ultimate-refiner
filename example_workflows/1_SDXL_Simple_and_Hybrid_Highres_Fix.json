@@ -13,7 +13,7 @@
       ],
       "size": [
         430,
-        560
+        586
       ],
       "flags": {},
       "order": 1,
@@ -302,7 +302,7 @@
         "Node name for S&R": "Note"
       },
       "widgets_values": [
-        "\u2022 Select your SDXL checkpoint in Smart Loader. For V-Prediction checkpoints, set sampling_type = 'V-Prediction + ZSNR' (EPS models can stay on 'Auto').\n\u2022 clip_skip defaults to Auto (-2 for SDXL/Illustrious/NoobAI/Pony, -1 for SD 1.5).\n\u2022 LoRA Stacker connects via one LORA_STACK wire so LoRA weights and trigger words apply before encoding.\n\u2022 Use Resolution Selector to pick an aspect bucket and batch_size."
+        "\u2022 Select your SDXL checkpoint in Smart Loader. For V-Prediction checkpoints, set sampling_type = 'V-Prediction + ZSNR' (EPS models can stay on 'Auto').\n\u2022 clip_skip defaults to Auto (-2 for SDXL/Illustrious/NoobAI/Pony, -1 for SD 1.5).\n\u2022 LoRA Stacker connects via one LORA_STACK wire so LoRA weights and trigger words apply before encoding.\n\u2022 Use Resolution Selector to pick an aspect bucket and batch_size.\n\u2022 Optional torch_compile (SDXL-only, defaults to Off): enable Inductor on Linux/WSL2 for extra batch speed."
       ],
       "title": "GUIDE \u2014 Step 1: Loader, LoRAs & Resolution",
       "color": "#432",
@@ -316,8 +316,8 @@
         100
       ],
       "size": [
-        480,
-        680
+        460,
+        415
       ],
       "flags": {},
       "order": 6,
@@ -560,7 +560,7 @@
         "Node name for S&R": "Note"
       },
       "widgets_values": [
-        "\u2022 Configure steps, CFG, sampler, and scheduler according to your checkpoint author's recommended settings.\n\u2022 Match preview_steps on the Refiner node to your KSampler step count so the telemetry chart aligns accurately.\n\u2022 KSampler batch count is controlled automatically by Resolution Selector's batch_size."
+        "\u2022 Configure steps, CFG, sampler, and scheduler according to your checkpoint author's recommended settings.\n\u2022 Match preview_steps on the Refiner node to your KSampler step count if you connect the DIAGNOSTIC_GRAPH output.\n\u2022 KSampler batch count is controlled automatically by Resolution Selector's batch_size."
       ],
       "title": "GUIDE \u2014 Step 2: KSampler Settings",
       "color": "#432",
