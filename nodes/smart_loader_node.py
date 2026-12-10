@@ -286,10 +286,13 @@ def apply_cached_torch_compile(
                         if not hasattr(fsm, "_ur_orig_decoder"):
                             setattr(fsm, "_ur_orig_decoder", dec)
                         if fsm not in _COMPILED_VAE_CACHE:
+                            # Use mode="default" (Triton fusion WITHOUT CUDA Graph Trees) so multi-resolution
+                            # Highres Fix (1024 -> 1344 -> 1792) never pins gigabytes of private CUDA Graph
+                            # activation pools per resolution in VRAM!
                             _COMPILED_VAE_CACHE[fsm] = compile_fn(
                                 dec,
                                 backend="inductor",
-                                mode="reduce-overhead",
+                                mode="default",
                                 fullgraph=False,
                                 dynamic=False,
                             )
@@ -736,7 +739,7 @@ class UltimateRefinerSmartLoader:
                     TORCH_COMPILE_MODES,
                     {
                         "default": TORCH_COMPILE_MODES[0],
-                        "tooltip": "Optional LoRA-safe cached torch.compile (Inductor/Triton, Linux/WSL2 recommended). Compiles base UNet once per checkpoint & resolution BEFORE applying LoRAs so prompt/LoRA tweaks never trigger recompiles.",
+                        "tooltip": "Optional LoRA-safe cached torch.compile (Inductor/Triton, Linux/WSL2 recommended). Compiles base UNet once per checkpoint & resolution BEFORE applying LoRAs so prompt/LoRA tweaks never trigger recompiles. Use 'Default' or 'UNet + VAE' for multi-resolution Highres Fix ('Reduce Overhead' pins extra CUDA Graph VRAM per resolution).",
                     },
                 ),
             },

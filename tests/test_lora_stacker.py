@@ -381,9 +381,10 @@ class TestLoraStackerAndSmartLoader(unittest.TestCase):
             compile_calls.append((mod, kwargs))
             return ("COMPILED", len(compile_calls), kwargs.get("mode", "default"))
 
-        # Run 1: UNet + VAE compiles both once
+        # Run 1: UNet + VAE compiles both once (VAE must use mode="default" to avoid CUDA Graph VRAM bloat!)
         m1, v1 = apply_cached_torch_compile(patcher, vae=vae, compile_mode=TORCH_COMPILE_MODES[3], _compile_fn=fake_compile)
         self.assertEqual(len(compile_calls), 2)
+        self.assertEqual(compile_calls[1][1].get("mode"), "default")
         self.assertNotEqual(v1.first_stage_model.decoder, orig_decoder)
         self.assertEqual(m1.model_options.get("ur_torch_compile_mode"), "default")
 
