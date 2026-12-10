@@ -73,7 +73,6 @@ TRIGGER_WORD_MODES = [
 TORCH_COMPILE_MODES = [
     "Off",
     "Inductor (Default — Balanced & Hook-Safe)",
-    "Inductor (Reduce Overhead — Fastest UNet)",
     "Inductor (UNet + VAE — Maximum Speed)",
 ]
 
@@ -149,8 +148,6 @@ def _resolve_torch_compile_plan(compile_mode: str) -> Optional[Dict[str, Any]]:
     s = str(compile_mode or "Off").strip()
     if not s or s.lower() == "off":
         return None
-    if "Reduce Overhead" in s:
-        return {"unet_mode": "reduce-overhead", "compile_vae": False}
     if "UNet + VAE" in s:
         return {"unet_mode": "default", "compile_vae": True}
     return {"unet_mode": "default", "compile_vae": False}
@@ -739,7 +736,7 @@ class UltimateRefinerSmartLoader:
                     TORCH_COMPILE_MODES,
                     {
                         "default": TORCH_COMPILE_MODES[0],
-                        "tooltip": "Optional LoRA-safe cached torch.compile (Inductor/Triton, Linux/WSL2 recommended). Compiles base UNet once per checkpoint & resolution BEFORE applying LoRAs so prompt/LoRA tweaks never trigger recompiles. Use 'Default' or 'UNet + VAE' for multi-resolution Highres Fix ('Reduce Overhead' pins extra CUDA Graph VRAM per resolution).",
+                        "tooltip": "Optional LoRA-safe cached torch.compile (Inductor/Triton, Linux/WSL2 recommended). Uses VRAM-safe Triton fusion without CUDA Graph memory pinning so multi-resolution Highres Fix stays safe across all GPUs.",
                     },
                 ),
             },

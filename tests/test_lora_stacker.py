@@ -382,14 +382,14 @@ class TestLoraStackerAndSmartLoader(unittest.TestCase):
             return ("COMPILED", len(compile_calls), kwargs.get("mode", "default"))
 
         # Run 1: UNet + VAE compiles both once (VAE must use mode="default" to avoid CUDA Graph VRAM bloat!)
-        m1, v1 = apply_cached_torch_compile(patcher, vae=vae, compile_mode=TORCH_COMPILE_MODES[3], _compile_fn=fake_compile)
+        m1, v1 = apply_cached_torch_compile(patcher, vae=vae, compile_mode=TORCH_COMPILE_MODES[2], _compile_fn=fake_compile)
         self.assertEqual(len(compile_calls), 2)
         self.assertEqual(compile_calls[1][1].get("mode"), "default")
         self.assertNotEqual(v1.first_stage_model.decoder, orig_decoder)
         self.assertEqual(m1.model_options.get("ur_torch_compile_mode"), "default")
 
         # Run 2 (simulating prompt edit / LoRA change on same cached BaseModel): ZERO new compile calls!
-        m2, v2 = apply_cached_torch_compile(patcher, vae=vae, compile_mode=TORCH_COMPILE_MODES[3], _compile_fn=fake_compile)
+        m2, v2 = apply_cached_torch_compile(patcher, vae=vae, compile_mode=TORCH_COMPILE_MODES[2], _compile_fn=fake_compile)
         self.assertEqual(len(compile_calls), 2)
 
         # Run 3: Toggle Off restores original eager VAE decoder and removes compile wrapper
