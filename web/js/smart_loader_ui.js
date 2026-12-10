@@ -9,7 +9,7 @@ import { app } from "/scripts/app.js";
  */
 const NODE_TYPE = "UltimateRefinerSmartLoader";
 
-const SDXL_ONLY_WIDGETS = ["ckpt_name", "sampling_type", "clip_skip"];
+const SDXL_ONLY_WIDGETS = ["ckpt_name", "sampling_type", "clip_skip", "torch_compile"];
 const DIT_ONLY_WIDGETS = ["unet_name", "weight_dtype", "clip_name", "clip_name_2", "clip_type"];
 
 const LEGACY_CLIP_SKIP_MAP = {

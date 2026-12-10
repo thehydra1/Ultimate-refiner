@@ -173,20 +173,75 @@ def _ur_apply_cached_compile_wrapper(executor, *args, **kwargs):
         setattr(base_model, "diffusion_model", orig_dm)
 
 
+def _is_dit_diffusion_model(model: Any) -> bool:
+    """
+    Returns True if `model` wraps a DiT / MMDiT / Video Transformer rather than an SDXL/SD1.5 UNet.
+    Used as a backend failsafe so built-in whole-model `torch_compile` never runs on large DiTs
+    (where monolithic compilation breaks per-block VRAM offloading and can spike RAM/VRAM).
+    """
+    if model is None:
+        return False
+    base = getattr(model, "model", None)
+    dm = getattr(base, "diffusion_model", None) if base is not None else None
+    if dm is not None:
+        # Classic SDXL / SD1.5 UNet always exposes input_blocks + output_blocks
+        has_unet_blocks = hasattr(dm, "input_blocks") and hasattr(dm, "output_blocks")
+        if has_unet_blocks:
+            return False
+        dit_attrs = (
+            "double_blocks",
+            "single_blocks",
+            "double_layers",
+            "single_layers",
+            "double_stream_blocks",
+            "single_stream_blocks",
+            "joint_blocks",
+            "transformer_blocks",
+            "blocks",
+            "layers",
+            "visual_transformer_blocks",
+        )
+        if any(hasattr(dm, attr) for attr in dit_attrs):
+            return True
+
+    mcfg = getattr(base, "model_config", None) if base is not None else None
+    names = " ".join(
+        [
+            type(model).__name__,
+            type(base).__name__ if base is not None else "",
+            type(dm).__name__ if dm is not None else "",
+            type(mcfg).__name__ if mcfg is not None else "",
+        ]
+    ).lower()
+    if "sdxl" in names or "unetmodel" in names:
+        return False
+    dit_tokens = ("flux", "anima", "cosmos", "wan", "qwen", "lumina", "ltx", "sd3", "hunyuan", "hidream", "aura", "mmdit", "dit")
+    return any(tok in names for tok in dit_tokens)
+
+
 def apply_cached_torch_compile(
     model: Any,
     vae: Any = None,
     compile_mode: str = "Off",
+    is_dit_mode: bool = False,
     _compile_fn: Optional[Callable] = None,
 ) -> Tuple[Any, Any]:
     """
     LoRA-safe, WeakKeyDictionary-cached `torch.compile` wrapper for `Ultimate Refiner - Smart Loader`.
+    - Strictly SDXL-only: automatically skipped for DiT / Video Transformer models to protect
+      VRAM, CPU RAM, and ComfyUI's per-block offloading.
     - Compiles the base `diffusion_model` once per `(base_model, mode)` and reuses the compiled module
       across prompt edits and LoRA weight changes without re-tracing Dynamo.
     - Automatically releases cached entries when a checkpoint is unloaded.
-    - Optionally compiles the VAE decoder (`reduce-overhead`) when `UNet + VAE` is selected.
+    - Optionally compiles the VAE decoder (`mode="default"`) when `UNet + VAE` is selected.
     """
     plan = _resolve_torch_compile_plan(compile_mode)
+    if plan is not None and (is_dit_mode or _is_dit_diffusion_model(model)):
+        logging.info(
+            "[Ultimate Refiner Smart Loader] Skipping built-in torch_compile for DiT model "
+            "(SDXL-only failsafe to protect VRAM and block offloading)."
+        )
+        plan = None
     if plan is None:
         if model is not None and hasattr(model, "remove_wrappers_with_key"):
             try:
@@ -736,7 +791,7 @@ class UltimateRefinerSmartLoader:
                     TORCH_COMPILE_MODES,
                     {
                         "default": TORCH_COMPILE_MODES[0],
-                        "tooltip": "Optional LoRA-safe cached torch.compile (Inductor/Triton, Linux/WSL2 recommended). Uses VRAM-safe Triton fusion without CUDA Graph memory pinning so multi-resolution Highres Fix stays safe across all GPUs.",
+                        "tooltip": "Optional LoRA-safe cached torch.compile (Inductor/Triton, Linux/WSL2 recommended). SDXL-only — automatically hidden and disabled for DiT models to protect VRAM & per-block offloading.",
                     },
                 ),
             },
@@ -898,12 +953,13 @@ class UltimateRefinerSmartLoader:
                         lambda name: comfy_nodes.VAELoader().load_vae(name)[0],
                     )
 
-        # 1.5 Optional LoRA-safe cached torch.compile (runs BEFORE LoRA patching & caches per BaseModel!)
+        # 1.5 Optional LoRA-safe cached torch.compile (SDXL-only; runs BEFORE LoRA patching & caches per BaseModel!)
         if model is not None:
             model, vae = apply_cached_torch_compile(
                 model,
                 vae=vae,
                 compile_mode=torch_compile,
+                is_dit_mode=is_dit_mode,
                 _compile_fn=_compile_fn,
             )
 

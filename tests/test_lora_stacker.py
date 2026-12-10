@@ -473,6 +473,49 @@ class TestLoraStackerAndSmartLoader(unittest.TestCase):
         self.assertIsNot(m1.model, m3.model)
         clear_smart_loader_caches()
 
+    def test_09_torch_compile_dit_failsafe_blocks_dit_mode_and_dit_model_opt(self):
+        class _FakeDiTModule:
+            double_blocks = [object()]
+            single_blocks = [object()]
+
+        class _FakeBase:
+            def __init__(self, dm):
+                self.diffusion_model = dm
+
+        class _FakePatcher:
+            def __init__(self, dm):
+                self.model = _FakeBase(dm)
+                self.model_options = {}
+
+            def clone(self, disable_dynamic=False):
+                return _FakePatcher(self.model.diffusion_model)
+
+        compile_calls = []
+
+        def fake_compile(mod, **kwargs):
+            compile_calls.append(mod)
+            return mod
+
+        # 1. DiT model_opt wired even while model_mode is SDXL -> auto-bypassed!
+        dit_patcher = _FakePatcher(_FakeDiTModule())
+        apply_cached_torch_compile(
+            dit_patcher,
+            compile_mode=TORCH_COMPILE_MODES[2],
+            is_dit_mode=False,
+            _compile_fn=fake_compile,
+        )
+        self.assertEqual(compile_calls, [])
+
+        # 2. Explicit DiT mode -> auto-bypassed even for generic mock UNet!
+        generic_patcher = _FakePatcher(object())
+        apply_cached_torch_compile(
+            generic_patcher,
+            compile_mode=TORCH_COMPILE_MODES[1],
+            is_dit_mode=True,
+            _compile_fn=fake_compile,
+        )
+        self.assertEqual(compile_calls, [])
+
 
 if __name__ == "__main__":
     unittest.main()
