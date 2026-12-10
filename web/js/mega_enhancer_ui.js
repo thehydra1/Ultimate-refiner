@@ -4282,216 +4282,69 @@ app.registerExtension({
                 applyArchitectureWidgetLocks(node, archWidget ? archWidget.value : (isDiTNode ? "Anima" : "SDXL"));
             }
 
+            const GUIDE_DRAWER_H = 212;
             const guideBtn = node.addWidget("button", "Reference Guide", null, () => {
                 node._showGuideDrawer = !node._showGuideDrawer;
-                const baseH = isSimpleNode ? (isDiTNode ? 700 : 675) : (isDiTNode ? 920 : 1140);
-                const targetH = node._showGuideDrawer ? baseH + 215 : baseH;
-                node.setSize([Math.max(node.size[0], isDiTNode ? 520 : 480), targetH]);
+                const curW = Math.max(node.size?.[0] || 0, isDiTNode ? 500 : 460);
+                const curH = node.size?.[1] || (isSimpleNode ? (isDiTNode ? 450 : 415) : (isDiTNode ? 675 : 895));
+                const targetH = node._showGuideDrawer ? curH + GUIDE_DRAWER_H : Math.max(260, curH - GUIDE_DRAWER_H);
+                node.setSize([curW, targetH]);
                 node.setDirtyCanvas(true, true);
             });
             guideBtn.serialize = false;
 
-            const canvasWidget = {
-                type: "ultimate_refiner_canvas",
-                name: "sigma_telemetry_visualizer",
+            const guideDrawerWidget = {
+                type: "ultimate_refiner_guide_drawer",
+                name: "reference_guide_drawer",
                 serialize: false,
                 options: { serialize: false },
-                draw(ctx, nodeObj, widgetWidth, y, widgetHeight) {
-                    const diag = computeDiagnosticsJS(nodeObj);
+                draw(ctx, nodeObj, widgetWidth, y) {
+                    if (!nodeObj._showGuideDrawer) return;
                     const pad = 12;
                     const x0 = pad;
                     const w = widgetWidth - pad * 2;
-                    const panelH = nodeObj._showGuideDrawer ? 450 : 235;
+                    const boxH = 200;
 
                     ctx.save();
-                    ctx.fillStyle = "#10141d";
+                    ctx.fillStyle = "#090c12";
                     ctx.strokeStyle = "#263044";
                     ctx.lineWidth = 1;
                     ctx.beginPath();
-                    ctx.roundRect(x0, y, w, panelH, 5);
+                    ctx.roundRect(x0, y + 4, w, boxH, 5);
                     ctx.fill();
                     ctx.stroke();
 
-                    let badgeColor = "#34d399";
-                    let statusText = "NOMINAL";
-                    if (diag.risk >= 58) {
-                        badgeColor = "#f87171";
-                        statusText = "HIGH INTENSITY";
-                    } else if (diag.risk >= 28) {
-                        badgeColor = "#fbbf24";
-                        statusText = "ACTIVE BOOST";
-                    }
-
-                    ctx.fillStyle = "#171d2b";
-                    ctx.beginPath();
-                    ctx.roundRect(x0 + 6, y + 6, w - 12, 24, 4);
-                    ctx.fill();
-
-                    ctx.font = "bold 10px sans-serif";
-                    ctx.fillStyle = "#e2e8f0";
-                    ctx.fillText(
-                        diag.arch + "  |  " + diag.presetName + (diag.reductionMode !== "None" ? "  [" + diag.reductionMode + "]" : ""),
-                        x0 + 12,
-                        y + 22
-                    );
-
-                    ctx.fillStyle = badgeColor;
-                    ctx.textAlign = "right";
-                    ctx.fillText(statusText + " (" + diag.risk + "/100)", x0 + w - 12, y + 22);
-                    ctx.textAlign = "left";
-
-                    const plotY = y + 36;
-                    const plotH = 86;
-                    const halfW = Math.floor((w - 24) / 2);
-                    const p1X = x0 + 8;
-                    const p2X = p1X + halfW + 8;
-
-                    ctx.fillStyle = "#0b0e15";
-                    ctx.fillRect(p1X, plotY, halfW, plotH);
-                    ctx.strokeStyle = "#1e293b";
-                    ctx.strokeRect(p1X, plotY, halfW, plotH);
-
-                    ctx.font = "10px sans-serif";
-                    ctx.fillStyle = "#94a3b8";
-                    ctx.fillText("Sigma Schedule (Base vs Effective)", p1X + 6, plotY + 12);
-
-                    const drawCurve = (pts, boxX, boxY, boxW, boxH, color, dashed = false) => {
-                        if (pts.length < 2) return;
-                        ctx.save();
-                        ctx.strokeStyle = color;
-                        ctx.lineWidth = 2;
-                        if (dashed) ctx.setLineDash([3, 3]);
-                        ctx.beginPath();
-                        for (let i = 0; i < pts.length; i++) {
-                            const px = boxX + 4 + (boxW - 8) * (i / (pts.length - 1));
-                            const py = boxY + boxH - 6 - (boxH - 22) * Math.max(0, Math.min(1.15, pts[i]));
-                            if (i === 0) ctx.moveTo(px, py);
-                            else ctx.lineTo(px, py);
-                        }
-                        ctx.stroke();
-                        ctx.restore();
-                    };
-
-                    drawCurve(diag.baseCurve, p1X, plotY, halfW, plotH, "#38bdf8", true);
-                    drawCurve(diag.modCurve, p1X, plotY, halfW, plotH, "#f472b6", false);
-
-                    ctx.fillStyle = "#0b0e15";
-                    ctx.fillRect(p2X, plotY, halfW, plotH);
-                    ctx.strokeStyle = "#1e293b";
-                    ctx.strokeRect(p2X, plotY, halfW, plotH);
-
-                    ctx.fillStyle = "#94a3b8";
-                    ctx.fillText("Detail Curve & Perturbation Load", p2X + 6, plotY + 12);
-
-                    const zeroY = plotY + Math.floor(plotH * 0.56);
-                    ctx.strokeStyle = "#263248";
-                    ctx.beginPath();
-                    ctx.moveTo(p2X + 4, zeroY);
-                    ctx.lineTo(p2X + halfW - 4, zeroY);
-                    ctx.stroke();
-
-                    drawCurve(diag.stressCurve, p2X, plotY, halfW, plotH, "#fbbf24", false);
-
-                    if (diag.ddCurve.length >= 2) {
-                        ctx.strokeStyle = "#f472b6";
-                        ctx.lineWidth = 2;
-                        ctx.beginPath();
-                        for (let i = 0; i < diag.ddCurve.length; i++) {
-                            const px = p2X + 4 + (halfW - 8) * (i / (diag.ddCurve.length - 1));
-                            const norm = Math.max(-1, Math.min(1, diag.ddCurve[i] / 0.55));
-                            const py = zeroY - norm * (plotH * 0.36);
-                            if (i === 0) ctx.moveTo(px, py);
-                            else ctx.lineTo(px, py);
-                        }
-                        ctx.stroke();
-                    }
-
-                    const barStartY = plotY + plotH + 6;
-                    const labelW = 92;
-                    const barTrackX = x0 + labelW;
-                    const barTrackW = w - labelW - 10;
-
-                    const bars = [
-                        { name: diag.hfOn ? "Detail + HF" : "DetailDaemon", on: diag.ddOn || diag.hfOn, s: diag.ddStart, e: diag.ddEnd, col: "#f472b6" },
-                        { name: "CADS", on: diag.cadsOn, s: 0.0, e: diag.cadsEnd, col: "#fb923c" },
-                        { name: "PAG", on: diag.pagOn, s: diag.pagStart, e: diag.pagEnd, col: "#38bdf8" },
-                        { name: "SAG", on: diag.sagOn, s: diag.sagStart, e: diag.sagEnd, col: "#a855f7" },
-                        {
-                            name: diag.isUnet ? "FreeU V2" : "DiT FreeU",
-                            on: diag.isUnet ? diag.freeuOn : diag.ditFreeuOn,
-                            s: diag.isUnet ? diag.freeuStart : diag.ditFreeuStart,
-                            e: diag.isUnet ? diag.freeuEnd : diag.ditFreeuEnd,
-                            col: "#34d399"
-                        }
+                    const guideLines = [
+                        ["ULTIMATE REFINER — PARAMETER & WORKFLOW REFERENCE", "#38bdf8", true],
+                        ["• Style Tiers (Low / Medium / High / Ultra): Progressively scales Detail Daemon,", "#cbd5e1", false],
+                        ["  PAG, FreeU V2, and High-Frequency Micro-Noise for Anime, Realism & Hardline.", "#94a3b8", false],
+                        ["• Highres / BBox Reduction (None / Medium / High / Full): Scales down strengths", "#34d399", false],
+                        ["  and tightens start/end windows on partial-denoise passes (Hires Fix / Detailers)", "#94a3b8", false],
+                        ["  while keeping base passes (denoise = 1.0) at 100% seed consistency.", "#94a3b8", false],
+                        ["• None: Full schedule (recommended for Base Pass generation).", "#cbd5e1", false],
+                        ["• Medium / High Reduction: Tightens windows (0.28-0.82 / 0.38-0.78) for upscales.", "#fbbf24", false],
+                        ["• Full Bypass: Strict micro-texture window (0.46-0.74) for small cropped tiles.", "#f472b6", false],
+                        ["• SDXL (EPS & V-Pred): Compatible with Illustrious, NoobAI, Pony & Photoreal.", "#a855f7", false],
+                        ["• DiT Mode: Supports Anima, Krea 2 RAW/Turbo, Ideogram 4 FP8 & Flow-Matching DiTs.", "#94a3b8", false]
                     ];
 
-                    ctx.font = "10px sans-serif";
-                    bars.forEach((b, idx) => {
-                        const by = barStartY + idx * 12;
-                        ctx.fillStyle = b.on ? "#cbd5e1" : "#475569";
-                        ctx.fillText(b.name, x0 + 10, by + 8);
-
-                        ctx.fillStyle = "#0b0e15";
-                        ctx.fillRect(barTrackX, by + 1, barTrackW, 7);
-                        if (b.on && b.e > b.s) {
-                            const sx = barTrackX + Math.max(0, Math.min(1, b.s)) * barTrackW;
-                            const ew = Math.max(2, (Math.min(1, b.e) - Math.max(0, b.s)) * barTrackW);
-                            ctx.fillStyle = b.col;
-                            ctx.fillRect(sx, by + 1, ew, 7);
-                        }
+                    guideLines.forEach(([txt, col, isBold], idx) => {
+                        ctx.font = isBold ? "bold 10px sans-serif" : "10px sans-serif";
+                        ctx.fillStyle = col;
+                        ctx.fillText(txt, x0 + 10, y + 20 + idx * 16);
                     });
-
-                    const warnY = barStartY + 63;
-                    ctx.font = "10px sans-serif";
-                    ctx.fillStyle = diag.risk >= 58 ? "#fca5a5" : diag.risk >= 28 ? "#fde68a" : "#86efac";
-                    const primaryWarn = diag.warnings[0] || "";
-                    ctx.fillText(primaryWarn.slice(0, 76), x0 + 10, warnY + 10);
-
-                    const desc = diag.catalog[diag.presetName]?.description || ALL_PRESET_DATA[diag.presetName]?.description || "";
-                    if (desc) {
-                        ctx.fillStyle = "#94a3b8";
-                        ctx.fillText(desc.slice(0, 76), x0 + 10, warnY + 23);
-                    }
-
-                    if (nodeObj._showGuideDrawer) {
-                        const gy = warnY + 32;
-                        ctx.fillStyle = "#090c12";
-                        ctx.strokeStyle = "#263044";
-                        ctx.fillRect(x0 + 8, gy, w - 16, 200);
-                        ctx.strokeRect(x0 + 8, gy, w - 16, 200);
-
-                        const guideLines = [
-                            ["ULTIMATE REFINER — PARAMETER & WORKFLOW REFERENCE", "#38bdf8", true],
-                            ["• Style Tiers (Low / Medium / High / Ultra): Progressively scales Detail Daemon,", "#cbd5e1", false],
-                            ["  PAG, FreeU V2, and High-Frequency Micro-Noise for Anime, Realism & Hardline.", "#94a3b8", false],
-                            ["• Highres / BBox Reduction (None / Medium / High / Full): Scales down strengths", "#34d399", false],
-                            ["  and tightens start/end windows on partial-denoise passes (Hires Fix / Detailers)", "#94a3b8", false],
-                            ["  while keeping base passes (denoise = 1.0) at 100% seed consistency.", "#94a3b8", false],
-                            ["• None: Full schedule (recommended for Base Pass generation).", "#cbd5e1", false],
-                            ["• Medium / High Reduction: Tightens windows (0.28-0.82 / 0.38-0.78) for upscales.", "#fbbf24", false],
-                            ["• Full Bypass: Strict micro-texture window (0.46-0.74) for small cropped tiles.", "#f472b6", false],
-                            ["• SDXL (EPS & V-Pred): Compatible with Illustrious, NoobAI, Pony & Photoreal.", "#a855f7", false],
-                            ["• DiT Mode: Supports Anima, Krea 2 RAW/Turbo, Ideogram 4 FP8 & Flow-Matching DiTs.", "#94a3b8", false]
-                        ];
-
-                        guideLines.forEach(([txt, col, isBold], idx) => {
-                            ctx.font = isBold ? "bold 10px sans-serif" : "10px sans-serif";
-                            ctx.fillStyle = col;
-                            ctx.fillText(txt, x0 + 14, gy + 15 + idx * 16);
-                        });
-                    }
 
                     ctx.restore();
                 },
                 computeSize(width) {
-                    return [width, node._showGuideDrawer ? 460 : 245];
+                    return [width, node._showGuideDrawer ? GUIDE_DRAWER_H : 0];
                 }
             };
 
-            node.addCustomWidget(canvasWidget);
-            const initH = isSimpleNode ? (isDiTNode ? 700 : 675) : (isDiTNode ? 920 : 1140);
-            const initW = isSimpleNode ? (isDiTNode ? 520 : 480) : 465;
-            node.setSize([Math.max(node.size?.[0] || 0, initW), Math.max(node.size?.[1] || 0, initH)]);
+            node.addCustomWidget(guideDrawerWidget);
+            const initH = isSimpleNode ? (isDiTNode ? 450 : 415) : (isDiTNode ? 675 : 895);
+            const initW = isSimpleNode ? (isDiTNode ? 500 : 460) : 465;
+            node.setSize([Math.max(node.size?.[0] || 0, initW), initH]);
             return r;
         };
     }
