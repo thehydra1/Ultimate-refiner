@@ -9,6 +9,7 @@ import os
 
 try:
     from .core.template_routes import register_workflow_template_routes
+    from .core.autocomplete_routes import register_autocomplete_routes
     from .nodes.mega_enhancer_node import (
         SDXLMegaEnhancerSimple,
         SDXLMegaEnhancerAdvanced,
@@ -44,6 +45,7 @@ try:
     )
 except ImportError:
     from core.template_routes import register_workflow_template_routes
+    from core.autocomplete_routes import register_autocomplete_routes
     from nodes.mega_enhancer_node import (
         SDXLMegaEnhancerSimple,
         SDXLMegaEnhancerAdvanced,
@@ -120,7 +122,9 @@ NODE_DISPLAY_NAME_MAPPINGS = {
 
 WEB_DIRECTORY = "./web"
 
-register_workflow_template_routes(os.path.dirname(os.path.abspath(__file__)))
+_PACK_ROOT = os.path.dirname(os.path.abspath(__file__))
+register_workflow_template_routes(_PACK_ROOT)
+register_autocomplete_routes(_PACK_ROOT)
 
 __all__ = [
     "NODE_CLASS_MAPPINGS",

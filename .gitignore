@@ -30,4 +30,5 @@ scratch/
 !docs/images/*.jpg
 !example_workflows/*.jpg
 web/regional_custom_presets.json
+user_data/
 

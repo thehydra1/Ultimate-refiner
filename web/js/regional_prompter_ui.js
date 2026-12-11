@@ -611,8 +611,22 @@ function attachPromptAutocomplete(textarea, onValueSync) {
         textarea.addEventListener("change", () => onValueSync(textarea.value));
     }
 
-    const tryAttach = () => {
+    const tryAttach = async () => {
         if (textarea._urAcInstance || !textarea.isConnected) return;
+
+        // 1. Prefer Ultimate Refiner's built-in fast Tag Autocomplete when enabled & local tag CSVs exist
+        try {
+            const urAc = window.__urTagAutocomplete;
+            if (urAc && urAc.getConfig?.().enabled) {
+                await urAc.ensureLoaded?.();
+                if (urAc.hasWords?.() && textarea.isConnected && !textarea._urAcInstance) {
+                    textarea._urAcInstance = urAc.attach(textarea, onValueSync, true);
+                    return;
+                }
+            }
+        } catch {}
+
+        // 2. Fallback to ComfyUI-Custom-Scripts (pysssss) if user hasn't downloaded local CSVs yet
         getPysssssAutoCompleteCtor().then((Ctor) => {
             if (!Ctor || textarea._urAcInstance || !textarea.isConnected) return;
             try {
@@ -1302,13 +1316,22 @@ function openRegionalStudioModal(initialState, initialRefUrl, onCommit) {
     spacer.style.flex = "1";
     topbar.appendChild(spacer);
 
+    const tagsMgrBtn = document.createElement("button");
+    tagsMgrBtn.className = "ur-btn sm";
+    tagsMgrBtn.textContent = "Tags";
+    tagsMgrBtn.title = "Download or manage Danbooru / e621 / custom CSV tag lists for autocomplete";
+    tagsMgrBtn.onclick = () => {
+        if (window.__urTagAutocomplete?.openManager) {
+            window.__urTagAutocomplete.openManager();
+        }
+    };
     const undoBtn = document.createElement("button");
     undoBtn.className = "ur-btn sm"; undoBtn.textContent = "↶ Undo";
     const redoBtn = document.createElement("button");
     redoBtn.className = "ur-btn sm"; redoBtn.textContent = "↷ Redo";
     const closeBtn = document.createElement("button");
     closeBtn.className = "ur-btn primary"; closeBtn.textContent = "Apply & Close";
-    topbar.append(undoBtn, redoBtn, closeBtn);
+    topbar.append(tagsMgrBtn, undoBtn, redoBtn, closeBtn);
 
     // ---- Main 3-Column Body ----
     const body = document.createElement("div");
@@ -2781,7 +2804,12 @@ function openRegionalStudioModal(initialState, initialRefUrl, onCommit) {
             return;
         }
         if (e.key === "Escape") {
-            if (document.querySelector(".pysssss-autocomplete") || document.querySelector(".ur-lora-ac-dropdown.open")) return;
+            if (
+                document.querySelector(".ur-ac-mgr-backdrop") ||
+                document.querySelector(".ur-ac-dropdown") ||
+                document.querySelector(".pysssss-autocomplete") ||
+                document.querySelector(".ur-lora-ac-dropdown.open")
+            ) return;
             if (inProgressPoly) { inProgressPoly = null; redrawStage(); return; }
             cleanupAndClose(true);
             return;
@@ -2804,7 +2832,7 @@ function openRegionalStudioModal(initialState, initialRefUrl, onCommit) {
         window.removeEventListener("keydown", onKeyDown);
         window.removeEventListener("paste", onPaste);
         window.removeEventListener("resize", onResize);
-        document.querySelectorAll(".pysssss-autocomplete").forEach((el) => el.remove());
+        document.querySelectorAll(".pysssss-autocomplete, .ur-ac-dropdown").forEach((el) => el.remove());
         backdrop.remove();
         if (save && onCommit) onCommit(state, refUrl);
     }
