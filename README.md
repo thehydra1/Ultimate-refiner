@@ -358,6 +358,25 @@ Every showcase image in this repository was generated locally in ComfyUI with fi
 
 ---
 
+## Built-In Tag Autocomplete (Optional QoL)
+
+Ultimate Refiner includes an optional, self-contained **Tag Autocomplete** engine for **Regional Prompter Studio**, **Smart Loader**, and standard ComfyUI multiline prompt boxes—no external autocomplete extension required.
+
+> [!NOTE]
+> **Zero Tag Lists Bundled:** No Danbooru/e621 CSV datasets are shipped inside this repository. Any tag list you download, upload, or import is stored locally in `user_data/autocomplete/` (gitignored).
+
+### How to Load or Add Your Own CSV Tag Lists
+
+1. Open **Settings → Ultimate Refiner → Tag Autocomplete → Manage / Download Tag Lists** (or click the **`Tags`** button in the top bar of **Regional Prompter Studio**).
+2. Choose any of the following options:
+   * **1-Click Master Downloads:** Download the community-standard **Danbooru** (`danbooru.csv`) and/or **e621** (`e621.csv`) tag lists directly from DominikDoom's `a1111-sd-webui-tagcomplete` repository.
+   * **Custom URL Download:** Paste any raw `https://` URL pointing to a `.csv` or `.txt` tag list.
+   * **Upload Your Own CSV / TXT:** Select a local `.csv` or `.txt` file from disk (supports standard 1- to 4-column formats: `tag`, `tag,count`, `tag,category,count`, or `tag,category,count,aliases`), or drop files directly into `Ultimate Refiner/user_data/autocomplete/`.
+   * **Import from `ComfyUI-Custom-Scripts`:** If an existing `ComfyUI-Custom-Scripts/user/autocomplete.txt` is detected, a 1-click import button lets you bring it over automatically.
+3. **Coexistence with `ComfyUI-Custom-Scripts`:** **`Auto-Yield to ComfyUI-Custom-Scripts`** is enabled by default so standard ComfyUI prompt boxes never display duplicate popups if you still have Custom-Scripts installed. Disable that setting if you uninstall Custom-Scripts or prefer Ultimate Refiner's autocomplete everywhere.
+
+---
+
 ## Troubleshooting & Bug Reports
 
 For full node-by-node wiring diagrams, Regional Prompter Studio tutorials, and V-Pred / DiT setup recipes, see **[`WALKTHROUGH.md`](WALKTHROUGH.md)**.
