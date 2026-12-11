@@ -34,6 +34,24 @@ const SOURCE_OPTIONS = [
     "Custom Files Only",
 ];
 
+// Client-side mirror of canonical community CSV links (always visible even before a ComfyUI restart)
+const BUILTIN_PRESETS = [
+    {
+        id: "danbooru",
+        label: "Danbooru Master Tags (DominikDoom)",
+        filename: "danbooru.csv",
+        url: "https://raw.githubusercontent.com/DominikDoom/a1111-sd-webui-tagcomplete/main/tags/danbooru.csv",
+        description: "Community-standard Danbooru CSV (Illustrious, Pony, Anime SDXL) with categories, counts & aliases.",
+    },
+    {
+        id: "e621",
+        label: "e621 Master Tags (DominikDoom)",
+        filename: "e621.csv",
+        url: "https://raw.githubusercontent.com/DominikDoom/a1111-sd-webui-tagcomplete/main/tags/e621.csv",
+        description: "Community-standard e621 CSV (NoobAI-XL, 3wolf, Illustrious/Furry) with species, categories, counts & aliases.",
+    },
+];
+
 // Category color accents (Danbooru & e621)
 const CATEGORY_META = {
     0: { label: "gen", color: "#60a5fa" },
@@ -114,14 +132,36 @@ class TagIndexStore {
     }
 
     async fetchStatus() {
-        try {
-            const res = await api.fetchApi("/ultimate_refiner/autocomplete/status", { cache: "no-store" });
-            if (res && res.ok) {
-                this.status = await res.json();
-                return this.status;
-            }
-        } catch {}
-        return this.status || { presets: [], files: [], has_pysssss_words: false };
+        let lastStatus = 0;
+        const endpoints = [
+            () => api.fetchApi("/ultimate_refiner/autocomplete/status", { cache: "no-store" }),
+            () => fetch("/ultimate_refiner/autocomplete/status", { cache: "no-store" }),
+        ];
+        for (const call of endpoints) {
+            try {
+                const res = await call();
+                if (res && res.ok) {
+                    const data = await res.json();
+                    this.status = {
+                        ...data,
+                        presets: Array.isArray(data?.presets) && data.presets.length ? data.presets : BUILTIN_PRESETS,
+                        files: Array.isArray(data?.files) ? data.files : [],
+                        _backendOk: true,
+                        _httpStatus: res.status,
+                    };
+                    return this.status;
+                }
+                if (res) lastStatus = res.status;
+            } catch {}
+        }
+        return {
+            ...(this.status || {}),
+            presets: (this.status?.presets?.length ? this.status.presets : BUILTIN_PRESETS),
+            files: this.status?.files || [],
+            has_pysssss_words: Boolean(this.status?.has_pysssss_words),
+            _backendOk: false,
+            _httpStatus: lastStatus,
+        };
     }
 
     _selectFilesForSource(files, sourceMode) {
@@ -596,11 +636,14 @@ function ensureAutocompleteStyles() {
         }
         .ur-ac-mgr-input:focus { border-color: #6366f1; }
         .ur-ac-mgr-url {
+            display: inline-block;
             font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
             font-size: 10.5px;
-            color: #94a3b8;
+            color: #93c5fd;
+            text-decoration: none;
             word-break: break-all;
         }
+        .ur-ac-mgr-url:hover { text-decoration: underline; color: #bfdbfe; }
         .ur-ac-mgr-status {
             font-size: 11.5px;
             padding: 6px 10px;
@@ -888,10 +931,30 @@ async function openTagManagerModal() {
     contentWrap.style.gap = "12px";
     body.appendChild(contentWrap);
 
+    async function parseApiJson(res) {
+        const text = await res.text();
+        try {
+            return JSON.parse(text);
+        } catch {
+            if (res.status === 404) {
+                throw new Error("Backend endpoint not registered yet (HTTP 404). Please fully restart ComfyUI and try again.");
+            }
+            throw new Error(`HTTP ${res.status}: ${text.slice(0, 140) || "Unexpected server response"}`);
+        }
+    }
+
     async function render() {
         const st = await tagStore.fetchStatus();
         const installedByName = new Map((st.files || []).map((f) => [f.name, f]));
+        const presets = (Array.isArray(st.presets) && st.presets.length) ? st.presets : BUILTIN_PRESETS;
         contentWrap.innerHTML = "";
+
+        if (st._backendOk === false) {
+            setStatus(
+                `Backend autocomplete routes are not active yet (HTTP ${st._httpStatus || "offline"}). Fully restart ComfyUI (not just browser refresh) to enable 1-click downloads, or click a direct GitHub link below to save the CSV manually.`,
+                true
+            );
+        }
 
         // 1. Direct Community Master CSV Download Presets
         const presetsCard = document.createElement("div");
@@ -899,7 +962,7 @@ async function openTagManagerModal() {
         presetsCard.innerHTML = `<div style="font-weight:700;font-size:12.5px;color:#c7d2fe;">Direct Community Tag Lists (Downloaded Locally to user_data/autocomplete/)</div>
             <div style="font-size:11px;color:#94a3b8;">No tag CSVs are bundled with this node pack. Click below to download directly from DominikDoom's open-source tagcomplete repository.</div>`;
 
-        for (const p of (st.presets || [])) {
+        for (const p of presets) {
             const existing = installedByName.get(p.filename);
             const row = document.createElement("div");
             row.className = "ur-ac-mgr-row";
@@ -911,7 +974,7 @@ async function openTagManagerModal() {
             info.innerHTML = `
                 <div style="font-weight:600;font-size:12.5px;">${p.label} ${existing ? `<span style="color:#4ade80;font-size:11px;">● Installed (${existing.tag_count.toLocaleString()} tags)</span>` : `<span style="color:#64748b;font-size:11px;">○ Not downloaded</span>`}</div>
                 <div style="font-size:11px;color:#94a3b8;margin-top:2px;">${p.description}</div>
-                <div class="ur-ac-mgr-url" style="margin-top:2px;">${p.url}</div>
+                <a class="ur-ac-mgr-url" style="margin-top:2px;" href="${p.url}" target="_blank" rel="noopener noreferrer">${p.url}</a>
             `;
 
             const dlBtn = document.createElement("button");
@@ -926,7 +989,7 @@ async function openTagManagerModal() {
                         headers: { "Content-Type": "application/json" },
                         body: JSON.stringify({ preset: p.id }),
                     });
-                    const data = await res.json();
+                    const data = await parseApiJson(res);
                     if (!res.ok || !data.ok) throw new Error(data.error || "Download failed");
                     const loaded = await tagStore.ensureLoaded(true);
                     setStatus(`Downloaded ${data.file.name} (${data.file.tag_count.toLocaleString()} lines). Active index: ${loaded.toLocaleString()} tags.`);
@@ -965,7 +1028,7 @@ async function openTagManagerModal() {
                     headers: { "Content-Type": "application/json" },
                     body: JSON.stringify({ url }),
                 });
-                const data = await res.json();
+                const data = await parseApiJson(res);
                 if (!res.ok || !data.ok) throw new Error(data.error || "Download failed");
                 const loaded = await tagStore.ensureLoaded(true);
                 setStatus(`Saved ${data.file.name} (${data.file.tag_count.toLocaleString()} lines). Active index: ${loaded.toLocaleString()} tags.`);
@@ -999,7 +1062,7 @@ async function openTagManagerModal() {
                     headers: { "Content-Type": "application/json" },
                     body: JSON.stringify({ filename: file.name, content }),
                 });
-                const data = await res.json();
+                const data = await parseApiJson(res);
                 if (!res.ok || !data.ok) throw new Error(data.error || "Upload failed");
                 const loaded = await tagStore.ensureLoaded(true);
                 setStatus(`Imported ${data.file.name} (${data.file.tag_count.toLocaleString()} lines). Active index: ${loaded.toLocaleString()} tags.`);
@@ -1019,7 +1082,7 @@ async function openTagManagerModal() {
                 setStatus("Importing ComfyUI-Custom-Scripts autocomplete.txt...");
                 try {
                     const res = await api.fetchApi("/ultimate_refiner/autocomplete/import_pysssss", { method: "POST" });
-                    const data = await res.json();
+                    const data = await parseApiJson(res);
                     if (!res.ok || !data.ok) throw new Error(data.error || "Import failed");
                     const loaded = await tagStore.ensureLoaded(true);
                     setStatus(`Imported ${data.file.name} (${data.file.tag_count.toLocaleString()} lines). Active index: ${loaded.toLocaleString()} tags.`);

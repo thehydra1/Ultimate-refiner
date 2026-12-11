@@ -282,5 +282,8 @@ def register_autocomplete_routes(pack_root: str) -> bool:
 
         server_inst._ur_autocomplete_routes_registered = True
         return True
-    except Exception:
+    except ImportError:
+        return False
+    except Exception as exc:
+        logging.warning("[Ultimate Refiner Autocomplete] Failed to register PromptServer routes: %s", exc)
         return False
