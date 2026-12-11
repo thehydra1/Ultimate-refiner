@@ -478,35 +478,127 @@ function countEnabledLoras(state) {
 // ---------------------------------------------------------------------------
 
 let _pysssssAutoCompleteCtor = null;
+let _pysssssExtensionsList = null;
+let _pysssssHydrated = false;
+
+async function _hydratePysssssWordsIfEmpty(Ctor) {
+    if (!Ctor || _pysssssHydrated) return;
+    const existingCount = Object.keys(Ctor.globalWords || {}).length;
+    if (existingCount > 0) return;
+    _pysssssHydrated = true;
+    try {
+        const res = await api.fetchApi("/pysssss/autocomplete", { cache: "no-store" });
+        if (!res || !res.ok) return;
+        const text = await res.text();
+        if (!text || !text.trim()) return;
+        const words = {};
+        for (const rawLine of text.split(/\r?\n/)) {
+            const line = rawLine.trim();
+            if (!line) continue;
+            const parts = line.split(",");
+            const tag = (parts[0] || "").trim().replace(/^"|"$/g, "");
+            if (!tag) continue;
+            const prio = parts.length > 2 ? Number(parts[2]) : (parts.length === 2 ? Number(parts[1]) : 0);
+            words[tag] = { text: tag, priority: Number.isFinite(prio) ? prio : 0 };
+        }
+        if (Object.keys(words).length > 0 && typeof Ctor.updateWords === "function") {
+            Ctor.updateWords("pysssss.customwords", words);
+            if (!Ctor.globalSeparator) {
+                Ctor.globalSeparator = localStorage.getItem("pysssss.AutoCompleter.AutoSeparate") ?? ", ";
+            }
+        }
+    } catch {}
+}
 
 async function getPysssssAutoCompleteCtor() {
-    if (_pysssssAutoCompleteCtor !== null) return _pysssssAutoCompleteCtor;
-    const candidates = [
-        "/extensions/ComfyUI-Custom-Scripts/js/common/autocomplete.js",
-        "/extensions/comfyui-custom-scripts/js/common/autocomplete.js",
-    ];
-    // Also detect any dynamically loaded pysssss autocompleter script path
+    if (_pysssssAutoCompleteCtor && Object.keys(_pysssssAutoCompleteCtor.globalWords || {}).length > 0) {
+        return _pysssssAutoCompleteCtor;
+    }
+
+    const candidates = [];
+    const addCandidate = (u) => {
+        if (!u || typeof u !== "string") return;
+        if (!candidates.includes(u)) candidates.push(u);
+    };
+
+    // 1. Priority 1: Discover the EXACT already-loaded ES module URL (including folder name,
+    //    ComfyUI Desktop / proxy base path, AND any cache-busting query string!) so dynamic
+    //    `import()` returns the exact same singleton instance where `globalWords` is populated.
     try {
-        for (const s of document.querySelectorAll("script[src]")) {
-            const src = s.getAttribute("src") || "";
-            if (src.includes("autocompleter.js")) {
-                const derived = src.replace(/autocompleter\.js.*$/, "common/autocomplete.js");
-                if (!candidates.includes(derived)) candidates.unshift(derived);
+        const entries = performance?.getEntriesByType?.("resource") || [];
+        for (const entry of entries) {
+            const name = entry?.name || "";
+            if (!name) continue;
+            if (/\/common\/autocomplete\.js(?:[?#].*)?$/i.test(name)) {
+                addCandidate(name);
+            } else if (/\/autocompleter\.js(?:[?#].*)?$/i.test(name)) {
+                addCandidate(name.replace(/autocompleter\.js([?#].*)?$/i, "common/autocomplete.js$1"));
             }
         }
     } catch {}
 
+    // 2. Priority 2: Query ComfyUI's live `/extensions` list (works regardless of custom_nodes
+    //    folder name such as ComfyUI-Custom-Scripts-main, Registry names, etc. — ComfyUI v1+
+    //    loads extensions via ES import(), not <script src> tags!).
+    try {
+        if (_pysssssExtensionsList === null) {
+            const res = await api.fetchApi("/extensions");
+            _pysssssExtensionsList = res && res.ok ? await res.json() : [];
+        }
+        if (Array.isArray(_pysssssExtensionsList)) {
+            for (const ext of _pysssssExtensionsList) {
+                if (typeof ext !== "string") continue;
+                if (/\/common\/autocomplete\.js$/i.test(ext)) {
+                    addCandidate(api.apiURL(ext));
+                    addCandidate(ext);
+                } else if (/\/autocompleter\.js$/i.test(ext)) {
+                    const derived = ext.replace(/autocompleter\.js$/i, "common/autocomplete.js");
+                    addCandidate(api.apiURL(derived));
+                    addCandidate(derived);
+                }
+            }
+        }
+    } catch {}
+
+    // 3. Priority 3: Legacy <script src> check + standard hardcoded fallbacks
+    try {
+        for (const s of document.querySelectorAll("script[src]")) {
+            const src = s.getAttribute("src") || "";
+            if (src.includes("autocompleter.js")) {
+                addCandidate(src.replace(/autocompleter\.js.*$/, "common/autocomplete.js"));
+            }
+        }
+    } catch {}
+    for (const rel of [
+        "/extensions/ComfyUI-Custom-Scripts/js/common/autocomplete.js",
+        "/extensions/comfyui-custom-scripts/js/common/autocomplete.js",
+        "/extensions/ComfyUI-Custom-Scripts-main/js/common/autocomplete.js",
+    ]) {
+        try { addCandidate(api.apiURL(rel)); } catch {}
+        addCandidate(rel);
+    }
+
+    let fallbackCtor = _pysssssAutoCompleteCtor;
     for (const url of candidates) {
         try {
             const mod = await import(/* @vite-ignore */ url);
             if (mod && typeof mod.TextAreaAutoComplete === "function") {
-                _pysssssAutoCompleteCtor = mod.TextAreaAutoComplete;
-                return _pysssssAutoCompleteCtor;
+                const Ctor = mod.TextAreaAutoComplete;
+                if (Object.keys(Ctor.globalWords || {}).length > 0) {
+                    _pysssssAutoCompleteCtor = Ctor;
+                    return Ctor;
+                }
+                if (!fallbackCtor) fallbackCtor = Ctor;
             }
         } catch {}
     }
-    _pysssssAutoCompleteCtor = false;
-    return false;
+
+    if (fallbackCtor) {
+        _pysssssAutoCompleteCtor = fallbackCtor;
+        await _hydratePysssssWordsIfEmpty(fallbackCtor);
+        return fallbackCtor;
+    }
+    return null;
 }
 
 function attachPromptAutocomplete(textarea, onValueSync) {
@@ -519,26 +611,39 @@ function attachPromptAutocomplete(textarea, onValueSync) {
         textarea.addEventListener("change", () => onValueSync(textarea.value));
     }
 
-    getPysssssAutoCompleteCtor().then((Ctor) => {
-        if (!Ctor || !textarea.isConnected) return;
-        try {
-            const ac = new Ctor(textarea);
-            // Modal textareas render at native 1x viewport scale (not LiteGraph canvas zoom)
-            if (ac && ac.helper) {
-                ac.helper.getScale = () => 1.0;
-            }
-            if (ac && ac.dropdown) {
-                ac.dropdown.style.zIndex = "11050";
-            }
-            // Ensure mouse-click / Tab / Enter tag insertions always sync back to Studio state
-            if (typeof onValueSync === "function") {
-                textarea.addEventListener("keyup", () => onValueSync(textarea.value));
-                textarea.addEventListener("blur", () => {
-                    setTimeout(() => onValueSync(textarea.value), 180);
-                });
-            }
-        } catch {}
-    });
+    const tryAttach = () => {
+        if (textarea._urAcInstance || !textarea.isConnected) return;
+        getPysssssAutoCompleteCtor().then((Ctor) => {
+            if (!Ctor || textarea._urAcInstance || !textarea.isConnected) return;
+            try {
+                const ac = new Ctor(textarea);
+                textarea._urAcInstance = ac;
+                // Modal textareas render at native 1x viewport scale (not LiteGraph canvas zoom)
+                if (ac && ac.helper) {
+                    ac.helper.getScale = () => 1.0;
+                }
+                if (ac && ac.dropdown) {
+                    ac.dropdown.style.zIndex = "11050";
+                    if (typeof onValueSync === "function") {
+                        ac.dropdown.addEventListener("click", () => {
+                            setTimeout(() => onValueSync(textarea.value), 60);
+                        });
+                    }
+                }
+                // Ensure mouse-click / Tab / Enter tag insertions always sync back to Studio state
+                if (typeof onValueSync === "function") {
+                    textarea.addEventListener("keyup", () => onValueSync(textarea.value));
+                    textarea.addEventListener("blur", () => {
+                        setTimeout(() => onValueSync(textarea.value), 180);
+                    });
+                }
+            } catch {}
+        });
+    };
+
+    tryAttach();
+    // Retry on focus if Custom-Scripts finished initializing after the modal opened
+    textarea.addEventListener("focus", tryAttach);
 }
 
 // ---------------------------------------------------------------------------
@@ -2717,7 +2822,11 @@ function openRegionalStudioModal(initialState, initialRefUrl, onCommit) {
     fetchCustomPresets().then((cp) => { customPresets = cp || {}; refreshPresetDropdown(); });
     fetchAvailableLoras().then((loras) => {
         availableLoras = loras || [];
-        renderInspector();
+        // Never wipe & recreate prompt textareas while the user is actively typing/autocompleting!
+        const activeInInspector = document.activeElement && inspectorScroll.contains(document.activeElement);
+        if (!activeInInspector) {
+            renderInspector();
+        }
     });
     requestAnimationFrame(() => {
         sizeStageCanvas();
