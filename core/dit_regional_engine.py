@@ -32,6 +32,7 @@ from __future__ import annotations
 import copy
 import logging
 import math
+import weakref
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import torch
@@ -759,8 +760,13 @@ def apply_dit_regional_attention_patch(
             track_cache[key] = entry
             return entry
 
+        m_ref = weakref.ref(m)
+
         def _cross_attn_dit_wrapper(executor, *args, **kwargs):
-            dm = getattr(executor, "class_obj", None) or getattr(getattr(m, "model", None), "diffusion_model", None)
+            m_obj = m_ref()
+            dm = getattr(executor, "class_obj", None) or (
+                getattr(getattr(m_obj, "model", None), "diffusion_model", None) if m_obj is not None else None
+            )
             if dm is None or len(args) < 2:
                 return executor(*args, **kwargs)
 
@@ -771,7 +777,7 @@ def apply_dit_regional_attention_patch(
                 return executor(*args, **kwargs)
 
             t_prog, is_partial, _ = _compute_wrapper_step_state(
-                m, t_in, to, is_flow_matching=True, s_max=s_max, s_min=s_min
+                None, t_in, to, is_flow_matching=True, s_max=s_max, s_min=s_min
             )
             if is_partial:
                 return executor(*args, **kwargs)
@@ -1150,8 +1156,13 @@ def apply_dit_regional_attention_patch(
         jb_batch = torch.cat(per_b, dim=0)  # [B, 1, L, L]
         return _merge_additive_masks(existing_mask, jb_batch, dtype)
 
+    m_ref = weakref.ref(m)
+
     def _joint_dit_wrapper(executor, *args, **kwargs):
-        dm = getattr(executor, "class_obj", None) or getattr(getattr(m, "model", None), "diffusion_model", None)
+        m_obj = m_ref()
+        dm = getattr(executor, "class_obj", None) or (
+            getattr(getattr(m_obj, "model", None), "diffusion_model", None) if m_obj is not None else None
+        )
         if dm is None or len(args) < 2:
             return executor(*args, **kwargs)
 
@@ -1167,7 +1178,7 @@ def apply_dit_regional_attention_patch(
             return executor(*args, **kwargs)
 
         t_prog, is_partial, _ = _compute_wrapper_step_state(
-            m, t_in, to, is_flow_matching=True, s_max=s_max, s_min=s_min
+            None, t_in, to, is_flow_matching=True, s_max=s_max, s_min=s_min
         )
         if is_partial:
             return executor(*args, **kwargs)

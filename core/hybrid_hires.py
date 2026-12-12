@@ -25,6 +25,7 @@ eyes, and small objects) with two mathematically seam-free & ghost-free high-res
 """
 
 import math
+import weakref
 from typing import Any, Dict, List, Optional, Tuple
 import torch
 import torch.nn.functional as F
@@ -289,13 +290,16 @@ def attach_highres_cfg_decay(
         return model
 
     existing_cfg_fn = model.model_options.get("sampler_cfg_function", None)
+    model_ref = weakref.ref(model)
 
     def decayed_cfg_fn(args: dict):
         sigma = args.get("sigma", None)
         mo = args.get("model_options", {})
         sample_sigmas = mo.get("transformer_options", {}).get("sample_sigmas", None)
-        if sample_sigmas is None and hasattr(model, "model_options"):
-            sample_sigmas = model.model_options.get("transformer_options", {}).get("sample_sigmas", None)
+        if sample_sigmas is None:
+            m_obj = model_ref()
+            if m_obj is not None and hasattr(m_obj, "model_options"):
+                sample_sigmas = m_obj.model_options.get("transformer_options", {}).get("sample_sigmas", None)
 
         local_prog = 0.0
         if sigma is not None and isinstance(sample_sigmas, torch.Tensor) and len(sample_sigmas) > 2:
@@ -657,6 +661,7 @@ def attach_frequency_structure_anchor(
     blur_sigma = 2.0 * max(1.0, min(2.5, float(scale_ratio)))
     mid_sigma = 0.85
     ref_cache: List[Any] = [z_ref_scaled.cpu(), False]
+    model_ref = weakref.ref(model)
 
     def structure_anchor_post_cfg(args: dict):
         denoised = args["denoised"]
@@ -675,8 +680,10 @@ def attach_frequency_structure_anchor(
         # Measure exact local progress [0.0 -> 1.0] along the Highres Fix schedule
         local_prog = 0.0
         sample_sigmas = model_options.get("transformer_options", {}).get("sample_sigmas", None)
-        if sample_sigmas is None and hasattr(model, "model_options"):
-            sample_sigmas = model.model_options.get("transformer_options", {}).get("sample_sigmas", None)
+        if sample_sigmas is None:
+            m_obj = model_ref()
+            if m_obj is not None and hasattr(m_obj, "model_options"):
+                sample_sigmas = m_obj.model_options.get("transformer_options", {}).get("sample_sigmas", None)
         if (
             sigma is not None
             and isinstance(sample_sigmas, torch.Tensor)

@@ -195,6 +195,28 @@ _register_regional_api_routes()
 _CKPT_CACHE: Dict[str, Any] = {"name": None, "model": None, "clip": None, "vae": None}
 _VAE_CACHE: Dict[str, Any] = {"name": None, "vae": None}
 
+
+def clear_regional_loader_caches() -> None:
+    _CKPT_CACHE.update({"name": None, "model": None, "clip": None, "vae": None})
+    _VAE_CACHE.update({"name": None, "vae": None})
+    try:
+        _DIT_UNET_CACHE.update({"key": None, "model": None})
+        _DIT_CLIP_CACHE.update({"key": None, "clip": None})
+    except NameError:
+        pass
+
+
+try:
+    from .smart_loader_node import register_unload_cleanup_callback as _register_unload_cleanup_callback
+except ImportError:
+    try:
+        from nodes.smart_loader_node import register_unload_cleanup_callback as _register_unload_cleanup_callback
+    except ImportError:
+        _register_unload_cleanup_callback = None
+
+if _register_unload_cleanup_callback is not None:
+    _register_unload_cleanup_callback(clear_regional_loader_caches)
+
 CKPT_USE_WIRED = "None (Use Wired Model)"
 VAE_BAKED = "Baked VAE"
 

@@ -10,6 +10,7 @@ for BOTH SDXL (EPS & V-Prediction ZSNR) and Flow-Matching DiT models (Anima, Flu
   merges deduplicated LoRA trigger words without ever overwriting your Positive prompt box.
 """
 
+import gc
 import json
 import logging
 import os
@@ -84,10 +85,49 @@ _COMPILED_VAE_CACHE: "weakref.WeakKeyDictionary[Any, Any]" = weakref.WeakKeyDict
 # immediately drops the previous model with zero VRAM leak, while editing prompts or LoRAs
 # reuses the exact same BaseModel object — avoiding disk reloads AND preserving torch.compile!).
 _SMART_LOADER_CACHE: Dict[str, Tuple[Any, Any]] = {}
+_UNLOAD_CLEANUP_CALLBACKS: List[Callable[[], None]] = []
 
 
 def clear_smart_loader_caches() -> None:
     _SMART_LOADER_CACHE.clear()
+
+
+def _install_comfy_unload_hook() -> None:
+    """
+    Idempotently hooks ComfyUI's `comfy.model_management.unload_all_models()` so clicking
+    'Unload Models / Free Memory' (or OOM recovery) releases our 1-slot loader caches
+    cleanly right after GPU unload, while keeping 0.00s cache hits across prompt/LoRA edits.
+    """
+    try:
+        import comfy.model_management as mm  # type: ignore
+    except Exception:
+        return
+    orig_fn = getattr(mm, "unload_all_models", None)
+    if orig_fn is None or getattr(orig_fn, "_ur_unload_hook_installed", False):
+        return
+
+    def _ur_wrapped_unload_all_models(*args, **kwargs):
+        try:
+            return orig_fn(*args, **kwargs)
+        finally:
+            for cb in list(_UNLOAD_CLEANUP_CALLBACKS):
+                try:
+                    cb()
+                except Exception:
+                    pass
+
+    setattr(_ur_wrapped_unload_all_models, "_ur_unload_hook_installed", True)
+    setattr(_ur_wrapped_unload_all_models, "_ur_orig_unload_all_models", orig_fn)
+    mm.unload_all_models = _ur_wrapped_unload_all_models
+
+
+def register_unload_cleanup_callback(cb: Callable[[], None]) -> None:
+    if cb not in _UNLOAD_CLEANUP_CALLBACKS:
+        _UNLOAD_CLEANUP_CALLBACKS.append(cb)
+    _install_comfy_unload_hook()
+
+
+register_unload_cleanup_callback(clear_smart_loader_caches)
 
 
 def _clone_if_possible(obj: Any) -> Any:
@@ -100,11 +140,16 @@ def _clone_if_possible(obj: Any) -> Any:
 
 
 def _get_cached_checkpoint(ckpt_name: str, loader_fn: Callable[[str], Tuple[Any, Any, Any]]) -> Tuple[Any, Any, Any]:
+    _install_comfy_unload_hook()
     key = ("ckpt", str(ckpt_name))
     cached = _SMART_LOADER_CACHE.get("ckpt")
     if cached is not None and cached[0] == key:
         ld_m, ld_c, ld_v = cached[1]
         return _clone_if_possible(ld_m), _clone_if_possible(ld_c), ld_v
+    cached = None
+    if "ckpt" in _SMART_LOADER_CACHE:
+        _SMART_LOADER_CACHE.pop("ckpt", None)
+        gc.collect()
     loaded = loader_fn(ckpt_name)
     _SMART_LOADER_CACHE["ckpt"] = (key, loaded)
     ld_m, ld_c, ld_v = loaded
@@ -112,29 +157,44 @@ def _get_cached_checkpoint(ckpt_name: str, loader_fn: Callable[[str], Tuple[Any,
 
 
 def _get_cached_unet(unet_name: str, weight_dtype: str, loader_fn: Callable[[str, str], Any]) -> Any:
+    _install_comfy_unload_hook()
     key = ("unet", str(unet_name), str(weight_dtype))
     cached = _SMART_LOADER_CACHE.get("unet")
     if cached is not None and cached[0] == key:
         return _clone_if_possible(cached[1])
+    cached = None
+    if "unet" in _SMART_LOADER_CACHE:
+        _SMART_LOADER_CACHE.pop("unet", None)
+        gc.collect()
     loaded = loader_fn(unet_name, weight_dtype)
     _SMART_LOADER_CACHE["unet"] = (key, loaded)
     return _clone_if_possible(loaded)
 
 
 def _get_cached_clip(cache_key: Tuple[Any, ...], loader_fn: Callable[[], Any]) -> Any:
+    _install_comfy_unload_hook()
     cached = _SMART_LOADER_CACHE.get("clip")
     if cached is not None and cached[0] == cache_key:
         return _clone_if_possible(cached[1])
+    cached = None
+    if "clip" in _SMART_LOADER_CACHE:
+        _SMART_LOADER_CACHE.pop("clip", None)
+        gc.collect()
     loaded = loader_fn()
     _SMART_LOADER_CACHE["clip"] = (cache_key, loaded)
     return _clone_if_possible(loaded)
 
 
 def _get_cached_vae(vae_name: str, loader_fn: Callable[[str], Any]) -> Any:
+    _install_comfy_unload_hook()
     key = ("vae", str(vae_name))
     cached = _SMART_LOADER_CACHE.get("vae")
     if cached is not None and cached[0] == key:
         return cached[1]
+    cached = None
+    if "vae" in _SMART_LOADER_CACHE:
+        _SMART_LOADER_CACHE.pop("vae", None)
+        gc.collect()
     loaded = loader_fn(vae_name)
     _SMART_LOADER_CACHE["vae"] = (key, loaded)
     return loaded
@@ -278,15 +338,20 @@ def apply_cached_torch_compile(
 
     unet_mode = plan["unet_mode"]
     out_model = model
-    base_model = getattr(model, "model", None)
-    dm = getattr(base_model, "diffusion_model", None) if base_model is not None else None
+    pre_base = getattr(model, "model", None)
+    pre_dm = getattr(pre_base, "diffusion_model", None) if pre_base is not None else None
 
-    if base_model is not None and dm is not None and hasattr(model, "clone"):
+    if pre_base is not None and pre_dm is not None and hasattr(model, "clone"):
         try:
             try:
                 out_model = model.clone(disable_dynamic=True)
             except TypeError:
                 out_model = model.clone()
+
+            # Resolve BaseModel & diffusion_model from out_model *after* clone(disable_dynamic=True)
+            # so dynamic-VRAM delegates compile and key the exact BaseModel instance executed by KSampler.
+            base_model = getattr(out_model, "model", None) or pre_base
+            dm = getattr(base_model, "diffusion_model", None) or pre_dm
 
             cache_key = ("inductor", unet_mode, False)
             per_model = _COMPILED_MODEL_CACHE.get(base_model)

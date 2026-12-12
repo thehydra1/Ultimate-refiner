@@ -13,6 +13,7 @@ UNet Fourier skip-connection filtering concept & baseline math adapted from Free
 """
 
 import math
+import weakref
 from typing import Tuple, Optional, Dict, Any, List
 import torch
 import torch.nn.functional as F
@@ -1488,9 +1489,11 @@ def _attach_diffusion_model_wrapper(model, wrapper_fn):
 
     if hasattr(model, "set_model_unet_function_wrapper"):
         existing_wrapper = getattr(model, "model_options", {}).get("model_function_wrapper", None)
+        model_ref = weakref.ref(model)
 
         def composed_unet_wrapper(apply_model_fn, args_dict):
-            dm = getattr(getattr(model, "model", None), "diffusion_model", None)
+            m_obj = model_ref()
+            dm = getattr(getattr(m_obj, "model", None), "diffusion_model", None) if m_obj is not None else None
             x_in = args_dict["input"]
             t_in = args_dict["timestep"]
             c_in = args_dict.get("c", {})
@@ -1814,9 +1817,13 @@ def apply_dit_freeu(
         return model
 
     s_max, s_min = _get_model_sigma_bounds(model, is_flow_matching=is_flow_matching)
+    model_ref = weakref.ref(model)
 
     def dit_freeu_wrapper(executor, *args, **kwargs):
-        dm = getattr(executor, "class_obj", None) or getattr(getattr(model, "model", None), "diffusion_model", None)
+        m_obj = model_ref()
+        dm = getattr(executor, "class_obj", None) or (
+            getattr(getattr(m_obj, "model", None), "diffusion_model", None) if m_obj is not None else None
+        )
         if dm is None or len(args) < 2:
             return executor(*args, **kwargs)
 
@@ -1828,7 +1835,7 @@ def apply_dit_freeu(
             return executor(*args, **kwargs)
 
         t_prog, is_partial, has_sigmas = _compute_wrapper_step_state(
-            model, t_in, to, is_flow_matching=is_flow_matching, s_max=s_max, s_min=s_min
+            None, t_in, to, is_flow_matching=is_flow_matching, s_max=s_max, s_min=s_min
         )
         if is_partial:
             return executor(*args, **kwargs)
@@ -1999,9 +2006,13 @@ def apply_split_brain_timestep(
         return model
 
     s_max, s_min = _get_model_sigma_bounds(model, is_flow_matching=is_flow_matching)
+    model_ref = weakref.ref(model)
 
     def split_brain_wrapper(executor, *args, **kwargs):
-        dm = getattr(executor, "class_obj", None) or getattr(getattr(model, "model", None), "diffusion_model", None)
+        m_obj = model_ref()
+        dm = getattr(executor, "class_obj", None) or (
+            getattr(getattr(m_obj, "model", None), "diffusion_model", None) if m_obj is not None else None
+        )
         if dm is None or len(args) < 2:
             return executor(*args, **kwargs)
 
@@ -2015,7 +2026,7 @@ def apply_split_brain_timestep(
             return executor(*args, **kwargs)
 
         t_prog, is_partial, has_sigmas = _compute_wrapper_step_state(
-            model, t_in, to, is_flow_matching=is_flow_matching, s_max=s_max, s_min=s_min
+            None, t_in, to, is_flow_matching=is_flow_matching, s_max=s_max, s_min=s_min
         )
         if is_partial:
             return executor(*args, **kwargs)
