@@ -492,7 +492,8 @@ function ensureAutocompleteStyles() {
     style.textContent = `
         .ur-ac-dropdown {
             position: fixed;
-            z-index: 12050;
+            z-index: 2147482500;
+            pointer-events: auto !important;
             min-width: 240px;
             max-width: 420px;
             max-height: 280px;
@@ -556,7 +557,14 @@ function ensureAutocompleteStyles() {
         .ur-ac-mgr-backdrop {
             position: fixed;
             inset: 0;
-            z-index: 12100;
+            width: 100vw;
+            height: 100vh;
+            max-width: none;
+            max-height: none;
+            margin: 0;
+            padding: 0;
+            border: none;
+            z-index: 2147483000;
             background: rgba(8, 10, 16, 0.84);
             backdrop-filter: blur(5px);
             display: flex;
@@ -564,6 +572,14 @@ function ensureAutocompleteStyles() {
             justify-content: center;
             font-family: Inter, system-ui, -apple-system, sans-serif;
             color: #e2e8f0;
+            pointer-events: auto !important;
+        }
+        dialog.ur-ac-mgr-backdrop:not([open]) {
+            display: none;
+        }
+        dialog.ur-ac-mgr-backdrop::backdrop {
+            background: transparent;
+            pointer-events: none;
         }
         .ur-ac-mgr-modal {
             width: min(700px, 94vw);
@@ -575,6 +591,7 @@ function ensureAutocompleteStyles() {
             display: flex;
             flex-direction: column;
             overflow: hidden;
+            pointer-events: auto !important;
         }
         .ur-ac-mgr-hdr {
             display: flex;
@@ -892,10 +909,25 @@ function attachBuiltInTagAutocomplete(textarea, onValueSync = null, forceAttach 
 
 async function openTagManagerModal() {
     ensureAutocompleteStyles();
-    document.querySelectorAll(".ur-ac-mgr-backdrop").forEach((el) => el.remove());
+    document.querySelectorAll(".ur-ac-mgr-backdrop").forEach((el) => {
+        try {
+            if (typeof el.close === "function" && el.open) el.close();
+        } catch {}
+        el.remove();
+    });
 
-    const backdrop = document.createElement("div");
+    // Use native <dialog> + showModal() + pointer-events: auto !important so this modal
+    // renders in the browser Top Layer above ComfyUI Settings (Reka-UI / PrimeVue) even
+    // while Reka-UI sets `document.body.style.pointerEvents = "none"` and traps focus.
+    const backdrop = document.createElement("dialog");
     backdrop.className = "ur-ac-mgr-backdrop";
+
+    const closeModal = () => {
+        try {
+            if (typeof backdrop.close === "function" && backdrop.open) backdrop.close();
+        } catch {}
+        backdrop.remove();
+    };
 
     const modal = document.createElement("div");
     modal.className = "ur-ac-mgr-modal";
@@ -907,7 +939,7 @@ async function openTagManagerModal() {
     const closeBtn = document.createElement("button");
     closeBtn.className = "ur-ac-mgr-btn";
     closeBtn.textContent = "Close";
-    closeBtn.onclick = () => backdrop.remove();
+    closeBtn.onclick = () => closeModal();
     hdr.appendChild(closeBtn);
 
     const body = document.createElement("div");
@@ -1132,10 +1164,35 @@ async function openTagManagerModal() {
         contentWrap.appendChild(filesCard);
     }
 
+    // Isolate pointer & focus events from ComfyUI Settings' Reka-UI dismissable-layer / focus-scope
+    backdrop.addEventListener("pointerdown", (e) => e.stopPropagation());
     backdrop.addEventListener("mousedown", (e) => {
-        if (e.target === backdrop) backdrop.remove();
+        e.stopPropagation();
+        if (e.target === backdrop) closeModal();
     });
+    backdrop.addEventListener("click", (e) => e.stopPropagation());
+    backdrop.addEventListener("focusin", (e) => e.stopPropagation());
+    backdrop.addEventListener("cancel", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        closeModal();
+    });
+    backdrop.addEventListener("keydown", (e) => {
+        if (e.key === "Escape") {
+            e.preventDefault();
+            e.stopPropagation();
+            closeModal();
+        }
+    });
+
     document.body.appendChild(backdrop);
+    try {
+        if (typeof backdrop.showModal === "function") {
+            backdrop.showModal();
+        }
+    } catch {
+        backdrop.setAttribute("open", "");
+    }
     await render();
 }
 

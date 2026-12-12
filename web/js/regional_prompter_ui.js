@@ -998,6 +998,7 @@ function injectStudioStyles() {
             background: rgba(8, 10, 16, 0.88); backdrop-filter: blur(6px);
             display: flex; align-items: center; justify-content: center;
             font-family: Inter, system-ui, -apple-system, sans-serif; color: #e2e8f0;
+            pointer-events: auto !important;
         }
         .pysssss-autocomplete {
             z-index: 11050 !important;
