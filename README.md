@@ -58,7 +58,7 @@ Full 2-stage SDXL pipeline: **`LoRA Stacker`** (1-wire `LORA_STACK`) → **`Smar
 </p>
 
 ### 2. DiT Simple + Hybrid Highres Fix ([Download JSON](example_workflows/2_DiT_Simple_and_Hybrid_Highres_Fix.json))
-Unified Flow-Matching DiT pipeline: **`Smart Loader`** in DiT mode (Diffusion Model + Single/Dual Text Encoder + External VAE) + **`LoRA Stacker`** + **`Resolution Selector`** (`DiT 16ch` / `DiT 32ch Flux2`) → **`DiT (Simple)`** → **`KSampler`** → **`DiT Highres Fix (Hybrid)`** (bypassable with `Ctrl + B`) → optional **`Smart Detailer (SAM3)`** (`Ctrl + B` to enable) → **`Color & Lighting (Simple)`**.
+Unified Flow-Matching DiT pipeline: **`Smart Loader`** in DiT mode (Diffusion Model + Single/Dual Text Encoder + External VAE) + **`LoRA Stacker`** + **`Resolution Selector`** (`DiT 16ch` / `DiT 32ch Flux2`) → **`DiT (Simple)`** → **`KSampler`** → **`DiT Highres Fix (Hybrid)`** (bypassable with `Ctrl + B`) → **`Color & Lighting (Simple)`**.
 
 <p align="center">
   <img src="docs/images/workflow_2_dit_hybrid.jpg" alt="Workflow 2: DiT Simple + Hybrid Highres Fix" width="100%" />
@@ -79,7 +79,7 @@ All-in-one multi-character spatial prompting workflow: **`Regional Prompter (Stu
 </p>
 
 ### 5. DiT Regional Prompter Studio + DiT Highres Fix ([Download JSON](example_workflows/5_DiT_Regional_Prompter_Highres_Fix.json))
-All-in-one Flow-Matching DiT multi-subject spatial prompting workflow: **`DiT Regional Prompter (Studio)`** (cached DiT UNET / Single-or-Dual CLIP / VAE loader, 1-Pass Joint-Attention masking for **Krea 2 / Flux / Flux 2 / Qwen-Image / Lumina 2** and Cross-Attention coupling for **Anima / Cosmos / Wan**, 4D/5D latent auto-detection, interactive Studio canvas, and 4D/5D-safe per-region LoRAs) feeds regionalized `model` into Pass 1 and mask-free `clean_model` directly into **`DiT Highres Fix (Hybrid)`** → optional **`Smart Detailer (SAM3)`** (`Ctrl + B` to enable).
+All-in-one Flow-Matching DiT multi-subject spatial prompting workflow: **`DiT Regional Prompter (Studio)`** (cached DiT UNET / Single-or-Dual CLIP / VAE loader, 1-Pass Joint-Attention masking for **Krea 2 / Flux / Flux 2 / Qwen-Image / Lumina 2** and Cross-Attention coupling for **Anima / Cosmos / Wan**, 4D/5D latent auto-detection, interactive Studio canvas, and 4D/5D-safe per-region LoRAs) feeds regionalized `model` into Pass 1 and mask-free `clean_model` directly into **`DiT Highres Fix (Hybrid)`**.
 
 <p align="center">
   <img src="docs/images/workflow_5_dit_regional.jpg" alt="Workflow 5: DiT Regional Prompter Studio + DiT Highres Fix" width="100%" />

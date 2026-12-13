@@ -51,6 +51,8 @@ try:
         _vae_encode_batch,
     )
     from .hybrid_hires_node import (
+        _align_latent_rank_to_model,
+        _sample_dit_hybrid_latent,
         _sample_hybrid_latent,
         _strip_upstream_spatial_distortion_hooks,
     )
@@ -87,6 +89,8 @@ except ImportError:
         _vae_encode_batch,
     )
     from nodes.hybrid_hires_node import (
+        _align_latent_rank_to_model,
+        _sample_dit_hybrid_latent,
         _sample_hybrid_latent,
         _strip_upstream_spatial_distortion_hooks,
     )
@@ -343,17 +347,20 @@ class UltimateRefinerSmartDetailer:
         eff_pos = detail_positive_opt if detail_positive_opt is not None else positive
         eff_neg = detail_negative_opt if detail_negative_opt is not None else negative
         target_long_side = resolve_crop_size_px(crop_size)
-        align_mult = max(32, _get_spatial_alignment_multiple(model, vae, is_unet=True)) if vae is not None else 32
 
         # Prepare clean partial-denoise-safe model clone ONCE (no circular references!)
         work_model = None
+        is_unet = True
         is_flow_matching = False
         if float(denoise) > 1e-4 and model is not None:
-            work_model = _strip_upstream_spatial_distortion_hooks(model, strip_unet_wrapper=False)
+            work_model = _strip_upstream_spatial_distortion_hooks(model, strip_unet_wrapper=True)
             try:
-                _, _, is_flow_matching = detect_model_architecture(work_model)
+                _, is_unet, is_flow_matching = detect_model_architecture(work_model)
             except Exception:
+                is_unet = True
                 is_flow_matching = False
+
+        align_mult = max(32, _get_spatial_alignment_multiple(model, vae, is_unet=is_unet)) if vae is not None else 32
 
         out_images: List[torch.Tensor] = []
         out_masks: List[torch.Tensor] = []
@@ -476,12 +483,14 @@ class UltimateRefinerSmartDetailer:
                     else:
                         z_in = _vae_encode_batch(vae, work_crop)
                         crop_model = work_model.clone() if hasattr(work_model, "clone") else work_model
-                        if float(cfg) > 1.5:
+                        if is_flow_matching:
+                            z_in = _align_latent_rank_to_model(crop_model, z_in)
+                        if float(cfg) > (1.15 if is_flow_matching else 1.5):
                             crop_model = attach_highres_cfg_decay(crop_model, cfg_decay=0.12)
                         crop_model = apply_detail_daemon_model_patch(
                             crop_model,
                             enabled=True,
-                            amount=0.18,
+                            amount=0.14 if is_flow_matching else 0.18,
                             start=0.35,
                             end=0.90,
                             bias=0.60,
@@ -500,22 +509,40 @@ class UltimateRefinerSmartDetailer:
                             end_progress=0.55,
                             dc_lock_ratio=0.22,
                             anti_hallucination_midband=False,
+                            dit_detail_boost=0.12 if is_flow_matching else 0.0,
                         )
-                        z_out = _sample_hybrid_latent(
-                            model=crop_model,
-                            positive=pos_crop,
-                            negative=neg_crop,
-                            latent_samples=z_in,
-                            seed=int(seed) + det_idx * 13 + b * 997,
-                            steps=int(steps),
-                            cfg=float(cfg),
-                            sampler_name=str(sampler_name),
-                            scheduler=str(scheduler),
-                            denoise=float(denoise),
-                            macro_noise_suppression=0.15,
-                            custom_sampler=custom_sampler,
-                            custom_sigmas=None,
-                        )
+                        if is_flow_matching:
+                            z_out = _sample_dit_hybrid_latent(
+                                model=crop_model,
+                                positive=pos_crop,
+                                negative=neg_crop,
+                                latent_samples=z_in,
+                                seed=int(seed) + det_idx * 13 + b * 997,
+                                steps=int(steps),
+                                cfg=float(cfg),
+                                sampler_name=str(sampler_name),
+                                scheduler=str(scheduler),
+                                denoise=float(denoise),
+                                macro_noise_suppression=0.15,
+                                custom_sampler=custom_sampler,
+                                custom_sigmas=None,
+                            )
+                        else:
+                            z_out = _sample_hybrid_latent(
+                                model=crop_model,
+                                positive=pos_crop,
+                                negative=neg_crop,
+                                latent_samples=z_in,
+                                seed=int(seed) + det_idx * 13 + b * 997,
+                                steps=int(steps),
+                                cfg=float(cfg),
+                                sampler_name=str(sampler_name),
+                                scheduler=str(scheduler),
+                                denoise=float(denoise),
+                                macro_noise_suppression=0.15,
+                                custom_sampler=custom_sampler,
+                                custom_sigmas=None,
+                            )
                         refined_work = _vae_decode_batch(vae, z_out, tiled_decode=False)
 
                     refined_work = _normalize_image_tensor_4d(refined_work).detach().float().cpu().clamp(0.0, 1.0)
