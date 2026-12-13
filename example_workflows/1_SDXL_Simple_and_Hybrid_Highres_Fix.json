@@ -1,8 +1,8 @@
 {
   "id": "91a7989b-cc06-5bb5-ab7a-0d1f36b88804",
   "revision": 0,
-  "last_node_id": 20,
-  "last_link_id": 22,
+  "last_node_id": 22,
+  "last_link_id": 27,
   "nodes": [
     {
       "id": 1,
@@ -56,7 +56,8 @@
           "type": "MODEL",
           "links": [
             5,
-            15
+            15,
+            24
           ],
           "slot_index": 0
         },
@@ -71,7 +72,8 @@
           "type": "VAE",
           "links": [
             11,
-            18
+            18,
+            27
           ],
           "slot_index": 2
         },
@@ -80,7 +82,8 @@
           "type": "CONDITIONING",
           "links": [
             7,
-            16
+            16,
+            25
           ],
           "slot_index": 3
         },
@@ -89,7 +92,8 @@
           "type": "CONDITIONING",
           "links": [
             8,
-            17
+            17,
+            26
           ],
           "slot_index": 4
         }
@@ -302,9 +306,9 @@
         "Node name for S&R": "Note"
       },
       "widgets_values": [
-        "\u2022 Select your SDXL checkpoint in Smart Loader. For V-Prediction checkpoints, set sampling_type = 'V-Prediction + ZSNR' (EPS models can stay on 'Auto').\n\u2022 clip_skip defaults to Auto (-2 for SDXL/Illustrious/NoobAI/Pony, -1 for SD 1.5).\n\u2022 LoRA Stacker connects via one LORA_STACK wire so LoRA weights and trigger words apply before encoding.\n\u2022 Use Resolution Selector to pick an aspect bucket and batch_size.\n\u2022 Optional torch_compile (SDXL-only, defaults to Off): enable Inductor on Linux/WSL2 for extra batch speed."
+        "• Select your SDXL checkpoint in Smart Loader. For V-Prediction checkpoints, set sampling_type = 'V-Prediction + ZSNR' (EPS models can stay on 'Auto').\n• clip_skip defaults to Auto (-2 for SDXL/Illustrious/NoobAI/Pony, -1 for SD 1.5).\n• LoRA Stacker connects via one LORA_STACK wire so LoRA weights and trigger words apply before encoding.\n• Use Resolution Selector to pick an aspect bucket and batch_size.\n• Optional torch_compile (SDXL-only, defaults to Off): enable Inductor on Linux/WSL2 for extra batch speed."
       ],
-      "title": "GUIDE \u2014 Step 1: Loader, LoRAs & Resolution",
+      "title": "GUIDE — Step 1: Loader, LoRAs & Resolution",
       "color": "#432",
       "bgcolor": "#653"
     },
@@ -533,9 +537,9 @@
         "Node name for S&R": "Note"
       },
       "widgets_values": [
-        "\u2022 Keep highres_bbox_reduction = 'None' on the Base Pass.\n\u2022 rescale_cfg_mode = 'Preset Default' keeps native CFG output. Switch to Mild, Strong, or Spectral 3-Band if high CFG causes highlight clipping.\n\u2022 If multi-character hands drift, set freeu_mode = 'Off'.\n\u2022 For same-seed pose variety, enable cads_mode or weirdness_mode."
+        "• Keep highres_bbox_reduction = 'None' on the Base Pass.\n• rescale_cfg_mode = 'Preset Default' keeps native CFG output. Switch to Mild, Strong, or Spectral 3-Band if high CFG causes highlight clipping.\n• If multi-character hands drift, set freeu_mode = 'Off'.\n• For same-seed pose variety, enable cads_mode or weirdness_mode."
       ],
-      "title": "GUIDE \u2014 Step 2: Base Pass Refiner",
+      "title": "GUIDE — Step 2: Base Pass Refiner",
       "color": "#432",
       "bgcolor": "#653"
     },
@@ -560,9 +564,9 @@
         "Node name for S&R": "Note"
       },
       "widgets_values": [
-        "\u2022 Configure steps, CFG, sampler, and scheduler according to your checkpoint author's recommended settings.\n\u2022 Match preview_steps on the Refiner node to your KSampler step count if you connect the DIAGNOSTIC_GRAPH output.\n\u2022 KSampler batch count is controlled automatically by Resolution Selector's batch_size."
+        "• Configure steps, CFG, sampler, and scheduler according to your checkpoint author's recommended settings.\n• Match preview_steps on the Refiner node to your KSampler step count if you connect the DIAGNOSTIC_GRAPH output.\n• KSampler batch count is controlled automatically by Resolution Selector's batch_size."
       ],
-      "title": "GUIDE \u2014 Step 2: KSampler Settings",
+      "title": "GUIDE — Step 2: KSampler Settings",
       "color": "#432",
       "bgcolor": "#653"
     },
@@ -682,7 +686,7 @@
       "widgets_values": [
         1.5,
         "1x (Single Pass)",
-        "Pixel Upscale -> VAE Encode (Sharpest \u2014 Recommended)",
+        "Pixel Upscale -> VAE Encode (Sharpest — Recommended)",
         42,
         "fixed",
         16,
@@ -719,9 +723,9 @@
         "Node name for S&R": "Note"
       },
       "widgets_values": [
-        "\u2022 Whole-image Highres Fix refines the full canvas without pixel-space tile seams, object ghosting, or background cloning.\n\u2022 Wire the clean post-LoRA MODEL from Smart Loader straight into Hybrid Highres Fix (no second Refiner node required).\n\u2022 Optional UpscaleModelLoader is bypassed by default and falls back to built-in Lanczos; select a model and press Ctrl+B to enable."
+        "• Whole-image Highres Fix refines the full canvas without pixel-space tile seams, object ghosting, or background cloning.\n• Wire the clean post-LoRA MODEL from Smart Loader straight into Hybrid Highres Fix (no second Refiner node required).\n• Optional UpscaleModelLoader is bypassed by default and falls back to built-in Lanczos; select a model and press Ctrl+B to enable."
       ],
-      "title": "GUIDE \u2014 Step 3: Hybrid Highres Fix",
+      "title": "GUIDE — Step 3: Hybrid Highres Fix",
       "color": "#432",
       "bgcolor": "#653"
     },
@@ -746,9 +750,9 @@
         "Node name for S&R": "Note"
       },
       "widgets_values": [
-        "\u2022 1.25x\u20131.65x: Use iterations = '1x (Single Pass)'.\n\u2022 1.75x\u20132.0x: Switch iterations to '2x (Double Pass)' (denoise controls Pass 1; denoise_2nd_pass controls Pass 2).\n\u2022 Above 2.1x: Automatically switches to Step-Synchronized Latent MultiDiffusion with VRAM-aware batching and tiled VAE decode.\n\u2022 Adjust structure_protection (pose/layout lock) and detail_enhance (micro-detail + wavelet color lock) to taste."
+        "• 1.25x–1.65x: Use iterations = '1x (Single Pass)'.\n• 1.75x–2.0x: Switch iterations to '2x (Double Pass)' (denoise controls Pass 1; denoise_2nd_pass controls Pass 2).\n• Above 2.1x: Automatically switches to Step-Synchronized Latent MultiDiffusion with VRAM-aware batching and tiled VAE decode.\n• Adjust structure_protection (pose/layout lock) and detail_enhance (micro-detail + wavelet color lock) to taste."
       ],
-      "title": "GUIDE \u2014 Step 3: Scale, Protection & Detail",
+      "title": "GUIDE — Step 3: Scale, Protection & Detail",
       "color": "#432",
       "bgcolor": "#653"
     },
@@ -756,7 +760,7 @@
       "id": 18,
       "type": "UltimateRefinerColorSimple",
       "pos": [
-        3086,
+        3676,
         100
       ],
       "size": [
@@ -770,7 +774,7 @@
         {
           "name": "images",
           "type": "IMAGE",
-          "link": 19
+          "link": 23
         },
         {
           "name": "image_ref_opt",
@@ -812,7 +816,7 @@
         0.0,
         0.0,
         0.0,
-        "Single (Fastest \u2014 Skip Preview Sheet)"
+        "Single (Fastest — Skip Preview Sheet)"
       ],
       "title": "Color & Lighting (Simple) [Optional Final Polish]",
       "color": "#47331d",
@@ -822,7 +826,7 @@
       "id": 19,
       "type": "SaveImage",
       "pos": [
-        3086,
+        3676,
         465
       ],
       "size": [
@@ -852,7 +856,7 @@
       "id": 20,
       "type": "Note",
       "pos": [
-        3086,
+        3676,
         790
       ],
       "size": [
@@ -869,11 +873,151 @@
         "Node name for S&R": "Note"
       },
       "widgets_values": [
-        "\u2022 Hybrid Highres Fix already preserves base exposure and palette via wavelet color lock.\n\u2022 Color & Lighting (Simple) adds optional ~10 ms GPU tonal/clarity polish and optional reference color matching (image_ref_opt).\n\u2022 Bypass this node (Ctrl+B) or set effect_strength = 0.0 for untouched Hybrid Highres Fix output."
+        "• Hybrid Highres Fix already preserves base exposure and palette via wavelet color lock.\n• Color & Lighting (Simple) adds optional ~10 ms GPU tonal/clarity polish and optional reference color matching (image_ref_opt).\n• Bypass this node (Ctrl+B) or set effect_strength = 0.0 for untouched Hybrid Highres Fix output."
       ],
-      "title": "GUIDE \u2014 Step 4: Color Polish & Save",
+      "title": "GUIDE — Step 4: Color Polish & Save",
       "color": "#432",
       "bgcolor": "#653"
+    },
+    {
+      "id": 21,
+      "type": "UltimateRefinerSmartDetailer",
+      "pos": [
+        3086,
+        100
+      ],
+      "size": [
+        480,
+        540
+      ],
+      "flags": {},
+      "order": 15,
+      "mode": 4,
+      "inputs": [
+        {
+          "name": "image",
+          "type": "IMAGE",
+          "link": 19
+        },
+        {
+          "name": "model",
+          "type": "MODEL",
+          "link": 24
+        },
+        {
+          "name": "positive",
+          "type": "CONDITIONING",
+          "link": 25
+        },
+        {
+          "name": "negative",
+          "type": "CONDITIONING",
+          "link": 26
+        },
+        {
+          "name": "vae",
+          "type": "VAE",
+          "link": 27
+        },
+        {
+          "name": "upscale_model",
+          "type": "UPSCALE_MODEL",
+          "link": null,
+          "shape": 7
+        },
+        {
+          "name": "detail_positive_opt",
+          "type": "CONDITIONING",
+          "link": null,
+          "shape": 7
+        },
+        {
+          "name": "detail_negative_opt",
+          "type": "CONDITIONING",
+          "link": null,
+          "shape": 7
+        },
+        {
+          "name": "mask_opt",
+          "type": "MASK",
+          "link": null,
+          "shape": 7
+        },
+        {
+          "name": "custom_sampler",
+          "type": "SAMPLER",
+          "link": null,
+          "shape": 7
+        }
+      ],
+      "outputs": [
+        {
+          "name": "image",
+          "type": "IMAGE",
+          "links": [
+            23
+          ],
+          "slot_index": 0
+        },
+        {
+          "name": "detail_mask",
+          "type": "MASK",
+          "links": [],
+          "slot_index": 1
+        },
+        {
+          "name": "detection_preview",
+          "type": "IMAGE",
+          "links": [],
+          "slot_index": 2
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "UltimateRefinerSmartDetailer"
+      },
+      "widgets_values": [
+        "Auto-Download: sam3.1_multiplex_fp16.safetensors (Comfy-Org HF, ~1.62 GB — No Login)",
+        "Faces + Eyes (Best All-Round)",
+        "",
+        0.42,
+        4,
+        "1024 (SDXL Native Square — Recommended)",
+        0,
+        "randomize",
+        10,
+        5.0,
+        "euler_ancestral",
+        "sgm_uniform",
+        0.34,
+        1.35,
+        0.85
+      ]
+    },
+    {
+      "id": 22,
+      "type": "Note",
+      "pos": [
+        3086,
+        695
+      ],
+      "size": [
+        480,
+        265
+      ],
+      "flags": {},
+      "order": 0,
+      "mode": 0,
+      "inputs": [],
+      "outputs": [],
+      "title": "Smart Detailer (SAM 3.1) — Quick Guide",
+      "properties": {
+        "text": ""
+      },
+      "widgets_values": [
+        "OPTIONAL: SMART DETAILER (SAM 3.1) — Press Ctrl + B to Enable\n• Bypassed by default so the base + Highres Fix workflow runs immediately.\n• 1-Click Auto-Download: Leave sam3_model on 'Auto-Download' to pull Comfy-Org's ungated sam3.1_multiplex_fp16.safetensors (~1.62 GB, zero Hugging Face login/token needed) straight into models/sams/ on first run, or select any local *sam3*.safetensors file.\n• Target Presets: Tuned for Human, Anime, and Anthro/Furry subjects (Faces, Faces + Eyes, Hands & Paws, Feet/Paws/Hooves, or Custom Hint) with built-in tail exclusion.\n• Fast 1:1 Crops: 1024 (best quality) / 896 / 768 square buckets avoid torch.compile recompiles (~1–1.5s/region) and preserve crisp detail via Wavelet Color Lock."
+      ],
+      "color": "#232",
+      "bgcolor": "#353"
     }
   ],
   "links": [
@@ -993,7 +1137,7 @@
       19,
       15,
       0,
-      18,
+      21,
       0,
       "IMAGE"
     ],
@@ -1020,6 +1164,46 @@
       15,
       6,
       "LATENT"
+    ],
+    [
+      23,
+      21,
+      0,
+      18,
+      0,
+      "IMAGE"
+    ],
+    [
+      24,
+      1,
+      0,
+      21,
+      1,
+      "MODEL"
+    ],
+    [
+      25,
+      1,
+      3,
+      21,
+      2,
+      "CONDITIONING"
+    ],
+    [
+      26,
+      1,
+      4,
+      21,
+      3,
+      "CONDITIONING"
+    ],
+    [
+      27,
+      1,
+      2,
+      21,
+      4,
+      "VAE"
     ]
   ],
   "groups": [
@@ -1060,9 +1244,21 @@
       "flags": {}
     },
     {
-      "title": "Step 4: Color Restore & Final Save",
+      "title": "Step 4: Optional Smart Detailer (SAM 3.1 — Ctrl+B to Enable)",
       "bounding": [
         3050.0,
+        14.0,
+        552.0,
+        976.0
+      ],
+      "color": "#3f789e",
+      "font_size": 24,
+      "flags": {}
+    },
+    {
+      "title": "Step 5: Color Restore & Final Save",
+      "bounding": [
+        3640.0,
         14.0,
         472.0,
         1017.0

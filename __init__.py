@@ -1,8 +1,9 @@
 """
 Hydra's Refiner Nodes (`Ultimate Refiner`)
-Unified 17-Node Model Steering, Whole-Canvas Hybrid Highres Fix, Interactive Regional Prompter Studio,
-Smart Loader, LoRA Stacker, GPU Color & Lighting, and XY Benchmark Suite for SDXL (EPS & V-Prediction + ZSNR)
-and Flow-Matching DiT models (Krea 2 RAW / Turbo, Flux 1 / Flux 2, Qwen-Image, Anima, Lumina 2, SD3.5, Wan).
+Unified 18-Node Model Steering, Whole-Canvas Hybrid Highres Fix, Interactive Regional Prompter Studio,
+SAM3 Smart Detailer, Smart Loader, LoRA Stacker, GPU Color & Lighting, and XY Benchmark Suite for SDXL
+(EPS & V-Prediction + ZSNR) and Flow-Matching DiT models (Krea 2 RAW / Turbo, Flux 1 / Flux 2,
+Qwen-Image, Anima, Lumina 2, SD3.5, Wan).
 """
 
 import os
@@ -43,6 +44,9 @@ try:
     from .nodes.smart_loader_node import (
         UltimateRefinerSmartLoader,
     )
+    from .nodes.smart_detailer_node import (
+        UltimateRefinerSmartDetailer,
+    )
 except ImportError:
     from core.template_routes import register_workflow_template_routes
     from core.autocomplete_routes import register_autocomplete_routes
@@ -79,6 +83,9 @@ except ImportError:
     from nodes.smart_loader_node import (
         UltimateRefinerSmartLoader,
     )
+    from nodes.smart_detailer_node import (
+        UltimateRefinerSmartDetailer,
+    )
 
 NODE_CLASS_MAPPINGS = {
     "SDXLMegaEnhancerSimple": SDXLMegaEnhancerSimple,
@@ -98,6 +105,7 @@ NODE_CLASS_MAPPINGS = {
     "UltimateRefinerResolutionSelector": UltimateRefinerResolutionSelector,
     "UltimateRefinerLoraStacker": UltimateRefinerLoraStacker,
     "UltimateRefinerSmartLoader": UltimateRefinerSmartLoader,
+    "UltimateRefinerSmartDetailer": UltimateRefinerSmartDetailer,
 }
 
 NODE_DISPLAY_NAME_MAPPINGS = {
@@ -118,6 +126,7 @@ NODE_DISPLAY_NAME_MAPPINGS = {
     "UltimateRefinerResolutionSelector": "Ultimate Refiner - Resolution Selector",
     "UltimateRefinerLoraStacker": "Ultimate Refiner - LoRA Stacker",
     "UltimateRefinerSmartLoader": "Ultimate Refiner - Smart Loader",
+    "UltimateRefinerSmartDetailer": "Ultimate Refiner - Smart Detailer (SAM3)",
 }
 
 WEB_DIRECTORY = "./web"

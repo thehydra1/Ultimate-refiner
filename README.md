@@ -33,7 +33,7 @@ Instead of chaining half a dozen competing nodes (Detail Daemon, FreeU, PAG, CAD
    ```bash
    git clone https://github.com/thehydra1/Ultimate-refiner.git "Ultimate Refiner"
    ```
-3. **Restart ComfyUI** and hard-refresh your browser (`Ctrl + F5`). No extra `pip install` packages are required—all **17 nodes** appear under **`Hydra's Refiner Nodes`**, and all **5 starter workflows** appear under **Workflow → Browse Templates → Ultimate Refiner**.
+3. **Restart ComfyUI** and hard-refresh your browser (`Ctrl + F5`). No extra `pip install` packages are required—all **18 nodes** appear under **`Hydra's Refiner Nodes`**, and all **5 starter workflows** appear under **Workflow → Browse Templates → Ultimate Refiner**.
 
 ### Option 2 — Manual ZIP Download
 
@@ -51,14 +51,14 @@ All **5 templates** use only **Ultimate Refiner + built-in ComfyUI nodes** (zero
 > Configure **steps, CFG, sampler, and scheduler** in each workflow's KSampler according to your checkpoint or DiT model author's recommended parameters.
 
 ### 1. SDXL Simple + Hybrid Highres Fix ([Download JSON](example_workflows/1_SDXL_Simple_and_Hybrid_Highres_Fix.json))
-Full 2-stage SDXL pipeline: **`LoRA Stacker`** (1-wire `LORA_STACK`) → **`Smart Loader`** (EPS or V-Prediction + ZSNR, Auto CLIP Skip) + **`Resolution Selector`** → **`SDXL (Simple)`** → **`KSampler`** → **`Highres Fix (Hybrid)`** (whole-canvas 1x/2x/MultiDiffusion) → optional **`Color & Lighting (Simple)`**.
+Full 2-stage SDXL pipeline: **`LoRA Stacker`** (1-wire `LORA_STACK`) → **`Smart Loader`** (EPS or V-Prediction + ZSNR, Auto CLIP Skip) + **`Resolution Selector`** → **`SDXL (Simple)`** → **`KSampler`** → **`Highres Fix (Hybrid)`** (whole-canvas 1x/2x/MultiDiffusion) → optional **`Smart Detailer (SAM3)`** (`Ctrl + B` to enable, 1-click ungated SAM 3.1 auto-download) → optional **`Color & Lighting (Simple)`**.
 
 <p align="center">
   <img src="docs/images/workflow_1_sdxl_hybrid.jpg" alt="Workflow 1: SDXL Simple + Hybrid Highres Fix" width="100%" />
 </p>
 
 ### 2. DiT Simple + Hybrid Highres Fix ([Download JSON](example_workflows/2_DiT_Simple_and_Hybrid_Highres_Fix.json))
-Unified Flow-Matching DiT pipeline: **`Smart Loader`** in DiT mode (Diffusion Model + Single/Dual Text Encoder + External VAE) + **`LoRA Stacker`** + **`Resolution Selector`** (`DiT 16ch` / `DiT 32ch Flux2`) → **`DiT (Simple)`** → **`KSampler`** → **`DiT Highres Fix (Hybrid)`** (bypassable with `Ctrl + B`) → **`Color & Lighting (Simple)`**.
+Unified Flow-Matching DiT pipeline: **`Smart Loader`** in DiT mode (Diffusion Model + Single/Dual Text Encoder + External VAE) + **`LoRA Stacker`** + **`Resolution Selector`** (`DiT 16ch` / `DiT 32ch Flux2`) → **`DiT (Simple)`** → **`KSampler`** → **`DiT Highres Fix (Hybrid)`** (bypassable with `Ctrl + B`) → optional **`Smart Detailer (SAM3)`** (`Ctrl + B` to enable) → **`Color & Lighting (Simple)`**.
 
 <p align="center">
   <img src="docs/images/workflow_2_dit_hybrid.jpg" alt="Workflow 2: DiT Simple + Hybrid Highres Fix" width="100%" />
@@ -72,14 +72,14 @@ Seed-locked single-node comparison harness defaulting to **`Style Tiers (Safe �
 </p>
 
 ### 4. SDXL Regional Prompter Studio + 2× Hybrid Highres Fix ([Download JSON](example_workflows/4_SDXL_Regional_Prompter_Double_Highres_Fix.json))
-All-in-one multi-character spatial prompting workflow: **`Regional Prompter (Studio)`** (cached built-in Checkpoint/VAE loader, interactive canvas editor, isolated per-region LoRAs, anti-bleed `attn1` isolation) feeds regionalized `model` to Pass 1 and mask-free `clean_model` directly to **`Highres Fix (Hybrid)`** (`2.0x`, `2x Double Pass`).
+All-in-one multi-character spatial prompting workflow: **`Regional Prompter (Studio)`** (cached built-in Checkpoint/VAE loader, interactive canvas editor, isolated per-region LoRAs, anti-bleed `attn1` isolation) feeds regionalized `model` to Pass 1 and mask-free `clean_model` directly to **`Highres Fix (Hybrid)`** (`2.0x`, `2x Double Pass`) → optional **`Smart Detailer (SAM3)`** (`Ctrl + B` to enable) → **`Color & Lighting (Simple)`**.
 
 <p align="center">
   <img src="docs/images/workflow_4_regional_prompter.jpg" alt="Workflow 4: SDXL Regional Prompter Studio + 2x Hybrid Highres Fix" width="100%" />
 </p>
 
 ### 5. DiT Regional Prompter Studio + DiT Highres Fix ([Download JSON](example_workflows/5_DiT_Regional_Prompter_Highres_Fix.json))
-All-in-one Flow-Matching DiT multi-subject spatial prompting workflow: **`DiT Regional Prompter (Studio)`** (cached DiT UNET / Single-or-Dual CLIP / VAE loader, 1-Pass Joint-Attention masking for **Krea 2 / Flux / Flux 2 / Qwen-Image / Lumina 2** and Cross-Attention coupling for **Anima / Cosmos / Wan**, 4D/5D latent auto-detection, interactive Studio canvas, and 4D/5D-safe per-region LoRAs) feeds regionalized `model` into Pass 1 and mask-free `clean_model` directly into **`DiT Highres Fix (Hybrid)`**.
+All-in-one Flow-Matching DiT multi-subject spatial prompting workflow: **`DiT Regional Prompter (Studio)`** (cached DiT UNET / Single-or-Dual CLIP / VAE loader, 1-Pass Joint-Attention masking for **Krea 2 / Flux / Flux 2 / Qwen-Image / Lumina 2** and Cross-Attention coupling for **Anima / Cosmos / Wan**, 4D/5D latent auto-detection, interactive Studio canvas, and 4D/5D-safe per-region LoRAs) feeds regionalized `model` into Pass 1 and mask-free `clean_model` directly into **`DiT Highres Fix (Hybrid)`** → optional **`Smart Detailer (SAM3)`** (`Ctrl + B` to enable).
 
 <p align="center">
   <img src="docs/images/workflow_5_dit_regional.jpg" alt="Workflow 5: DiT Regional Prompter Studio + DiT Highres Fix" width="100%" />
@@ -87,7 +87,7 @@ All-in-one Flow-Matching DiT multi-subject spatial prompting workflow: **`DiT Re
 
 ---
 
-## All 17 Nodes at a Glance
+## All 18 Nodes at a Glance
 
 All nodes register under **`Hydra's Refiner Nodes`**:
 
@@ -99,6 +99,7 @@ All nodes register under **`Hydra's Refiner Nodes`**:
 | | **Ultimate Refiner - DiT (Advanced)** | Full parameter control over all DiT-compatible subsystems (incompatible UNet controls auto-locked). |
 | **Hybrid Highres Fix** | **Ultimate Refiner - Highres Fix (Hybrid)** | Whole-canvas SDXL Highres Fix (`1x` / `2x` progressive pyramid up to `2.1x`, Step-Synchronized Latent MultiDiffusion above `2.1x`, built-in wavelet color lock). |
 | | **Ultimate Refiner - DiT Highres Fix (Hybrid)** | Native 4D & 5D Flow-Matching DiT Highres Fix with shift-compensated denoise, distilled `CFG=1.0` support, and automatic MultiDiffusion above `2.1x`. |
+| **Smart Detailer (SAM3)** | **Ultimate Refiner - Smart Detailer (SAM3)** | Lightweight single-pass SAM 3.1 open-vocabulary detailer for Human, Anime, and Anthro/Furry Faces, Paired Eyes, Hands/Paws, Feet/Paws/Hooves, or Custom Hints with 1-click ungated Hugging Face auto-download (`Comfy-Org/sam3.1`, no login required), fixed 1:1 square crop buckets (`768` / `896` / `1024`), pixel-mask tail exclusion, and Wavelet Color Lock paste-back. |
 | **Loaders & Utilities** | **Ultimate Refiner - Smart Loader** | Unified SDXL (EPS / V-Pred ZSNR / Auto CLIP Skip / Baked or External VAE) & DiT (UNET + Single/Dual CLIP + VAE) loader with `LORA_STACK` patching, automatic trigger-word merging, and Positive/Negative encoding. |
 | | **Ultimate Refiner - LoRA Stacker** | Dynamic 1–10 slot LoRA stacker (`LORA_STACK` 1-wire or standalone `MODEL/CLIP`), per-slot mute toggles, linked CLIP weights, master `global_strength`, and `.safetensors` trigger-word extraction. |
 | | **Ultimate Refiner - Resolution Selector** | Aspect-ratio bucket selector (`1024×1024` & `1536×1536` grids + custom dimensions), `batch_size`, and `4ch` / `16ch` / `32ch Flux2` empty latent creation. |
@@ -266,6 +267,18 @@ Every SDXL and DiT Refiner node renders a live inline canvas plot plus a `1920×
 | **`dit_denoise_mode`** *(DiT)* | `Balanced Flow Denoise` compensates high Flow-Matching schedule shift via a soft $\sqrt{\text{shift}}$ curve; `Strict Linear` gives gentler polish; `Raw Schedule Tail` uses native ComfyUI slicing. |
 | **`detail_enhance`** | Controls built-in detail polish, halo-free pre-sharpening, cosine CFG decay (auto-disabled at `cfg <= 1.15` for distilled/Turbo models), and Dual-Scale YCbCr wavelet color lock. |
 | **`structure_protection`** | Controls frequency structure anchoring, scale-aware attention entropy scaling, and low-frequency noise suppression (`Off` / `Light` / `Balanced` / `Strong`). |
+
+</details>
+
+<details>
+<summary><strong>Click to expand: Smart Detailer (SAM 3.1) Parameters &amp; Auto-Download</strong></summary>
+
+| Parameter | Behavior |
+| :--- | :--- |
+| **`sam3_model`** | Auto-scans `models/sams/` and `models/checkpoints/` for `*sam3*.safetensors`. Leave on **`Auto-Download: sam3.1_multiplex_fp16.safetensors`** to pull Comfy-Org's public, completely ungated FP16 SAM 3.1 checkpoint (`~1.62 GB`, zero Hugging Face login/token required) straight into `models/sams/` on first run, or select `None` to drive detailing with a wired `mask_opt`. |
+| **`target_area` &amp; `custom_hint`** | Curated multi-hint presets (**Faces**, **Faces + Eyes**, **Eyes Only**, **Hands &amp; Paws**, **Feet, Paws &amp; Hooves**, **Anthro / Furry Head &amp; Muzzle**, or **Custom Hint**) share one single SAM 3.1 vision-backbone pass (~70–100 ms warm) with pixel-mask-accurate tail exclusion. |
+| **`crop_size`** | Fixed 1:1 square diffusion buckets (`768` / `896` / `1024`) avoid `torch.compile` Inductor recompiles across varying detections (~1.0–1.5 s/region on RTX 5090), automatically taper excess padding on close-up highres faces, and use optional `upscale_model` on paste-back when the native crop is larger than the bucket. |
+| **`color_lock` &amp; `crop_padding`** | Seamless border-faded Gaussian mask + Dual-Scale YCbCr Wavelet Color Lock prevents paste-back seams or exposure shifts. |
 
 </details>
 

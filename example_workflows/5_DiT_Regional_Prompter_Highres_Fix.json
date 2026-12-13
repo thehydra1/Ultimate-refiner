@@ -1,8 +1,8 @@
 {
   "id": "e4a91c22-7b58-4d93-a601-9f31d8c04e55",
   "revision": 0,
-  "last_node_id": 15,
-  "last_link_id": 25,
+  "last_node_id": 17,
+  "last_link_id": 31,
   "nodes": [
     {
       "id": 1,
@@ -60,7 +60,8 @@
           "slot_index": 1,
           "links": [
             4,
-            12
+            12,
+            28
           ]
         },
         {
@@ -69,7 +70,8 @@
           "slot_index": 2,
           "links": [
             5,
-            13
+            13,
+            29
           ]
         },
         {
@@ -99,7 +101,8 @@
           "type": "MODEL",
           "slot_index": 6,
           "links": [
-            11
+            11,
+            27
           ]
         },
         {
@@ -108,7 +111,8 @@
           "slot_index": 7,
           "links": [
             8,
-            14
+            14,
+            30
           ]
         },
         {
@@ -231,7 +235,7 @@
         "None (Full Effect on Upscale)",
         28,
         "Balanced 3D Pop (Recommended)",
-        "Crisp Anatomy + Rich Texture (+0.14 \u2014 Recommended)"
+        "Crisp Anatomy + Rich Texture (+0.14 — Recommended)"
       ],
       "title": "Pass 1: Ultimate Refiner - DiT (Simple) [Regional Base]",
       "color": "#223447",
@@ -363,7 +367,8 @@
           "type": "UPSCALE_MODEL",
           "slot_index": 0,
           "links": [
-            15
+            15,
+            31
           ]
         }
       ],
@@ -460,7 +465,7 @@
       "widgets_values": [
         1.5,
         "1x (Single Pass)",
-        "Pixel Upscale -> VAE Encode (Sharpest \u2014 Recommended)",
+        "Pixel Upscale -> VAE Encode (Sharpest — Recommended)",
         42,
         "randomize",
         14,
@@ -481,7 +486,7 @@
       "id": 10,
       "type": "UltimateRefinerColorSimple",
       "pos": [
-        2336,
+        2926,
         100
       ],
       "size": [
@@ -495,7 +500,7 @@
         {
           "name": "images",
           "type": "IMAGE",
-          "link": 22
+          "link": 26
         },
         {
           "name": "image_ref_opt",
@@ -545,7 +550,7 @@
       "id": 11,
       "type": "SaveImage",
       "pos": [
-        2336,
+        2926,
         465
       ],
       "size": [
@@ -592,9 +597,9 @@
         "Node name for S&R": "Note"
       },
       "widgets_values": [
-        "\u2022 Select your DiT Diffusion Model (unet_name), Text Encoder (clip_name + clip_type), and external VAE on Node 1 (cached in memory across prompt and mask edits), or wire external loaders.\n\u2022 Auto-dispatches Cross-Attention coupling on Anima / Cosmos / Wan and 1-Pass Joint-Attention masking on Krea 2 / Flux / Flux 2 / Qwen-Image / Lumina 2.\n\u2022 Keep subject count words (e.g., 'two people') out of Global Prompt on LLM-backed DiTs so each region renders one clean subject.\n\u2022 Configure KSampler steps, CFG, sampler, and scheduler according to your DiT model author's recommendations."
+        "• Select your DiT Diffusion Model (unet_name), Text Encoder (clip_name + clip_type), and external VAE on Node 1 (cached in memory across prompt and mask edits), or wire external loaders.\n• Auto-dispatches Cross-Attention coupling on Anima / Cosmos / Wan and 1-Pass Joint-Attention masking on Krea 2 / Flux / Flux 2 / Qwen-Image / Lumina 2.\n• Keep subject count words (e.g., 'two people') out of Global Prompt on LLM-backed DiTs so each region renders one clean subject.\n• Configure KSampler steps, CFG, sampler, and scheduler according to your DiT model author's recommendations."
       ],
-      "title": "GUIDE \u2014 DiT Regional Prompter Studio",
+      "title": "GUIDE — DiT Regional Prompter Studio",
       "color": "#432",
       "bgcolor": "#653"
     },
@@ -619,9 +624,9 @@
         "Node name for S&R": "Note"
       },
       "widgets_values": [
-        "\u2022 model (top wire) feeds Pass 1 with regional attention isolation; clean_model (bottom wire) passes your DiT model and global LoRAs mask-free into DiT Highres Fix (Hybrid).\n\u2022 latent_type = 'Auto (Detect From Model)' automatically matches 4D/5D latent shapes (16ch 5D Anima/Qwen/Krea 2, 16ch 4D Flux 1, or 128ch 4D Flux 2).\n\u2022 For distilled Turbo models, set CFG = 1.0 and lower step counts in both KSampler and DiT Highres Fix."
+        "• model (top wire) feeds Pass 1 with regional attention isolation; clean_model (bottom wire) passes your DiT model and global LoRAs mask-free into DiT Highres Fix (Hybrid).\n• latent_type = 'Auto (Detect From Model)' automatically matches 4D/5D latent shapes (16ch 5D Anima/Qwen/Krea 2, 16ch 4D Flux 1, or 128ch 4D Flux 2).\n• For distilled Turbo models, set CFG = 1.0 and lower step counts in both KSampler and DiT Highres Fix."
       ],
-      "title": "GUIDE \u2014 Clean-Model DiT Highres Routing",
+      "title": "GUIDE — Clean-Model DiT Highres Routing",
       "color": "#432",
       "bgcolor": "#653"
     },
@@ -629,7 +634,7 @@
       "id": 15,
       "type": "Note",
       "pos": [
-        2336,
+        2926,
         860
       ],
       "size": [
@@ -646,11 +651,151 @@
         "Node name for S&R": "Note"
       },
       "widgets_values": [
-        "\u2022 Color & Lighting (Simple) locks the upscaled palette back to Pass 1 via GPU reference color matching (hm-mvgd-hm) before applying subtle clarity polish.\n\u2022 Select Color & Lighting or DiT Highres Fix and press Ctrl+B to bypass either pass at any time."
+        "• Color & Lighting (Simple) locks the upscaled palette back to Pass 1 via GPU reference color matching (hm-mvgd-hm) before applying subtle clarity polish.\n• Select Color & Lighting or DiT Highres Fix and press Ctrl+B to bypass either pass at any time."
       ],
-      "title": "GUIDE \u2014 Color Polish & Bypass",
+      "title": "GUIDE — Color Polish & Bypass",
       "color": "#432",
       "bgcolor": "#653"
+    },
+    {
+      "id": 16,
+      "type": "UltimateRefinerSmartDetailer",
+      "pos": [
+        2336,
+        100
+      ],
+      "size": [
+        480,
+        540
+      ],
+      "flags": {},
+      "order": 7,
+      "mode": 4,
+      "inputs": [
+        {
+          "name": "image",
+          "type": "IMAGE",
+          "link": 22
+        },
+        {
+          "name": "model",
+          "type": "MODEL",
+          "link": 27
+        },
+        {
+          "name": "positive",
+          "type": "CONDITIONING",
+          "link": 28
+        },
+        {
+          "name": "negative",
+          "type": "CONDITIONING",
+          "link": 29
+        },
+        {
+          "name": "vae",
+          "type": "VAE",
+          "link": 30
+        },
+        {
+          "name": "upscale_model",
+          "type": "UPSCALE_MODEL",
+          "link": 31,
+          "shape": 7
+        },
+        {
+          "name": "detail_positive_opt",
+          "type": "CONDITIONING",
+          "link": null,
+          "shape": 7
+        },
+        {
+          "name": "detail_negative_opt",
+          "type": "CONDITIONING",
+          "link": null,
+          "shape": 7
+        },
+        {
+          "name": "mask_opt",
+          "type": "MASK",
+          "link": null,
+          "shape": 7
+        },
+        {
+          "name": "custom_sampler",
+          "type": "SAMPLER",
+          "link": null,
+          "shape": 7
+        }
+      ],
+      "outputs": [
+        {
+          "name": "image",
+          "type": "IMAGE",
+          "links": [
+            26
+          ],
+          "slot_index": 0
+        },
+        {
+          "name": "detail_mask",
+          "type": "MASK",
+          "links": [],
+          "slot_index": 1
+        },
+        {
+          "name": "detection_preview",
+          "type": "IMAGE",
+          "links": [],
+          "slot_index": 2
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "UltimateRefinerSmartDetailer"
+      },
+      "widgets_values": [
+        "Auto-Download: sam3.1_multiplex_fp16.safetensors (Comfy-Org HF, ~1.62 GB — No Login)",
+        "Faces + Eyes (Best All-Round)",
+        "",
+        0.42,
+        4,
+        "1024 (SDXL Native Square — Recommended)",
+        0,
+        "randomize",
+        8,
+        3.5,
+        "euler",
+        "simple",
+        0.34,
+        1.35,
+        0.85
+      ]
+    },
+    {
+      "id": 17,
+      "type": "Note",
+      "pos": [
+        2336,
+        695
+      ],
+      "size": [
+        480,
+        265
+      ],
+      "flags": {},
+      "order": 0,
+      "mode": 0,
+      "inputs": [],
+      "outputs": [],
+      "title": "Smart Detailer (SAM 3.1) — Quick Guide",
+      "properties": {
+        "text": ""
+      },
+      "widgets_values": [
+        "OPTIONAL: SMART DETAILER (SAM 3.1) — Press Ctrl + B to Enable\n• Bypassed by default so the DiT base + Highres Fix workflow runs immediately.\n• 1-Click Auto-Download: Leave sam3_model on 'Auto-Download' to pull Comfy-Org's ungated sam3.1_multiplex_fp16.safetensors (~1.62 GB, zero Hugging Face login/token needed) straight into models/sams/ on first run.\n• Tip for Distilled / Turbo DiTs (e.g. Krea 2 Turbo, Flux Schnell): Set cfg = 1.0 and steps = 6–8 on Smart Detailer to match your base DiT sampler.\n• Target Presets: Works on Human, Anime, and Anthro/Furry Faces, Eyes, Hands/Paws, and Feet/Paws/Hooves using ComfyUI's native SAM 3.1 engine."
+      ],
+      "color": "#232",
+      "bgcolor": "#353"
     }
   ],
   "links": [
@@ -770,7 +915,7 @@
       22,
       8,
       0,
-      10,
+      16,
       0,
       "IMAGE"
     ],
@@ -797,6 +942,54 @@
       8,
       6,
       "LATENT"
+    ],
+    [
+      26,
+      16,
+      0,
+      10,
+      0,
+      "IMAGE"
+    ],
+    [
+      27,
+      1,
+      6,
+      16,
+      1,
+      "MODEL"
+    ],
+    [
+      28,
+      1,
+      1,
+      16,
+      2,
+      "CONDITIONING"
+    ],
+    [
+      29,
+      1,
+      2,
+      16,
+      3,
+      "CONDITIONING"
+    ],
+    [
+      30,
+      1,
+      7,
+      16,
+      4,
+      "VAE"
+    ],
+    [
+      31,
+      7,
+      0,
+      16,
+      5,
+      "UPSCALE_MODEL"
     ]
   ],
   "groups": [
@@ -837,9 +1030,21 @@
       "flags": {}
     },
     {
-      "title": "Step 4: Color Polish & Save",
+      "title": "Step 4: Optional Smart Detailer (SAM 3.1 — Ctrl+B to Enable)",
       "bounding": [
         2300.0,
+        14.0,
+        552.0,
+        976.0
+      ],
+      "color": "#3f789e",
+      "font_size": 24,
+      "flags": {}
+    },
+    {
+      "title": "Step 5: Color Polish & Save",
+      "bounding": [
+        2890.0,
         14.0,
         482.0,
         1067.0

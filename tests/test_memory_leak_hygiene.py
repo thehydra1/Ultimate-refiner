@@ -15,8 +15,10 @@ from core.hybrid_hires import (
 from core.dit_regional_engine import apply_dit_regional_attention_patch
 from nodes.smart_loader_node import (
     _COMPILED_MODEL_CACHE,
+    _COMPILED_VAE_CACHE,
     _SMART_LOADER_CACHE,
     _get_cached_checkpoint,
+    _get_cached_patched_model_clip,
     apply_cached_torch_compile,
     clear_smart_loader_caches,
 )
@@ -214,3 +216,82 @@ def test_apply_cached_torch_compile_keys_post_clone_base_model():
     assert compiled_targets == [out_m.model.diffusion_model]
     assert out_m.model in _COMPILED_MODEL_CACHE
     assert base.model not in _COMPILED_MODEL_CACHE
+    clear_smart_loader_caches()
+    assert len(_COMPILED_MODEL_CACHE) == 0
+    assert len(_COMPILED_VAE_CACHE) == 0
+
+
+def test_apply_cached_torch_compile_prefers_non_dynamic_delegate():
+    """On ModelPatcherDynamic, torch.compile should reuse get_non_dynamic_delegate() instead of spawning a new BaseModel every run."""
+    delegate_base = _DummyBaseModel()
+
+    class _DynamicStub(_StubModelPatcher):
+        def __init__(self):
+            super().__init__()
+            self.delegate_calls = 0
+
+        def is_dynamic(self):
+            return True
+
+        def get_non_dynamic_delegate(self):
+            self.delegate_calls += 1
+            return _StubModelPatcher(base_model=delegate_base, parent=self)
+
+    dyn = _DynamicStub()
+    compiled_targets = []
+
+    def fake_compile(dm, **kwargs):
+        compiled_targets.append(dm)
+        return dm
+
+    out1, _ = apply_cached_torch_compile(
+        dyn, compile_mode="Inductor (Default — Balanced & Hook-Safe)", _compile_fn=fake_compile
+    )
+    out2, _ = apply_cached_torch_compile(
+        dyn, compile_mode="Inductor (Default — Balanced & Hook-Safe)", _compile_fn=fake_compile
+    )
+    assert dyn.delegate_calls == 2
+    assert out1.model is delegate_base
+    assert out2.model is delegate_base
+    # Compiled only ONCE across both Smart Loader executions!
+    assert len(compiled_targets) == 1
+    clear_smart_loader_caches()
+
+
+def test_post_lora_patched_cache_reuses_uuid_and_evicts_cleanly():
+    """
+    Prompt edits with identical LoRAs must reuse the cached post-LoRA patcher (preserving patches_uuid
+    for 0.00s GPU re-patching), while adding a 2nd LoRA must immediately release the old patched clone.
+    """
+    clear_smart_loader_caches()
+    base_m = _StubModelPatcher()
+    base_c = _StubModelPatcher()
+    apply_calls = 0
+
+    def _apply(lora_tag):
+        nonlocal apply_calls
+        apply_calls += 1
+        pm = base_m.clone()
+        pc = base_c.clone()
+        pm.patches_uuid = f"uuid_{lora_tag}_{apply_calls}"
+        pc.patches_uuid = f"clip_{lora_tag}_{apply_calls}"
+        return pm, pc
+
+    key1 = (id(base_m.model), id(base_c.model), "Auto", "-2", "Off", (("loraA", 0.8, 0.8),))
+    m1, c1 = _get_cached_patched_model_clip(key1, lambda: _apply("1lora"))
+    m1_again, c1_again = _get_cached_patched_model_clip(key1, lambda: _apply("1lora"))
+
+    assert apply_calls == 1, "Same LoRA stack should hit post-LoRA cache without re-patching!"
+    assert m1.parent is m1_again.parent, "Both prompt runs should clone from the same patched parent!"
+
+    old_patched_weak = weakref.ref(_SMART_LOADER_CACHE["patched"][1][0])
+    del m1, c1, m1_again, c1_again
+
+    # Now add a 2nd LoRA -> must evict the old 1-LoRA patched clone cleanly!
+    key2 = (id(base_m.model), id(base_c.model), "Auto", "-2", "Off", (("loraA", 0.8, 0.8), ("loraB", 0.7, 0.7)))
+    m2, c2 = _get_cached_patched_model_clip(key2, lambda: _apply("2loras"))
+    assert apply_calls == 2
+    assert old_patched_weak() is None, "Old post-LoRA patched clone was not released when adding a 2nd LoRA!"
+
+    del m2, c2
+    clear_smart_loader_caches()

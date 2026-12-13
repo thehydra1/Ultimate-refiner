@@ -90,6 +90,8 @@ _UNLOAD_CLEANUP_CALLBACKS: List[Callable[[], None]] = []
 
 def clear_smart_loader_caches() -> None:
     _SMART_LOADER_CACHE.clear()
+    _COMPILED_MODEL_CACHE.clear()
+    _COMPILED_VAE_CACHE.clear()
 
 
 def _install_comfy_unload_hook() -> None:
@@ -147,7 +149,8 @@ def _get_cached_checkpoint(ckpt_name: str, loader_fn: Callable[[str], Tuple[Any,
         ld_m, ld_c, ld_v = cached[1]
         return _clone_if_possible(ld_m), _clone_if_possible(ld_c), ld_v
     cached = None
-    if "ckpt" in _SMART_LOADER_CACHE:
+    if "ckpt" in _SMART_LOADER_CACHE or "patched" in _SMART_LOADER_CACHE:
+        _SMART_LOADER_CACHE.pop("patched", None)
         _SMART_LOADER_CACHE.pop("ckpt", None)
         gc.collect()
     loaded = loader_fn(ckpt_name)
@@ -163,7 +166,8 @@ def _get_cached_unet(unet_name: str, weight_dtype: str, loader_fn: Callable[[str
     if cached is not None and cached[0] == key:
         return _clone_if_possible(cached[1])
     cached = None
-    if "unet" in _SMART_LOADER_CACHE:
+    if "unet" in _SMART_LOADER_CACHE or "patched" in _SMART_LOADER_CACHE:
+        _SMART_LOADER_CACHE.pop("patched", None)
         _SMART_LOADER_CACHE.pop("unet", None)
         gc.collect()
     loaded = loader_fn(unet_name, weight_dtype)
@@ -177,7 +181,8 @@ def _get_cached_clip(cache_key: Tuple[Any, ...], loader_fn: Callable[[], Any]) -
     if cached is not None and cached[0] == cache_key:
         return _clone_if_possible(cached[1])
     cached = None
-    if "clip" in _SMART_LOADER_CACHE:
+    if "clip" in _SMART_LOADER_CACHE or "patched" in _SMART_LOADER_CACHE:
+        _SMART_LOADER_CACHE.pop("patched", None)
         _SMART_LOADER_CACHE.pop("clip", None)
         gc.collect()
     loaded = loader_fn()
@@ -198,6 +203,30 @@ def _get_cached_vae(vae_name: str, loader_fn: Callable[[str], Any]) -> Any:
     loaded = loader_fn(vae_name)
     _SMART_LOADER_CACHE["vae"] = (key, loaded)
     return loaded
+
+
+def _get_cached_patched_model_clip(
+    cache_key: Tuple[Any, ...],
+    apply_fn: Callable[[], Tuple[Any, Any]],
+) -> Tuple[Any, Any]:
+    """
+    1-slot post-LoRA cache for internally-loaded Smart Loader models/CLIPs.
+    Preserves exact `patches_uuid` across prompt-only edits so ComfyUI never unpatches
+    and re-patches 4.9 GB of SDXL + 1.5 GB of CLIP weights when only prompt text changes.
+    Immediately evicts the previous patched clone on any LoRA/weight/checkpoint change.
+    """
+    _install_comfy_unload_hook()
+    cached = _SMART_LOADER_CACHE.get("patched")
+    if cached is not None and cached[0] == cache_key:
+        pm, pc = cached[1]
+        return _clone_if_possible(pm), _clone_if_possible(pc)
+    cached = None
+    if "patched" in _SMART_LOADER_CACHE:
+        _SMART_LOADER_CACHE.pop("patched", None)
+        gc.collect()
+    pm, pc = apply_fn()
+    _SMART_LOADER_CACHE["patched"] = (cache_key, (pm, pc))
+    return _clone_if_possible(pm), _clone_if_possible(pc)
 
 
 def _skip_transformer_options_guards(guard_entries):
@@ -343,10 +372,13 @@ def apply_cached_torch_compile(
 
     if pre_base is not None and pre_dm is not None and hasattr(model, "clone"):
         try:
-            try:
-                out_model = model.clone(disable_dynamic=True)
-            except TypeError:
-                out_model = model.clone()
+            if getattr(model, "is_dynamic", lambda: False)() and hasattr(model, "get_non_dynamic_delegate"):
+                out_model = model.get_non_dynamic_delegate()
+            else:
+                try:
+                    out_model = model.clone(disable_dynamic=True)
+                except TypeError:
+                    out_model = model.clone()
 
             # Resolve BaseModel & diffusion_model from out_model *after* clone(disable_dynamic=True)
             # so dynamic-VRAM delegates compile and key the exact BaseModel instance executed by KSampler.
@@ -1030,16 +1062,27 @@ class UltimateRefinerSmartLoader:
 
         # 2. Apply LoRA Stack BEFORE prompt encoding so CLIP weights & model weights both take effect
         normalized_loras = normalize_lora_stack_entries(lora_stack_opt)
-        if normalized_loras and model is not None:
+        active_lora_sig = tuple(
+            (
+                entry["name"],
+                round(float(entry["strength_model"]), 6),
+                round(float(entry["strength_clip"]) if clip is not None else 0.0, 6),
+            )
+            for entry in normalized_loras
+            if abs(float(entry["strength_model"])) >= 1e-6
+            or (clip is not None and abs(float(entry["strength_clip"])) >= 1e-6)
+        )
+
+        def _apply_loras_fresh(cur_m, cur_c):
             for entry in normalized_loras:
                 name = entry["name"]
                 sm = float(entry["strength_model"])
-                sc = float(entry["strength_clip"]) if clip is not None else 0.0
+                sc = float(entry["strength_clip"]) if cur_c is not None else 0.0
                 if abs(sm) < 1e-6 and abs(sc) < 1e-6:
                     continue
 
                 if _lora_loader_fn is not None:
-                    model, clip = _lora_loader_fn(model, clip, name, sm, sc)
+                    cur_m, cur_c = _lora_loader_fn(cur_m, cur_c, name, sm, sc)
                     continue
 
                 lora = _load_lora_file_cached(name)
@@ -1049,9 +1092,43 @@ class UltimateRefinerSmartLoader:
                 try:
                     import comfy.sd  # type: ignore
 
-                    model, clip = comfy.sd.load_lora_for_models(model, clip, lora, sm, sc)
+                    cur_m, cur_c = comfy.sd.load_lora_for_models(cur_m, cur_c, lora, sm, sc)
                 except Exception as exc:
                     logging.warning("[Ultimate Refiner Smart Loader] Failed to apply LoRA '%s': %s", name, exc)
+            return cur_m, cur_c
+
+        # Only use the 1-slot post-LoRA cache when Smart Loader owns the base model/CLIP
+        # (never retain externally wired `model_opt`/`clip_opt` in module globals).
+        can_cache_patched = (
+            model_opt is None
+            and clip_opt is None
+            and _ckpt_loader_fn is None
+            and _unet_loader_fn is None
+            and _clip_loader_fn is None
+            and _dual_clip_loader_fn is None
+            and _lora_loader_fn is None
+        )
+        if active_lora_sig and model is not None:
+            if can_cache_patched:
+                base_m_obj = getattr(model, "model", model)
+                base_c_obj = getattr(clip, "cond_stage_model", clip) if clip is not None else None
+                patched_key = (
+                    id(base_m_obj),
+                    id(base_c_obj),
+                    str(sampling_type),
+                    str(clip_skip),
+                    str(torch_compile),
+                    active_lora_sig,
+                )
+                model, clip = _get_cached_patched_model_clip(
+                    patched_key,
+                    lambda: _apply_loras_fresh(model, clip),
+                )
+            else:
+                model, clip = _apply_loras_fresh(model, clip)
+        elif can_cache_patched and "patched" in _SMART_LOADER_CACHE:
+            _SMART_LOADER_CACHE.pop("patched", None)
+            gc.collect()
 
         # 3. Merge LoRA + optional trigger words cleanly into Positive prompt (never overwrites user text!)
         final_positive = merge_prompt_with_triggers(
