@@ -397,11 +397,13 @@ class TestLoraStackerAndSmartLoader(unittest.TestCase):
         self.assertIs(v3.first_stage_model.decoder, orig_decoder)
         self.assertEqual(len(compile_calls), 2)
 
-        # 3. Verify SmartLoader applies tuple LoRAs end-to-end with torch_compile at end of optional schema
+        # 3. Verify SmartLoader applies tuple LoRAs end-to-end with torch_compile & hide_prompt_boxes at end of optional schema
         sl_spec = UltimateRefinerSmartLoader.INPUT_TYPES()
         self.assertIn("torch_compile", sl_spec["optional"])
-        self.assertEqual(list(sl_spec["optional"].keys())[-1], "torch_compile")
+        self.assertIn("hide_prompt_boxes", sl_spec["optional"])
+        self.assertEqual(list(sl_spec["optional"].keys())[-2:], ["torch_compile", "hide_prompt_boxes"])
         self.assertEqual(sl_spec["optional"]["torch_compile"][1]["default"], "Off")
+        self.assertIs(sl_spec["optional"]["hide_prompt_boxes"][1]["default"], False)
 
         applied_loras = []
         loader = UltimateRefinerSmartLoader()
@@ -420,6 +422,25 @@ class TestLoraStackerAndSmartLoader(unittest.TestCase):
             _compile_fn=fake_compile,
         )
         self.assertEqual(applied_loras, [("Google/NovelGen4.2.safetensors", 0.75, 0.5)])
+
+        # 4. hide_prompt_boxes=True skips trigger merging & CLIP encoding cleanly (Loader-Only mode)
+        encode_calls = []
+        lo_m, lo_c, lo_v, lo_pos, lo_neg = loader.load_and_encode(
+            model_mode=MODEL_MODES[1],
+            unet_name="kromoss.safetensors",
+            clip_name="qwen3.5_9b.safetensors",
+            clip_type="moss_image",
+            vae_name="flux2-vae.safetensors",
+            positive="ignored",
+            negative="ignored",
+            model_opt="KROMOSS_MODEL",
+            clip_opt="QWEN_CLIP",
+            vae_opt="FLUX2_VAE",
+            hide_prompt_boxes=True,
+            _encode_fn=lambda c, t: encode_calls.append((c, t)),
+        )
+        self.assertEqual(encode_calls, [])
+        self.assertEqual((lo_m, lo_c, lo_v, lo_pos, lo_neg), ("KROMOSS_MODEL", "QWEN_CLIP", "FLUX2_VAE", None, None))
 
     def test_07_fast_resize_and_upscale_preserves_shape_and_bounds(self):
         import torch

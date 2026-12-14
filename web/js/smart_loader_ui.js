@@ -11,6 +11,7 @@ const NODE_TYPE = "UltimateRefinerSmartLoader";
 
 const SDXL_ONLY_WIDGETS = ["ckpt_name", "sampling_type", "clip_skip", "torch_compile"];
 const DIT_ONLY_WIDGETS = ["unet_name", "weight_dtype", "clip_name", "clip_name_2", "clip_type"];
+const PROMPT_ONLY_WIDGETS = ["trigger_word_mode", "positive", "negative"];
 
 const LEGACY_CLIP_SKIP_MAP = {
     "0": "Auto (-2 SDXL / -1 Other)",
@@ -79,6 +80,8 @@ function syncSmartLoaderWidgets(node, resizeNode = false) {
     migrateLegacyClipSkip(node);
     const modeWidget = node.widgets.find((w) => w.name === "model_mode");
     const isDit = String(modeWidget?.value || "").startsWith("DiT");
+    const hidePromptsWidget = node.widgets.find((w) => w.name === "hide_prompt_boxes");
+    const hidePrompts = Boolean(hidePromptsWidget?.value);
 
     for (const name of SDXL_ONLY_WIDGETS) {
         setWidgetVisibility(node.widgets.find((w) => w.name === name), !isDit);
@@ -86,11 +89,16 @@ function syncSmartLoaderWidgets(node, resizeNode = false) {
     for (const name of DIT_ONLY_WIDGETS) {
         setWidgetVisibility(node.widgets.find((w) => w.name === name), isDit);
     }
+    for (const name of PROMPT_ONLY_WIDGETS) {
+        setWidgetVisibility(node.widgets.find((w) => w.name === name), !hidePrompts);
+    }
 
     if (resizeNode) {
         const curW = Math.max(node.size?.[0] || 420, 400);
-        const targetH = isDit ? 580 : 540;
-        node.setSize([curW, Math.max(targetH, node.size?.[1] || targetH)]);
+        const minH = hidePrompts ? (isDit ? 290 : 260) : (isDit ? 580 : 540);
+        const computedH = Array.isArray(node.computeSize?.()) ? node.computeSize()[1] : minH;
+        const targetH = hidePrompts ? Math.max(minH, computedH) : Math.max(minH, computedH, node.size?.[1] || minH);
+        node.setSize([curW, targetH]);
         node.setDirtyCanvas?.(true, true);
     } else {
         node.setDirtyCanvas?.(true, true);
@@ -106,6 +114,17 @@ function attachSmartLoaderHooks(node) {
         modeW._urSmartWrapped = true;
         const origCb = modeW.callback;
         modeW.callback = function () {
+            const out = origCb ? origCb.apply(this, arguments) : undefined;
+            syncSmartLoaderWidgets(node, true);
+            return out;
+        };
+    }
+
+    const hidePromptsW = node.widgets?.find((w) => w.name === "hide_prompt_boxes");
+    if (hidePromptsW && !hidePromptsW._urSmartWrapped) {
+        hidePromptsW._urSmartWrapped = true;
+        const origCb = hidePromptsW.callback;
+        hidePromptsW.callback = function () {
             const out = origCb ? origCb.apply(this, arguments) : undefined;
             syncSmartLoaderWidgets(node, true);
             return out;

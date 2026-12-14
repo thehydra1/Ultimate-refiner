@@ -895,6 +895,15 @@ class UltimateRefinerSmartLoader:
                         "tooltip": "Optional LoRA-safe cached torch.compile (Inductor/Triton, Linux/WSL2 recommended). SDXL-only — automatically hidden and disabled for DiT models to protect VRAM & per-block offloading.",
                     },
                 ),
+                "hide_prompt_boxes": (
+                    "BOOLEAN",
+                    {
+                        "default": False,
+                        "label_on": "Hide Prompts (Loader Only)",
+                        "label_off": "Show Prompts (Encode)",
+                        "tooltip": "Hide Positive/Negative prompt & trigger boxes and skip Smart Loader CLIP encoding (Loader-Only mode for Kromoss / Regional Prompter Studio / LLM Enhancer workflows).",
+                    },
+                ),
             },
         }
 
@@ -919,6 +928,7 @@ class UltimateRefinerSmartLoader:
         clip_opt=None,
         vae_opt=None,
         torch_compile: str = TORCH_COMPILE_MODES[0],
+        hide_prompt_boxes: bool = False,
         # Test dependency injection hooks
         _ckpt_loader_fn: Optional[Callable] = None,
         _unet_loader_fn: Optional[Callable] = None,
@@ -1133,6 +1143,9 @@ class UltimateRefinerSmartLoader:
         elif can_cache_patched and "patched" in _SMART_LOADER_CACHE:
             _SMART_LOADER_CACHE.pop("patched", None)
             gc.collect()
+
+        if bool(hide_prompt_boxes):
+            return (model, clip, vae, None, None)
 
         # 3. Merge LoRA + optional trigger words cleanly into Positive prompt (never overwrites user text!)
         final_positive = merge_prompt_with_triggers(

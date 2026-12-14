@@ -306,6 +306,7 @@ class TestMossLayoutAndEnhancer(unittest.TestCase):
         self.assertEqual(sl_vals[6], "qwen3.5_9b_bf16.safetensors")
         self.assertEqual(sl_vals[8], "moss_image")
         self.assertEqual(sl_vals[9], "flux2-vae.safetensors")
+        self.assertIs(sl_vals[-1], True)
         self.assertTrue(any(
             s_id == stacker_nodes[0]["id"] and s_slot == 2 and d_id == smart_nodes[0]["id"] and d_slot == 0 and lt == "LORA_STACK"
             for _, s_id, s_slot, d_id, d_slot, lt in wf["links"]

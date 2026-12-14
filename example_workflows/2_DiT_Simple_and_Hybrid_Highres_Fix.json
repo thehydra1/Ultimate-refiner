@@ -112,7 +112,8 @@
         "Prepend to Positive (Auto)",
         "Detailed natural-light editorial photograph or anime illustration of a scholar traveler standing on a carved stone bridge overlooking a lantern-lit twilight canal city, warm reflections on calm water, crisp architectural texture, sharp focus",
         "blurry, low quality, worst quality, watermark, text, signature, deformed hands, bad anatomy",
-        "Off"
+        "Off",
+        false
       ],
       "color": "#223344",
       "bgcolor": "#1a2634"
