@@ -676,6 +676,35 @@ class TestDiTRegionalPrompter(unittest.TestCase):
         )
         self.assertEqual(comp_ov, "Custom enhanced twilight studio portrait.")
 
+        # 5b. External width_opt / height_opt override (and <= 0 ignored)
+        _, _, _, lat_ov, _, _, _, _, _, _, _ = node.apply_dit_regional_studio(
+            studio_json=json.dumps(state),
+            model=m_moss,
+            clip=clip,
+            width_opt=896,
+            height_opt=1152,
+        )
+        self.assertEqual(tuple(lat_ov["samples"].shape), (1, 128, 72, 56))
+        _, _, _, lat_zero, _, _, _, _, _, _, _ = node.apply_dit_regional_studio(
+            studio_json=json.dumps(state),
+            model=m_moss,
+            clip=clip,
+            width_opt=0,
+            height_opt=0,
+        )
+        self.assertEqual(tuple(lat_zero["samples"].shape), (1, 128, 52, 76))
+
+        # 5c. single_prompt mode emits plain prose without abs_centralized JSON
+        state_single = dict(state)
+        state_single["moss_mode"] = "single_prompt"
+        _, _, _, _, _, _, _, _, _, comp_single, _ = node.apply_dit_regional_studio(
+            studio_json=json.dumps(state_single),
+            model=m_moss,
+            clip=clip,
+        )
+        self.assertNotIn("abs_centralized", comp_single)
+        self.assertTrue(len(comp_single) > 0)
+
         # 6. Hybrid per-region Hook-LoRA on MOSS uses 3D [1, H, W] mask (for 4D latent)
         binder = UltimateRefinerRegionalBinder()
         (extra,) = binder.bind_region(region_target="1", lora_strength=0.9, hooks=object())

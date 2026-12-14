@@ -49,6 +49,9 @@ const ASPECT_RATIO_PRESETS = {
 };
 
 const BUILTIN_TEMPLATES = {
+    "1 Full Canvas (Single Prompt / No Split)": [
+        { name: "Full Canvas", shape: "rect", rect: { x: 0.0, y: 0.0, w: 1.0, h: 1.0 }, cutout: false },
+    ],
     "2 Columns (Left / Right)": [
         { name: "Left Subject", shape: "rect", rect: { x: 0.0, y: 0.0, w: 0.5, h: 1.0 }, cutout: false },
         { name: "Right Subject", shape: "rect", rect: { x: 0.5, y: 0.0, w: 0.5, h: 1.0 }, cutout: false },
@@ -162,7 +165,7 @@ function parseState(raw) {
         if (!obj || typeof obj !== "object") return def;
         const merged = { ...def, ...obj };
         merged.global_loras = Array.isArray(obj.global_loras) ? deepClone(obj.global_loras) : [];
-        merged.moss_mode = ["auto", "native_bbox", "attention_masks"].includes(String(obj.moss_mode || "").toLowerCase())
+        merged.moss_mode = ["auto", "native_bbox", "single_prompt", "attention_masks"].includes(String(obj.moss_mode || "").toLowerCase())
             ? String(obj.moss_mode).toLowerCase()
             : "auto";
         merged.moss_canvas = ["single", "multi_panel", "collage"].includes(String(obj.moss_canvas || "").toLowerCase())
@@ -2331,7 +2334,7 @@ function openRegionalStudioModal(initialState, initialRefUrl, onCommit, isDitStu
                     const modeWrap = document.createElement("div"); modeWrap.className = "ur-field";
                     modeWrap.innerHTML = `<span class="ur-sublabel">Routing Mode</span>`;
                     const modeSel = document.createElement("select"); modeSel.className = "ur-select";
-                    [["auto", "Auto (MOSS Native BBox)"], ["native_bbox", "Force Native BBox JSON"], ["attention_masks", "Force Attention Masks"]].forEach(([v, l]) => {
+                    [["auto", "Auto (MOSS Native BBox)"], ["native_bbox", "Force Native BBox JSON"], ["single_prompt", "Single Prompt (No Split / Caption Only)"], ["attention_masks", "Force Attention Masks"]].forEach(([v, l]) => {
                         const o = document.createElement("option"); o.value = v; o.textContent = l; modeSel.appendChild(o);
                     });
                     modeSel.value = state.moss_mode || "auto";
@@ -3269,9 +3272,12 @@ function attachInlineStudioWidget(node) {
     miniCanvas.height = 240;
     canvasWrap.appendChild(miniCanvas);
 
+    const isDitStudioNode = node?.comfyClass === NODE_TYPE_DIT_STUDIO || node?.type === NODE_TYPE_DIT_STUDIO;
+
     const quickBar = document.createElement("div");
     quickBar.className = "ur-node-quickbar";
     const quickSplits = [
+        ["Single", "1 Full Canvas (Single Prompt / No Split)"],
         ["2-Col", "2 Columns (Left / Right)"],
         ["3-Col", "3 Columns (Left / Center / Right)"],
         ["2×2", "2x2 Grid (4 Quadrants)"],
@@ -3291,7 +3297,16 @@ function attachInlineStudioWidget(node) {
                 ...item,
                 positive: old[i]?.positive || "",
                 negative: old[i]?.negative || "",
+                moss_label: old[i]?.moss_label || item.moss_label || "character",
+                moss_text: old[i]?.moss_text || "",
             }));
+            if (isDitStudioNode) {
+                if (tplName.startsWith("1 Full Canvas")) {
+                    next.moss_mode = "single_prompt";
+                } else if (next.moss_mode === "single_prompt") {
+                    next.moss_mode = "auto";
+                }
+            }
             selectedId = next.regions[0]?.id || null;
             persistState(next);
         };
@@ -3304,8 +3319,6 @@ function attachInlineStudioWidget(node) {
     promptReadout.onclick = (e) => { e.stopPropagation(); openStudio(); };
 
     root.append(hdr, canvasWrap, quickBar, promptReadout);
-
-    const isDitStudioNode = node?.comfyClass === NODE_TYPE_DIT_STUDIO || node?.type === NODE_TYPE_DIT_STUDIO;
 
     function openStudio() {
         const detected = refUrl || findUpstreamLoadImageUrl(node);

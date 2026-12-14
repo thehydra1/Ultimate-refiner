@@ -904,6 +904,14 @@ class UltimateRefinerDiTRegionalPrompter:
                     "forceInput": True,
                     "tooltip": "Optional compiled MOSS/Kromoss layout JSON, draft JSON, or enhanced prompt from 'MOSS Prompt & Layout Enhancer' (overrides Studio prompt compilation while keeping Studio canvas/LoRAs).",
                 }),
+                "width_opt": ("INT", {
+                    "forceInput": True,
+                    "tooltip": "Optional canvas width override (e.g., wired from MOSS Prompt Enhancer 'width' output; ignored when <= 0 so Studio resolution stays active).",
+                }),
+                "height_opt": ("INT", {
+                    "forceInput": True,
+                    "tooltip": "Optional canvas height override (e.g., wired from MOSS Prompt Enhancer 'height' output; ignored when <= 0 so Studio resolution stays active).",
+                }),
             },
         }
 
@@ -949,6 +957,8 @@ class UltimateRefinerDiTRegionalPrompter:
         reference_image: Optional[torch.Tensor] = None,
         extra_regions: Optional[Dict[Any, Dict[str, Any]]] = None,
         layout_json_in: str = "",
+        width_opt: Optional[int] = None,
+        height_opt: Optional[int] = None,
     ):
         # 1. Resolve DiT Model / CLIP / VAE (wired inputs take precedence over built-in cached loaders)
         eff_model = model
@@ -983,6 +993,10 @@ class UltimateRefinerDiTRegionalPrompter:
                 state["global_positive"] = sp_text
 
         width, height = _resolve_target_dimensions(state, reference_image=reference_image)
+        if width_opt is not None and int(width_opt) > 0:
+            width = int(width_opt)
+        if height_opt is not None and int(height_opt) > 0:
+            height = int(height_opt)
 
         # Apply Studio Global LoRA Stack -> mask-free `clean_model` ready for DiT Highres Fix (Hybrid)
         clean_model, work_clip = apply_global_lora_stack(eff_model, eff_clip, state.get("global_loras"))

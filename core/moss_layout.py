@@ -21,7 +21,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 MOSS_ALLOWED_LABELS = ("character", "object", "text")
 MOSS_ALLOWED_CANVAS = ("single", "multi_panel", "collage")
-MOSS_MODES = ("auto", "native_bbox", "attention_masks")
+MOSS_MODES = ("auto", "native_bbox", "single_prompt", "attention_masks")
 
 
 # ---------------------------------------------------------------------------

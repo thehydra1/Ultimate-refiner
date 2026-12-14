@@ -33,7 +33,7 @@ try:
         parse_and_repair_llm_moss_output,
         studio_state_to_moss_draft,
     )
-    from ..core.regional_syntax import parse_studio_state
+    from ..core.regional_syntax import ASPECT_RATIO_PRESETS, parse_studio_state
 except ImportError:
     from core.moss_layout import (
         MOSS_AUTO_LAYOUT_SYSTEM_PROMPT,
@@ -46,23 +46,53 @@ except ImportError:
         parse_and_repair_llm_moss_output,
         studio_state_to_moss_draft,
     )
-    from core.regional_syntax import parse_studio_state
+    from core.regional_syntax import ASPECT_RATIO_PRESETS, parse_studio_state
 
 CATEGORY_NAME = "Hydra's Refiner Nodes"
 
 ENHANCER_MODES = [
-    "Enhance Studio Regions (Lock Boxes)",
+    "Off (Bypass — Use Studio Directly)",
     "Auto (Caption or Layout)",
     "Force Layout (BBox JSON)",
     "Force Caption (Prose Only)",
+    "Enhance Studio Regions (Lock Boxes)",
     "Compile Draft JSON Only (No LLM)",
 ]
+
+ENHANCER_RESOLUTION_PRESETS: Dict[str, Optional[Tuple[int, int]]] = {
+    ("Custom (Use Width / Height)" if label == "Custom" else label): (None if label == "Custom" else dims)
+    for label, dims in ASPECT_RATIO_PRESETS.items()
+}
+ENHANCER_RESOLUTION_CHOICES = list(ENHANCER_RESOLUTION_PRESETS.keys())
 
 LLM_BACKENDS = [
     "Embedded CLIP (Qwen3.5-9B / Zero Extra VRAM)",
     "External OpenAI-Compatible API (llama.cpp / OpenRouter / Ollama)",
     "Passthrough Raw LLM JSON (No LLM Call)",
 ]
+
+API_PROVIDER_PRESETS: Dict[str, str] = {
+    "llama.cpp Local (127.0.0.1:8080)": "http://127.0.0.1:8080/v1",
+    "Ollama Local (127.0.0.1:11434)": "http://127.0.0.1:11434/v1",
+    "LM Studio Local (127.0.0.1:1234)": "http://127.0.0.1:1234/v1",
+    "KoboldCpp Local (127.0.0.1:5001)": "http://127.0.0.1:5001/v1",
+    "vLLM Local (127.0.0.1:8000)": "http://127.0.0.1:8000/v1",
+    "OpenRouter (openrouter.ai)": "https://openrouter.ai/api/v1",
+    "OpenAI (api.openai.com)": "https://api.openai.com/v1",
+    "Google Gemini (OpenAI-compat)": "https://generativelanguage.googleapis.com/v1beta/openai",
+    "DeepSeek (api.deepseek.com)": "https://api.deepseek.com/v1",
+    "Groq (api.groq.com)": "https://api.groq.com/openai/v1",
+    "Custom URL (Use api_base_url)": "",
+}
+
+API_PROVIDER_CHOICES = list(API_PROVIDER_PRESETS.keys())
+
+
+def resolve_api_endpoint(api_provider: str, api_base_url: str) -> str:
+    preset_url = API_PROVIDER_PRESETS.get(str(api_provider or ""), "")
+    if preset_url:
+        return preset_url
+    return str(api_base_url or "").strip()
 
 
 def _extract_think_and_body(generated_text: str, prompt_text: str = "") -> Tuple[str, str]:
@@ -156,13 +186,19 @@ def _run_embedded_clip_llm(
     return body, thinking_trace
 
 
-def _resolve_api_key(explicit_key: str, base_url: str) -> str:
+def _resolve_api_key(explicit_key: str, base_url: str, api_provider: str = "") -> str:
     k = str(explicit_key or "").strip()
     if k:
         return k
-    url_l = base_url.lower()
+    url_l = f"{base_url} {api_provider}".lower()
     if "openrouter" in url_l:
         return os.environ.get("OPENROUTER_API_KEY", "").strip()
+    if "generativelanguage.googleapis.com" in url_l or "gemini" in url_l:
+        return os.environ.get("GEMINI_API_KEY", "").strip() or os.environ.get("GOOGLE_API_KEY", "").strip()
+    if "deepseek" in url_l:
+        return os.environ.get("DEEPSEEK_API_KEY", "").strip()
+    if "groq" in url_l:
+        return os.environ.get("GROQ_API_KEY", "").strip()
     if "127.0.0.1" not in url_l and "localhost" not in url_l:
         return os.environ.get("OPENAI_API_KEY", "").strip() or os.environ.get("OPENROUTER_API_KEY", "").strip()
     return ""
@@ -177,6 +213,7 @@ def _run_openai_compatible_api(
     max_tokens: int,
     temperature: float,
     seed: int,
+    api_provider: str = "",
 ) -> Tuple[str, str]:
     endpoint = base_url.strip().rstrip("/")
     if not endpoint:
@@ -195,7 +232,7 @@ def _run_openai_compatible_api(
         "seed": int(seed) & 0x7FFFFFFF,
     }
     headers = {"Content-Type": "application/json"}
-    resolved_key = _resolve_api_key(api_key, endpoint)
+    resolved_key = _resolve_api_key(api_key, endpoint, api_provider=api_provider)
     if resolved_key:
         headers["Authorization"] = f"Bearer {resolved_key}"
 
@@ -265,8 +302,8 @@ class UltimateRefinerMossPromptEnhancer:
 
     CATEGORY = CATEGORY_NAME
     ESSENTIALS_CATEGORY = CATEGORY_NAME
-    RETURN_TYPES = ("STRING", "STRING", "STRING", "STRING", "STRING")
-    RETURN_NAMES = ("compiled_prompt", "studio_json", "hires_caption", "draft_json", "thinking_log")
+    RETURN_TYPES = ("STRING", "STRING", "STRING", "STRING", "STRING", "INT", "INT")
+    RETURN_NAMES = ("compiled_prompt", "studio_json", "hires_caption", "draft_json", "thinking_log", "width", "height")
     FUNCTION = "enhance_prompt"
     SEARCH_ALIASES = [
         "moss prompt enhancer",
@@ -287,11 +324,11 @@ class UltimateRefinerMossPromptEnhancer:
         return {
             "required": {
                 "mode": (ENHANCER_MODES, {
-                    "default": ENHANCER_MODES[0],
+                    "default": "Auto (Caption or Layout)",
                     "tooltip": (
-                        "'Enhance Studio Regions (Lock Boxes)' expands your Studio prompts while strictly "
-                        "locking drawn boxes & exact text. 'Auto' / 'Force Layout' / 'Force Caption' generate "
-                        "a full MOSS prompt from a short idea. 'Compile Draft JSON Only' skips LLM calls."
+                        "'Off (Bypass)' outputs empty so a pre-wired DiT Regional Studio uses its own boxes. "
+                        "'Auto' / 'Force Layout' / 'Force Caption' generate a prompt from a short idea. "
+                        "'Enhance Studio Regions (Lock Boxes)' expands Studio boxes while locking coordinates & text."
                     ),
                 }),
                 "llm_backend": (LLM_BACKENDS, {
@@ -305,6 +342,13 @@ class UltimateRefinerMossPromptEnhancer:
                     "default": "",
                     "multiline": True,
                     "tooltip": "Idea, scene request, or extra creative guidance for the LLM.",
+                }),
+                "resolution": (ENHANCER_RESOLUTION_CHOICES, {
+                    "default": "1:1 (1024x1024)",
+                    "tooltip": (
+                        "Quick canvas resolution preset for LLM layout coordinates and pre-wired Regional Studio "
+                        "width/height outputs. Choose 'Custom (Use Width / Height)' to use manual width/height."
+                    ),
                 }),
                 "width": ("INT", {
                     "default": 1024,
@@ -360,10 +404,18 @@ class UltimateRefinerMossPromptEnhancer:
                     "forceInput": True,
                     "tooltip": "Optional raw text/JSON from an external ComfyUI LLM node (used when llm_backend='Passthrough Raw LLM JSON').",
                 }),
+                "api_provider": (API_PROVIDER_CHOICES, {
+                    "default": API_PROVIDER_CHOICES[0],
+                    "tooltip": (
+                        "Quick preset for common local & cloud OpenAI-compatible endpoints "
+                        "(llama.cpp, Ollama, LM Studio, KoboldCpp, vLLM, OpenRouter, OpenAI, Gemini, DeepSeek, Groq). "
+                        "Choose 'Custom URL' to use api_base_url verbatim."
+                    ),
+                }),
                 "api_base_url": ("STRING", {
                     "default": "http://127.0.0.1:8080/v1",
                     "multiline": False,
-                    "tooltip": "Base URL for External OpenAI-Compatible API (e.g. http://127.0.0.1:8080/v1, http://127.0.0.1:11434/v1, https://openrouter.ai/api/v1).",
+                    "tooltip": "Custom Base URL when api_provider is set to 'Custom URL (Use api_base_url)'.",
                 }),
                 "api_model": ("STRING", {
                     "default": "local-model",
@@ -385,9 +437,10 @@ class UltimateRefinerMossPromptEnhancer:
 
     def enhance_prompt(
         self,
-        mode: str = ENHANCER_MODES[0],
+        mode: str = "Auto (Caption or Layout)",
         llm_backend: str = LLM_BACKENDS[0],
         prompt: str = "",
+        resolution: str = "1:1 (1024x1024)",
         width: int = 1024,
         height: int = 1024,
         seed: int = 0,
@@ -398,13 +451,23 @@ class UltimateRefinerMossPromptEnhancer:
         reference_image: Optional[Any] = None,
         studio_json_in: str = "",
         raw_llm_output_in: str = "",
+        api_provider: str = API_PROVIDER_CHOICES[0],
         api_base_url: str = "http://127.0.0.1:8080/v1",
         api_model: str = "local-model",
         api_key: str = "",
         custom_system_prompt: str = "",
-    ) -> Tuple[str, str, str, str, str]:
-        eff_w = max(16, (int(width) // 16) * 16)
-        eff_h = max(16, (int(height) // 16) * 16)
+    ) -> Tuple[str, str, str, str, str, int, int]:
+        if str(mode or "").startswith("Off"):
+            return ("", "", "", "", "Bypassed (mode=Off).", 0, 0)
+
+        preset_dims = ENHANCER_RESOLUTION_PRESETS.get(str(resolution or ""))
+        if preset_dims is not None:
+            raw_w, raw_h = int(preset_dims[0]), int(preset_dims[1])
+        else:
+            raw_w, raw_h = int(width), int(height)
+
+        eff_w = max(16, (raw_w // 16) * 16)
+        eff_h = max(16, (raw_h // 16) * 16)
         diag_notes: List[str] = []
         thinking_trace = ""
 
@@ -422,7 +485,7 @@ class UltimateRefinerMossPromptEnhancer:
             studio_state = moss_draft_or_compiled_to_studio_state(locked_draft, width=eff_w, height=eff_h)
             hires_cap = build_moss_hires_global_caption(locked_draft)
             draft_pretty = json.dumps(locked_draft, indent=2, ensure_ascii=False)
-            return (compiled, json.dumps(studio_state, ensure_ascii=False), hires_cap, draft_pretty, "Compiled without LLM.")
+            return (compiled, json.dumps(studio_state, ensure_ascii=False), hires_cap, draft_pretty, "Compiled without LLM.", eff_w, eff_h)
 
         # 2. Choose system & user prompts
         if custom_system_prompt.strip():
@@ -457,8 +520,9 @@ class UltimateRefinerMossPromptEnhancer:
             if not raw_out:
                 raise ValueError("Passthrough mode requires 'raw_llm_output_in' or 'prompt'.")
         elif llm_backend.startswith("External"):
+            eff_endpoint = resolve_api_endpoint(api_provider, api_base_url)
             raw_out, thinking_trace = _run_openai_compatible_api(
-                base_url=api_base_url,
+                base_url=eff_endpoint,
                 model_name=api_model,
                 api_key=api_key,
                 system_prompt=sys_prompt,
@@ -466,6 +530,7 @@ class UltimateRefinerMossPromptEnhancer:
                 max_tokens=max_tokens,
                 temperature=temperature,
                 seed=seed,
+                api_provider=api_provider,
             )
         else:
             raw_out, thinking_trace = _run_embedded_clip_llm(
@@ -516,4 +581,6 @@ class UltimateRefinerMossPromptEnhancer:
             hires_cap,
             draft_pretty,
             thinking_log,
+            eff_w,
+            eff_h,
         )

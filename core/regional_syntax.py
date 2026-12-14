@@ -85,6 +85,9 @@ DEFAULT_REGION: Dict[str, Any] = {
 
 # Built-in 1-click split templates (normalized [0, 1] coordinates)
 LAYOUT_TEMPLATES: Dict[str, List[Dict[str, Any]]] = {
+    "1 Full Canvas (Single Prompt / No Split)": [
+        {"name": "Full Canvas", "shape": "rect", "rect": {"x": 0.0, "y": 0.0, "w": 1.0, "h": 1.0}, "cutout": False},
+    ],
     "2 Columns (Left / Right)": [
         {"name": "Left Subject", "shape": "rect", "rect": {"x": 0.0, "y": 0.0, "w": 0.5, "h": 1.0}, "cutout": False},
         {"name": "Right Subject", "shape": "rect", "rect": {"x": 0.5, "y": 0.0, "w": 0.5, "h": 1.0}, "cutout": False},
@@ -280,7 +283,7 @@ def parse_studio_state(raw_json: str | Dict[str, Any]) -> Dict[str, Any]:
     out["global_loras"] = sanitize_lora_list(data.get("global_loras"))
 
     moss_mode = str(data.get("moss_mode", "auto")).strip().lower()
-    out["moss_mode"] = moss_mode if moss_mode in ("auto", "native_bbox", "attention_masks") else "auto"
+    out["moss_mode"] = moss_mode if moss_mode in ("auto", "native_bbox", "single_prompt", "attention_masks") else "auto"
     moss_canvas = str(data.get("moss_canvas", "single")).strip().lower()
     out["moss_canvas"] = moss_canvas if moss_canvas in ("single", "multi_panel", "collage") else "single"
     out["moss_meta"] = [str(s).strip() for s in (data.get("moss_meta") or []) if str(s).strip()] if isinstance(data.get("moss_meta"), list) else []

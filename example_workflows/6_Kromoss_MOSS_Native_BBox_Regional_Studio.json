@@ -2,7 +2,7 @@
   "id": "a81d6f40-6b4e-4d52-9a19-8840kromoss1",
   "revision": 0,
   "last_node_id": 18,
-  "last_link_id": 29,
+  "last_link_id": 32,
   "nodes": [
     {
       "id": 1,
@@ -255,7 +255,9 @@
           "name": "compiled_prompt",
           "type": "STRING",
           "slot_index": 0,
-          "links": []
+          "links": [
+            30
+          ]
         },
         {
           "name": "studio_json",
@@ -280,6 +282,22 @@
           "type": "STRING",
           "slot_index": 4,
           "links": []
+        },
+        {
+          "name": "width",
+          "type": "INT",
+          "slot_index": 5,
+          "links": [
+            31
+          ]
+        },
+        {
+          "name": "height",
+          "type": "INT",
+          "slot_index": 6,
+          "links": [
+            32
+          ]
         }
       ],
       "properties": {
@@ -287,9 +305,10 @@
         "Node name for S&R": "UltimateRefinerMossPromptEnhancer"
       },
       "widgets_values": [
-        "Auto (Caption or Layout)",
+        "Off (Bypass \u2014 Use Studio Directly)",
         "Embedded CLIP (Qwen3.5-9B / Zero Extra VRAM)",
         "A cozy antique bookshop poster with a scholar on the left, an explorer holding a lantern on the right, and a gold title THE LANTERN ARCHIVE at the top.",
+        "3:2 Landscape (1216x832)",
         1216,
         832,
         42,
@@ -297,12 +316,13 @@
         1536,
         0.65,
         false,
+        "llama.cpp Local (127.0.0.1:8080)",
         "http://127.0.0.1:8080/v1",
         "local-model",
         "",
         ""
       ],
-      "title": "Optional Zero-VRAM Upstream LLM Enhancer (Qwen3.5-9B)",
+      "title": "Upstream LLM Enhancer (Set mode != Off to Drive Studio)",
       "color": "#1f3347",
       "bgcolor": "#284159"
     },
@@ -349,7 +369,17 @@
         {
           "name": "layout_json_in",
           "type": "STRING",
-          "link": null
+          "link": 30
+        },
+        {
+          "name": "width_opt",
+          "type": "INT",
+          "link": 31
+        },
+        {
+          "name": "height_opt",
+          "type": "INT",
+          "link": 32
         }
       ],
       "outputs": [
@@ -1019,7 +1049,7 @@
         "Node name for S&R": "Note"
       },
       "widgets_values": [
-        "KROMOSS SMART LOADER + LORA STACKER (DiT) + ZERO-VRAM LLM GUIDE:\n\n1. Optional 8-Step DMD2 Turbo LoRA: pick your Turbo / Style LoRA in Node 1 (LoRA Stacker DiT) behind Smart Loader, then set KSampler / DiT Highres Fix / Smart Detailer to 8 steps & CFG 1.0.\n2. Node 2 (Smart Loader DiT) loads Kromoss + Qwen3.5-9B (clip_type = moss_image) + Flux2 VAE with post-LoRA caching.\n3. Node 4 (DiT Regional Studio) auto-detects MOSSImage / Kromoss and compiles your Studio regions into single-pass abs_centralized / yxyx BBox JSON.\n4. Optional Zero-VRAM LLM: Node 5 reuses the already-loaded Qwen3.5-9B CLIP via clip.generate(). Wire Node 5 compiled_prompt -> Node 4 layout_json_in to expand shorthand prompts or Lock Boxes."
+        "KROMOSS SMART LOADER + LORA STACKER + LLM ENHANCER GUIDE:\n\n1. Optional 8-Step DMD2 Turbo LoRA: pick your Turbo / Style LoRA in Node 1 (LoRA Stacker DiT) behind Smart Loader, then set KSampler / DiT Highres Fix / Smart Detailer to 8 steps & CFG 1.0.\n2. Single Prompt (No Split): click 'Single' on Node 4 (or choose 'Single Prompt (No Split / Caption Only)' in Studio Settings) if you want plain prose instead of regional BBoxes.\n3. Pre-Wired LLM Enhancer (Node 5 -> Node 4 layout_json_in + width_opt/height_opt): leave mode = 'Off' for direct Studio boxes & resolution, or switch mode to 'Auto' / 'Force Layout' / 'Force Caption' and set Node 5 'resolution' to drive both prompts and canvas size automatically (supports Embedded Qwen3.5-9B or llama.cpp / Ollama / OpenRouter / OpenAI / Gemini)."
       ],
       "title": "GUIDE \u2014 Kromoss Native BBox & Embedded Qwen3.5 LLM",
       "color": "#432",
@@ -1285,6 +1315,30 @@
       13,
       0,
       "IMAGE"
+    ],
+    [
+      30,
+      5,
+      0,
+      4,
+      5,
+      "STRING"
+    ],
+    [
+      31,
+      5,
+      5,
+      4,
+      6,
+      "INT"
+    ],
+    [
+      32,
+      5,
+      6,
+      4,
+      7,
+      "INT"
     ]
   ],
   "groups": [

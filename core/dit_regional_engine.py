@@ -462,7 +462,7 @@ def build_dit_regional_execution_plan(
     if backend_kind == "moss_native_bbox" and moss_mode == "attention_masks":
         # Allow advanced users to force masked fallback instead of native JSON
         backend_kind = "masked_fallback"
-    elif moss_mode == "native_bbox":
+    elif moss_mode in ("native_bbox", "single_prompt"):
         backend_kind = "moss_native_bbox"
 
     # =========================================================================
@@ -498,6 +498,13 @@ def build_dit_regional_execution_plan(
                     hires_caption = build_moss_hires_global_caption(rep_draft or override_str)
             if not hires_caption:
                 hires_caption = build_moss_hires_global_caption(override_str) or base_pos_text
+            if moss_mode == "single_prompt":
+                compiled_prompt = hires_caption
+        elif moss_mode == "single_prompt":
+            # Single-prompt / no-split mode: emit clean coordinate-free prose directly (no BBox JSON)
+            single_txt = build_moss_hires_global_caption(studio_state) or base_pos_text
+            compiled_prompt = single_txt
+            hires_caption = single_txt
         else:
             compiled_prompt, draft_dict = compile_studio_state_to_moss_prompt(
                 studio_state,

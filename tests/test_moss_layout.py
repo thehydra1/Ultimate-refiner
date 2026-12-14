@@ -193,7 +193,21 @@ class TestMossLayoutAndEnhancer(unittest.TestCase):
         self.assertIn("OPEN DAILY", c2)
 
     def test_05_moss_prompt_enhancer_node_modes(self):
+        from nodes.moss_prompt_enhancer_node import resolve_api_endpoint
+
         node = UltimateRefinerMossPromptEnhancer()
+
+        # 0. Off bypass mode returns empty strings & 0x0 dims so Studio keeps its own resolution
+        c_off, s_off, h_off, d_off, l_off, w_off, ht_off = node.enhance_prompt(
+            mode="Off (Bypass — Use Studio Directly)",
+            resolution="3:2 Landscape (1216x832)",
+            prompt="ignored",
+        )
+        self.assertEqual((c_off, s_off, h_off, d_off), ("", "", "", ""))
+        self.assertEqual((w_off, ht_off), (0, 0))
+        self.assertIn("Bypassed", l_off)
+        self.assertEqual(resolve_api_endpoint("OpenRouter (openrouter.ai)", "http://127.0.0.1:8080/v1"), "https://openrouter.ai/api/v1")
+        self.assertEqual(resolve_api_endpoint("Custom URL (Use api_base_url)", "http://10.0.0.5:5000/v1"), "http://10.0.0.5:5000/v1")
 
         # A. Embedded CLIP mode: must pass explicit thinking=False (never None!) + strip </think>
         llm_reply = (
@@ -203,17 +217,19 @@ class TestMossLayoutAndEnhancer(unittest.TestCase):
             '"items": [{"label": "character", "caption": "Gardener watering ferns.", "bbox": [128, 128, 512, 896]}]}'
         )
         mock_clip = _MockQwen35CLIP(llm_reply)
-        compiled, studio_s, hires_cap, draft_s, log_s = node.enhance_prompt(
+        compiled, studio_s, hires_cap, draft_s, log_s, out_w, out_h = node.enhance_prompt(
             mode="Auto (Caption or Layout)",
             llm_backend="Embedded CLIP (Qwen3.5-9B / Zero Extra VRAM)",
             prompt="greenhouse gardener",
-            width=1024,
-            height=1024,
+            resolution="1:1 (1024x1024)",
+            width=768,
+            height=768,
             seed=7,
             thinking=False,
             clip=mock_clip,
             reference_image=torch.zeros((1, 64, 64, 3)),
         )
+        self.assertEqual((out_w, out_h), (1024, 1024))
         self.assertIs(mock_clip.last_tokenize_kwargs["thinking"], False)
         self.assertIn("system_prompt", mock_clip.last_tokenize_kwargs)
         self.assertIn("images", mock_clip.last_tokenize_kwargs)
@@ -224,27 +240,33 @@ class TestMossLayoutAndEnhancer(unittest.TestCase):
         st_parsed = json.loads(studio_s)
         self.assertEqual(len(st_parsed["regions"]), 1)
 
-        # B. Compile Draft JSON Only (No LLM)
+        # B. Compile Draft JSON Only (No LLM) with resolution preset override
         st_in = make_default_studio_state(1024, 1024)
         st_in["global_positive"] = "Quiet library."
         st_in["regions"][0]["positive"] = "Scholar reading."
         st_in["regions"][1]["positive"] = ""
-        c_only, _, h_only, d_only, _ = node.enhance_prompt(
+        c_only, _, h_only, d_only, _, w_only, h_res_only = node.enhance_prompt(
             mode="Compile Draft JSON Only (No LLM)",
-            width=1024,
-            height=1024,
+            resolution="3:2 Landscape (1216x832)",
+            width=512,
+            height=512,
             studio_json_in=json.dumps(st_in),
         )
+        self.assertEqual((w_only, h_res_only), (1216, 832))
         self.assertIn('"bbox_format":"yxyx"', c_only)
         self.assertIn("Scholar reading", h_only)
 
-        # C. Passthrough Raw LLM JSON
+        # C. Passthrough Raw LLM JSON with Custom manual resolution
         raw_in = json.dumps({"caption": "A serene twilight harbor with glowing fishing lanterns."})
-        c_pt, _, h_pt, _, _ = node.enhance_prompt(
+        c_pt, _, h_pt, _, _, w_pt, h_pt_dim = node.enhance_prompt(
             mode="Force Caption (Prose Only)",
             llm_backend="Passthrough Raw LLM JSON (No LLM Call)",
+            resolution="Custom (Use Width / Height)",
+            width=896,
+            height=1152,
             raw_llm_output_in=raw_in,
         )
+        self.assertEqual((w_pt, h_pt_dim), (896, 1152))
         self.assertEqual(c_pt, "A serene twilight harbor with glowing fishing lanterns.")
         self.assertEqual(h_pt, c_pt)
 
@@ -288,6 +310,18 @@ class TestMossLayoutAndEnhancer(unittest.TestCase):
             s_id == stacker_nodes[0]["id"] and s_slot == 2 and d_id == smart_nodes[0]["id"] and d_slot == 0 and lt == "LORA_STACK"
             for _, s_id, s_slot, d_id, d_slot, lt in wf["links"]
         ))
+
+        # Verify Enhancer Node 5 -> Studio Node 4 pre-wiring (compiled_prompt + width + height) and Off default
+        enh_nodes = [n for n in nodes if n["type"] == "UltimateRefinerMossPromptEnhancer"]
+        reg_nodes = [n for n in nodes if n["type"] == "UltimateRefinerDiTRegionalPrompter"]
+        self.assertEqual(len(enh_nodes), 1)
+        self.assertEqual(len(reg_nodes), 1)
+        enh_id = enh_nodes[0]["id"]
+        reg_id = reg_nodes[0]["id"]
+        self.assertEqual(enh_nodes[0]["widgets_values"][0], "Off (Bypass \u2014 Use Studio Directly)")
+        self.assertTrue(any(s_id == enh_id and s_slot == 0 and d_id == reg_id and d_slot == 5 and lt == "STRING" for _, s_id, s_slot, d_id, d_slot, lt in wf["links"]))
+        self.assertTrue(any(s_id == enh_id and s_slot == 5 and d_id == reg_id and d_slot == 6 and lt == "INT" for _, s_id, s_slot, d_id, d_slot, lt in wf["links"]))
+        self.assertTrue(any(s_id == enh_id and s_slot == 6 and d_id == reg_id and d_slot == 7 and lt == "INT" for _, s_id, s_slot, d_id, d_slot, lt in wf["links"]))
 
         # Verify negative conditioning never enters KromossArtistEmbeddings
         artist_nodes = [n for n in nodes if n["type"] == "UltimateRefinerKromossArtistEmbeddings"]
