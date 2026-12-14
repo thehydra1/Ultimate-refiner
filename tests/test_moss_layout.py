@@ -285,6 +285,8 @@ class TestMossLayoutAndEnhancer(unittest.TestCase):
         self.assertNotIn("C:\\Users", raw_txt)
         self.assertNotIn("D:\\Stability", raw_txt)
         wf = json.loads(raw_txt)
+        import uuid
+        self.assertEqual(str(uuid.UUID(wf["id"])), wf["id"])
 
         allowed_core = {"UNETLoader", "CLIPLoader", "VAELoader", "KSampler", "VAEDecode", "PreviewImage", "SaveImage", "Note"}
         core_io = {"MODEL", "CLIP", "VAE", "CONDITIONING", "LATENT", "IMAGE", "UPSCALE_MODEL", "SAMPLER", "SIGMAS", "REGIONAL_DATA", "MASK", "LORA_STACK"}
