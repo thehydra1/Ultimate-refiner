@@ -27,7 +27,9 @@ try:
         MOSS_ENHANCE_LOCKED_BOXES_SYSTEM_PROMPT,
         MOSS_FORCE_CAPTION_SYSTEM_PROMPT,
         MOSS_FORCE_LAYOUT_SYSTEM_PROMPT,
+        PROMPT_KNOWLEDGE_MODES,
         build_moss_hires_global_caption,
+        build_moss_system_prompt,
         compile_moss_layout_draft,
         moss_draft_or_compiled_to_studio_state,
         parse_and_repair_llm_moss_output,
@@ -40,7 +42,9 @@ except ImportError:
         MOSS_ENHANCE_LOCKED_BOXES_SYSTEM_PROMPT,
         MOSS_FORCE_CAPTION_SYSTEM_PROMPT,
         MOSS_FORCE_LAYOUT_SYSTEM_PROMPT,
+        PROMPT_KNOWLEDGE_MODES,
         build_moss_hires_global_caption,
+        build_moss_system_prompt,
         compile_moss_layout_draft,
         moss_draft_or_compiled_to_studio_state,
         parse_and_repair_llm_moss_output,
@@ -430,7 +434,15 @@ class UltimateRefinerMossPromptEnhancer:
                 "custom_system_prompt": ("STRING", {
                     "default": "",
                     "multiline": True,
-                    "tooltip": "Optional system prompt override (leave blank to use the official MOSS-Image enhancer instructions).",
+                    "tooltip": "Additional system prompt rules (appended alongside MOSS knowledge unless prompt_knowledge='Off').",
+                }),
+                "prompt_knowledge": (PROMPT_KNOWLEDGE_MODES, {
+                    "default": PROMPT_KNOWLEDGE_MODES[0],
+                    "tooltip": (
+                        "Feeds MOSS-Image / Kromoss prompting & BBox layout knowledge + examples to the LLM beforehand: "
+                        "'Auto' sends full skill + few-shot examples to External APIs and compact schema to Embedded Qwen3.5-9B; "
+                        "'Full' forces full knowledge for all backends; 'Off' sends only custom_system_prompt."
+                    ),
                 }),
             },
         }
@@ -456,6 +468,7 @@ class UltimateRefinerMossPromptEnhancer:
         api_model: str = "local-model",
         api_key: str = "",
         custom_system_prompt: str = "",
+        prompt_knowledge: str = PROMPT_KNOWLEDGE_MODES[0],
     ) -> Tuple[str, str, str, str, str, int, int]:
         if str(mode or "").startswith("Off"):
             return ("", "", "", "", "Bypassed (mode=Off).", 0, 0)
@@ -488,16 +501,21 @@ class UltimateRefinerMossPromptEnhancer:
             return (compiled, json.dumps(studio_state, ensure_ascii=False), hires_cap, draft_pretty, "Compiled without LLM.", eff_w, eff_h)
 
         # 2. Choose system & user prompts
-        if custom_system_prompt.strip():
-            sys_prompt = custom_system_prompt.strip()
-        elif is_lock_boxes:
-            sys_prompt = MOSS_ENHANCE_LOCKED_BOXES_SYSTEM_PROMPT
+        if is_lock_boxes:
+            base_sys = MOSS_ENHANCE_LOCKED_BOXES_SYSTEM_PROMPT
         elif mode.startswith("Force Layout"):
-            sys_prompt = MOSS_FORCE_LAYOUT_SYSTEM_PROMPT
+            base_sys = MOSS_FORCE_LAYOUT_SYSTEM_PROMPT
         elif mode.startswith("Force Caption"):
-            sys_prompt = MOSS_FORCE_CAPTION_SYSTEM_PROMPT
+            base_sys = MOSS_FORCE_CAPTION_SYSTEM_PROMPT
         else:
-            sys_prompt = MOSS_AUTO_LAYOUT_SYSTEM_PROMPT
+            base_sys = MOSS_AUTO_LAYOUT_SYSTEM_PROMPT
+
+        sys_prompt = build_moss_system_prompt(
+            base_mode_prompt=base_sys,
+            prompt_knowledge=prompt_knowledge,
+            custom_system_prompt=custom_system_prompt,
+            llm_backend=llm_backend,
+        )
 
         if is_lock_boxes:
             assert locked_draft is not None

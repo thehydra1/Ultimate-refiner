@@ -209,6 +209,35 @@ class TestMossLayoutAndEnhancer(unittest.TestCase):
         self.assertEqual(resolve_api_endpoint("OpenRouter (openrouter.ai)", "http://127.0.0.1:8080/v1"), "https://openrouter.ai/api/v1")
         self.assertEqual(resolve_api_endpoint("Custom URL (Use api_base_url)", "http://10.0.0.5:5000/v1"), "http://10.0.0.5:5000/v1")
 
+        # 0b. prompt_knowledge system prompt assembly (Auto vs Full vs Off)
+        from core.moss_layout import MOSS_AUTO_LAYOUT_SYSTEM_PROMPT, build_moss_system_prompt
+
+        sys_auto_ext = build_moss_system_prompt(
+            MOSS_AUTO_LAYOUT_SYSTEM_PROMPT,
+            prompt_knowledge="Auto (Full for External / Compact for Embedded)",
+            llm_backend="External OpenAI-Compatible API (llama.cpp / OpenRouter / Ollama)",
+        )
+        sys_auto_emb = build_moss_system_prompt(
+            MOSS_AUTO_LAYOUT_SYSTEM_PROMPT,
+            prompt_knowledge="Auto (Full for External / Compact for Embedded)",
+            llm_backend="Embedded CLIP (Qwen3.5-9B / Zero Extra VRAM)",
+        )
+        sys_full_cust = build_moss_system_prompt(
+            MOSS_AUTO_LAYOUT_SYSTEM_PROMPT,
+            prompt_knowledge="Full MOSS/Kromoss Skill + Examples",
+            custom_system_prompt="Warm storybook palette",
+        )
+        sys_off_cust = build_moss_system_prompt(
+            MOSS_AUTO_LAYOUT_SYSTEM_PROMPT,
+            prompt_knowledge="Off (Custom System Prompt Only)",
+            custom_system_prompt="Raw prompt only",
+        )
+        self.assertIn("Full MOSS-Image / Kromoss Prompting Knowledge & Examples", sys_auto_ext)
+        self.assertNotIn("Full MOSS-Image / Kromoss Prompting Knowledge & Examples", sys_auto_emb)
+        self.assertIn("Full MOSS-Image / Kromoss Prompting Knowledge & Examples", sys_full_cust)
+        self.assertIn("Warm storybook palette", sys_full_cust)
+        self.assertEqual(sys_off_cust, "Raw prompt only")
+
         # A. Embedded CLIP mode: must pass explicit thinking=False (never None!) + strip </think>
         llm_reply = (
             "<think>Analyzing composition</think>\n"
@@ -228,10 +257,14 @@ class TestMossLayoutAndEnhancer(unittest.TestCase):
             thinking=False,
             clip=mock_clip,
             reference_image=torch.zeros((1, 64, 64, 3)),
+            custom_system_prompt="Use twilight tones",
+            prompt_knowledge="Full MOSS/Kromoss Skill + Examples",
         )
         self.assertEqual((out_w, out_h), (1024, 1024))
         self.assertIs(mock_clip.last_tokenize_kwargs["thinking"], False)
         self.assertIn("system_prompt", mock_clip.last_tokenize_kwargs)
+        self.assertIn("Full MOSS-Image / Kromoss Prompting Knowledge & Examples", mock_clip.last_tokenize_kwargs["system_prompt"])
+        self.assertIn("Use twilight tones", mock_clip.last_tokenize_kwargs["system_prompt"])
         self.assertIn("images", mock_clip.last_tokenize_kwargs)
         comp_json = json.loads(compiled)
         self.assertEqual(comp_json["bbox_coord_space"], "abs_centralized")

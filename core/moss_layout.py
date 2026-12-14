@@ -103,6 +103,101 @@ Output strictly a single UTF-8 JSON object:
 with no extra keys and no surrounding text."""
 
 
+PROMPT_KNOWLEDGE_MODES = [
+    "Auto (Full for External / Compact for Embedded)",
+    "Full MOSS/Kromoss Skill + Examples",
+    "Compact MOSS Schema Only",
+    "Off (Custom System Prompt Only)",
+]
+
+
+MOSS_FULL_KNOWLEDGE_ADDENDUM = """### Full MOSS-Image / Kromoss Prompting Knowledge & Examples
+
+1. **Caption vs Layout Selection Rules:**
+   - Emit `{"caption": "..."}` for single-subject portraits, landscapes, creatures, or simple illustrations where prose positioning suffices.
+   - Emit a Layout JSON (`width`, `height`, `bbox_coord_space`: "abs", `bbox_format`: "xyxy", `summary`, `items`) when the scene calls for explicit signage/typography, multi-character left/right/center blocking, split panels (`canvas: "multi_panel"`), or collages (`canvas: "collage"`).
+
+2. **Prose & Visual Cohesiveness:**
+   - Write natural, concrete descriptive prose — never Danbooru/e621 tag lists (`1girl`, `masterpiece`, `best quality`, `8k`, `highly detailed`), and never mention JSON, prompts, or bounding boxes inside captions.
+   - Unify style, camera lens/angle, lighting direction/color temperature, textures, and color palette across `summary.caption` and all `items`.
+   - Specify clear, modest wardrobe and clean framing whenever human or anthropomorphic characters appear.
+
+3. **Spatial Box Budgeting (`abs` / `xyxy` Pixel Space):**
+   - Use top-left pixel coordinates `[x1, y1, x2, y2]` strictly inside `0..width` and `0..height` with `x1 < x2` and `y1 < y2`.
+   - Leave clean outer margins (>=4% of canvas edge) unless an item intentionally bleeds to frame edge; keep distinct subjects well separated with realistic proportions.
+   - Place `"text"` boxes in clean signage, banner, sky, or negative-space zones so they do not cover faces or key focal details. For `"multi_panel"` / `"collage"`, leave thin gutters between panels.
+
+4. **Literal Typography (`label: "text"`):**
+   - Every `"text"` item MUST include `"text"` with the exact characters to render (`\\n` for explicit line breaks) and `"caption"` describing lettering style, material, color, and alignment.
+
+5. **Valid Reference Examples (SFW):**
+   - **Example Caption JSON:**
+     ```json
+     {"caption": "Warm editorial watercolor and ink illustration of a red fox botanist wearing a olive canvas apron and spectacles while pressing dried ferns inside a sunlit conservatory, diffused morning light streaming through arched iron-framed glass panes onto terracotta pots and moss-covered stone tables."}
+     ```
+   - **Example Layout JSON (1216x832 canvas):**
+     ```json
+     {
+       "width": 1216,
+       "height": 832,
+       "bbox_coord_space": "abs",
+       "bbox_format": "xyxy",
+       "summary": {
+         "caption": "Warm painterly storybook poster of an antique timber library at dusk lit by amber sconces and twilight arched windows, rich mahogany and brass palette.",
+         "meta": ["storybook illustration", "poster"],
+         "canvas": "single"
+       },
+       "items": [
+         {
+           "label": "text",
+           "text": "THE LANTERN ARCHIVE",
+           "caption": "Embossed antique gold serif title lettering centered across a dark walnut header plaque at the top.",
+           "bbox": [216, 48, 1000, 152]
+         },
+         {
+           "label": "character",
+           "caption": "Left-side scholar owl in a tailored navy wool coat and brass monocle turning pages of a leather folio.",
+           "bbox": [96, 200, 560, 784]
+         },
+         {
+           "label": "character",
+           "caption": "Right-side traveler hound in a russet satchel jacket holding up a glowing brass oil lantern toward the shelves.",
+           "bbox": [656, 200, 1120, 784]
+         }
+       ]
+     }
+     ```"""
+
+
+def build_moss_system_prompt(
+    base_mode_prompt: str,
+    prompt_knowledge: str = PROMPT_KNOWLEDGE_MODES[0],
+    custom_system_prompt: str = "",
+    llm_backend: str = "",
+) -> str:
+    """
+    Assembles the effective system prompt sent to either Embedded Qwen3.5-9B CLIP
+    or External OpenAI-compatible LLMs (`llama.cpp`, Ollama, OpenRouter, OpenAI, etc.).
+    """
+    pk = str(prompt_knowledge or PROMPT_KNOWLEDGE_MODES[0]).strip()
+    custom = str(custom_system_prompt or "").strip()
+    if pk.startswith("Off"):
+        return custom
+
+    is_external = str(llm_backend or "").startswith("External")
+    use_full = pk.startswith("Full") or (pk.startswith("Auto") and is_external)
+
+    parts = [str(base_mode_prompt or "").strip()]
+    if use_full:
+        parts.append(MOSS_FULL_KNOWLEDGE_ADDENDUM.strip())
+    if custom:
+        parts.append(
+            "Additional User System Instructions (follow these while strictly preserving the required JSON output format):\n"
+            + custom
+        )
+    return "\n\n".join(p for p in parts if p)
+
+
 # ---------------------------------------------------------------------------
 # Coordinate Conversion & Exact OpenMOSS Compiler
 # ---------------------------------------------------------------------------

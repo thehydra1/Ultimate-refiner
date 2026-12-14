@@ -224,7 +224,7 @@
       ],
       "size": [
         450,
-        760
+        785
       ],
       "flags": {},
       "order": 2,
@@ -321,7 +321,8 @@
         "http://127.0.0.1:8080/v1",
         "local-model",
         "",
-        ""
+        "",
+        "Auto (Full for External / Compact for Embedded)"
       ],
       "title": "Upstream LLM Enhancer (Set mode != Off to Drive Studio)",
       "color": "#1f3347",
@@ -1349,7 +1350,7 @@
         14,
         18,
         906,
-        1255
+        1280
       ],
       "color": "#3f789e",
       "font_size": 20,
