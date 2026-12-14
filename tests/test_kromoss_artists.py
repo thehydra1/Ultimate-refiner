@@ -163,6 +163,59 @@ class TestKromossArtistEmbeddings(unittest.TestCase):
             self.assertEqual(tuple(h_out[0][0].shape), (1, 20, 4096))
             self.assertEqual(res_str, "@wlop, @yuumei:0.8")
 
+    def test_05_auto_download_on_empty_artists_and_autocomplete_search(self):
+        import time
+        from unittest.mock import patch
+        import core.kromoss_artists as ka
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            target_file = tmp_dir / ka.HF_DEFAULT_FILENAME
+            dl_calls = []
+
+            def fake_find():
+                return target_file if target_file.is_file() else None
+
+            def fake_ensure():
+                dl_calls.append("downloaded")
+                _write_mock_artist_safetensors(tmp_dir, name=ka.HF_DEFAULT_FILENAME)
+                return target_file
+
+            ka._DOWNLOAD_STATE["running"] = False
+            ka._DOWNLOAD_STATE["error"] = ""
+            node = UltimateRefinerKromossArtistEmbeddings()
+            pos = [[torch.randn((1, 8, 4096), dtype=torch.float32), {}]]
+            hires = [[torch.randn((1, 12, 4096), dtype=torch.float32), {}]]
+
+            with (
+                patch.object(ka, "_find_existing_default_embeddings", side_effect=fake_find),
+                patch.object(ka, "ensure_downloaded_default_embeddings", side_effect=fake_ensure),
+            ):
+                # 1. Running workflow with empty artists + Auto-Download prefetches while staying bit-exact bypass
+                p_out, h_out, res_str = node.apply_artists(
+                    positive=pos,
+                    embeddings_file=ka.AUTO_DOWNLOAD_CHOICE,
+                    artists="",
+                    hires_positive_opt=hires,
+                )
+                self.assertEqual(dl_calls, ["downloaded"])
+                self.assertIs(p_out, pos)
+                self.assertIs(h_out, hires)
+                self.assertEqual(res_str, "")
+
+                # 2. Removing file -> search_artists(..., auto_download=True) triggers background dl then returns hits
+                target_file.unlink()
+                dl_calls.clear()
+                res1 = ka.search_artists(ka.AUTO_DOWNLOAD_CHOICE, query="wl", auto_download=True)
+                self.assertFalse(res1["available"])
+                for _ in range(30):
+                    if target_file.is_file() and not ka._DOWNLOAD_STATE["running"]:
+                        break
+                    time.sleep(0.05)
+                res2 = ka.search_artists(ka.AUTO_DOWNLOAD_CHOICE, query="wl", auto_download=True)
+                self.assertTrue(res2["available"])
+                self.assertEqual(res2["artists"][0]["name"], "wlop")
+
 
 if __name__ == "__main__":
     unittest.main()

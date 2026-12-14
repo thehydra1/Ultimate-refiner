@@ -12,10 +12,12 @@ Clean-room ComfyUI node supporting `lodestones/kromoss-artist-embeddings`
 
 from __future__ import annotations
 
+import logging
 from typing import Any, Dict, Tuple
 
 try:
     from ..core.kromoss_artists import (
+        AUTO_DOWNLOAD_CHOICE,
         NONE_CHOICE,
         discover_kromoss_embedding_files,
         format_resolved_artists,
@@ -27,6 +29,7 @@ try:
     )
 except ImportError:
     from core.kromoss_artists import (
+        AUTO_DOWNLOAD_CHOICE,
         NONE_CHOICE,
         discover_kromoss_embedding_files,
         format_resolved_artists,
@@ -52,16 +55,16 @@ def _register_kromoss_artist_routes() -> None:
 
         @server_inst.routes.get("/ultimate_refiner/kromoss_artists")
         async def _get_kromoss_artists(request):
-            emb_file = request.rel_url.query.get("file", "")
+            emb_file = request.rel_url.query.get("file", "") or AUTO_DOWNLOAD_CHOICE
             query = request.rel_url.query.get("q", "")
             try:
                 limit = int(request.rel_url.query.get("limit", "25"))
             except Exception:
                 limit = 25
             try:
-                payload = search_artists(emb_file, query=query, limit=limit)
+                payload = search_artists(emb_file, query=query, limit=limit, auto_download=True)
             except Exception as exc:
-                payload = {"total": 0, "artists": [], "available": False, "error": str(exc)}
+                payload = {"total": 0, "artists": [], "available": False, "downloading": False, "error": str(exc)}
             return web.json_response(payload)
 
         server_inst._ur_kromoss_artist_routes = True
@@ -190,6 +193,14 @@ class UltimateRefinerKromossArtistEmbeddings:
             or float(strength) <= 0.0
             or str(embeddings_file or "").strip() in ("", NONE_CHOICE)
         ):
+            if (
+                float(strength) > 0.0
+                and str(embeddings_file or "").strip().startswith("Auto-Download:")
+            ):
+                try:
+                    resolve_kromoss_embedding_path(embeddings_file, allow_download=True)
+                except Exception as exc:
+                    logging.warning("[Ultimate Refiner Kromoss Artists] Prefetch skipped: %s", exc)
             return (positive, eff_hires_in, "")
 
         emb_path = resolve_kromoss_embedding_path(embeddings_file, allow_download=True)

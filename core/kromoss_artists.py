@@ -306,37 +306,102 @@ def _get_embeddings_dir() -> Path:
     return fallback
 
 
+def _find_existing_default_embeddings() -> Optional[Path]:
+    """Searches configured ComfyUI embedding folders for `artist_embeddings_nolora.safetensors`."""
+    candidates: List[Path] = []
+    try:
+        import folder_paths  # type: ignore
+
+        for key in ("embeddings", EXTRA_FOLDER_NAME):
+            try:
+                for d in folder_paths.get_folder_paths(key):
+                    candidates.append(Path(d) / HF_DEFAULT_FILENAME)
+            except Exception:
+                pass
+    except Exception:
+        pass
+    candidates.append(_get_embeddings_dir() / HF_DEFAULT_FILENAME)
+    for cand in candidates:
+        try:
+            if cand.is_file() and cand.stat().st_size > 1024:
+                return cand
+        except OSError:
+            pass
+    return None
+
+
+_DOWNLOAD_LOCK = threading.Lock()
+_DOWNLOAD_STATE: Dict[str, Any] = {"running": False, "error": ""}
+
+
 def ensure_downloaded_default_embeddings() -> Path:
     """
     Downloads `artist_embeddings_nolora.safetensors` (~16 MB, ungated) from
     `lodestones/kromoss-artist-embeddings` into `models/embeddings/` atomically.
     """
-    emb_dir = _get_embeddings_dir()
-    target = emb_dir / HF_DEFAULT_FILENAME
-    if target.is_file() and target.stat().st_size > 1024 * 1024:
+    existing = _find_existing_default_embeddings()
+    if existing is not None:
+        return existing
+
+    with _DOWNLOAD_LOCK:
+        existing = _find_existing_default_embeddings()
+        if existing is not None:
+            return existing
+
+        emb_dir = _get_embeddings_dir()
+        target = emb_dir / HF_DEFAULT_FILENAME
+        tmp_path = emb_dir / f"{HF_DEFAULT_FILENAME}.part"
+        log.info("Downloading %s from Hugging Face (%s)...", HF_DEFAULT_FILENAME, HF_DOWNLOAD_URL)
+        req = urllib.request.Request(HF_DOWNLOAD_URL, headers={"User-Agent": "UltimateRefiner/1.0"})
+        try:
+            with urllib.request.urlopen(req, timeout=120) as resp, tmp_path.open("wb") as out_f:
+                while True:
+                    chunk = resp.read(1024 * 256)
+                    if not chunk:
+                        break
+                    out_f.write(chunk)
+            if not tmp_path.is_file() or tmp_path.stat().st_size < 1024:
+                raise RuntimeError("Downloaded file is empty or incomplete.")
+            os.replace(tmp_path, target)
+        except Exception:
+            if tmp_path.is_file():
+                try:
+                    tmp_path.unlink()
+                except OSError:
+                    pass
+            raise
         return target
 
-    tmp_path = emb_dir / f"{HF_DEFAULT_FILENAME}.part"
-    log.info("Downloading %s from Hugging Face (%s)...", HF_DEFAULT_FILENAME, HF_DOWNLOAD_URL)
-    req = urllib.request.Request(HF_DOWNLOAD_URL, headers={"User-Agent": "UltimateRefiner/1.0"})
-    try:
-        with urllib.request.urlopen(req, timeout=120) as resp, tmp_path.open("wb") as out_f:
-            while True:
-                chunk = resp.read(1024 * 256)
-                if not chunk:
-                    break
-                out_f.write(chunk)
-        if not tmp_path.is_file() or tmp_path.stat().st_size < 1024:
-            raise RuntimeError("Downloaded file is empty or incomplete.")
-        os.replace(tmp_path, target)
-    except Exception:
-        if tmp_path.is_file():
-            try:
-                tmp_path.unlink()
-            except OSError:
-                pass
-        raise
-    return target
+
+def start_background_default_download() -> Dict[str, Any]:
+    """Starts a single daemon download thread for the default artist table if missing."""
+    if _find_existing_default_embeddings() is not None:
+        return {"running": False, "available": True, "error": ""}
+
+    with _DOWNLOAD_LOCK:
+        if _find_existing_default_embeddings() is not None:
+            return {"running": False, "available": True, "error": ""}
+        if not _DOWNLOAD_STATE["running"]:
+            _DOWNLOAD_STATE["running"] = True
+            _DOWNLOAD_STATE["error"] = ""
+
+            def _worker() -> None:
+                try:
+                    ensure_downloaded_default_embeddings()
+                except Exception as exc:
+                    _DOWNLOAD_STATE["error"] = str(exc)
+                    log.warning("Auto-download of %s failed: %s", HF_DEFAULT_FILENAME, exc)
+                finally:
+                    _DOWNLOAD_STATE["running"] = False
+
+            t = threading.Thread(target=_worker, name="ur_kromoss_artist_dl", daemon=True)
+            t.start()
+
+        return {
+            "running": bool(_DOWNLOAD_STATE["running"]),
+            "available": False,
+            "error": str(_DOWNLOAD_STATE["error"] or ""),
+        }
 
 
 def resolve_kromoss_embedding_path(selection: str, allow_download: bool = True) -> Optional[Path]:
@@ -345,9 +410,8 @@ def resolve_kromoss_embedding_path(selection: str, allow_download: bool = True) 
     if not sel or sel == NONE_CHOICE:
         return None
     if sel == AUTO_DOWNLOAD_CHOICE or sel.startswith("Auto-Download:"):
-        emb_dir = _get_embeddings_dir()
-        existing = emb_dir / HF_DEFAULT_FILENAME
-        if existing.is_file() and existing.stat().st_size > 1024:
+        existing = _find_existing_default_embeddings()
+        if existing is not None:
             return existing
         if not allow_download:
             return None
@@ -376,11 +440,25 @@ def search_artists(
     emb_selection: str,
     query: str = "",
     limit: int = 25,
+    auto_download: bool = False,
 ) -> Dict[str, Any]:
     """Searches artist names without loading embedding weights into RAM."""
     path = resolve_kromoss_embedding_path(emb_selection, allow_download=False)
     if path is None:
-        return {"total": 0, "artists": [], "available": False}
+        if auto_download and str(emb_selection or "").strip().startswith("Auto-Download:"):
+            dl = start_background_default_download()
+            if dl.get("available"):
+                path = resolve_kromoss_embedding_path(emb_selection, allow_download=False)
+            else:
+                return {
+                    "total": 0,
+                    "artists": [],
+                    "available": False,
+                    "downloading": bool(dl.get("running")),
+                    "error": str(dl.get("error") or ""),
+                }
+        if path is None:
+            return {"total": 0, "artists": [], "available": False, "downloading": False}
     vocab = load_vocab_index(path)
     q_raw = str(query or "").strip().lstrip("@").lower()
     q_norm = _normalize_artist_key(q_raw)

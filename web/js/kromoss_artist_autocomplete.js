@@ -95,16 +95,22 @@ function extractActiveAtQuery(value, cursorPos) {
     };
 }
 
-function attachKromossArtistAutocomplete(node) {
+function attachKromossArtistAutocomplete(node, attempt = 0) {
     if (!node || node._urKromossArtistACAttached) return;
     const artistsWidget = node.widgets?.find((w) => w.name === "artists");
     const fileWidget = node.widgets?.find((w) => w.name === "embeddings_file");
     const ta = artistsWidget?.inputEl;
-    if (!ta) return;
+    if (!ta) {
+        if (attempt < 10) {
+            setTimeout(() => attachKromossArtistAutocomplete(node, attempt + 1), 120);
+        }
+        return;
+    }
 
     node._urKromossArtistACAttached = true;
 
     let debounceTimer = null;
+    let pollTimer = null;
     let currentHits = [];
     let activeIdx = 0;
     let activeSpan = null;
@@ -175,6 +181,7 @@ function attachKromossArtistAutocomplete(node) {
     }
 
     async function triggerSearch() {
+        clearTimeout(pollTimer);
         const span = extractActiveAtQuery(ta.value, ta.selectionStart ?? ta.value.length);
         if (!span) {
             activeSpan = null;
@@ -190,8 +197,18 @@ function attachKromossArtistAutocomplete(node) {
             );
             if (seq !== fetchSeq) return;
             const data = await resp.json();
+            if (data?.downloading) {
+                renderPopup([], "Downloading artist_embeddings_nolora.safetensors (~16 MB) from Hugging Face...");
+                if (document.activeElement === ta && extractActiveAtQuery(ta.value, ta.selectionStart ?? ta.value.length)) {
+                    pollTimer = setTimeout(triggerSearch, 800);
+                }
+                return;
+            }
             if (!data?.available) {
-                renderPopup([], "Place artist_embeddings_nolora.safetensors in models/embeddings (or run once with Auto-Download) for @artist autocomplete.");
+                const msg = data?.error
+                    ? `Auto-Download failed: ${data.error}`
+                    : "Place artist_embeddings_nolora.safetensors in models/embeddings (or select Auto-Download) for @artist autocomplete.";
+                renderPopup([], msg);
                 return;
             }
             const hits = Array.isArray(data.artists) ? data.artists : [];
@@ -203,6 +220,7 @@ function attachKromossArtistAutocomplete(node) {
 
     ta.addEventListener("input", () => {
         clearTimeout(debounceTimer);
+        clearTimeout(pollTimer);
         debounceTimer = setTimeout(triggerSearch, 90);
     });
 
@@ -228,6 +246,7 @@ function attachKromossArtistAutocomplete(node) {
     });
 
     ta.addEventListener("blur", () => {
+        clearTimeout(pollTimer);
         setTimeout(hidePopup, 150);
     });
 }
@@ -244,6 +263,11 @@ app.registerExtension({
         };
     },
     nodeCreated(node) {
+        if (node?.comfyClass === TARGET_NODE_CLASS || node?.type === TARGET_NODE_CLASS) {
+            setTimeout(() => attachKromossArtistAutocomplete(node), 0);
+        }
+    },
+    loadedGraphNode(node) {
         if (node?.comfyClass === TARGET_NODE_CLASS || node?.type === TARGET_NODE_CLASS) {
             setTimeout(() => attachKromossArtistAutocomplete(node), 0);
         }
