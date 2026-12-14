@@ -359,6 +359,19 @@ class TestMossLayoutAndEnhancer(unittest.TestCase):
         self.assertTrue(any(s_id == enh_id and s_slot == 5 and d_id == reg_id and d_slot == 6 and lt == "INT" for _, s_id, s_slot, d_id, d_slot, lt in wf["links"]))
         self.assertTrue(any(s_id == enh_id and s_slot == 6 and d_id == reg_id and d_slot == 7 and lt == "INT" for _, s_id, s_slot, d_id, d_slot, lt in wf["links"]))
 
+        # Verify Highres Fix & Smart Detailer are omitted and VAEDecode connects directly to SaveImage
+        node_types = {n["type"] for n in nodes}
+        self.assertNotIn("UltimateRefinerDiTHybridHiresFix", node_types)
+        self.assertNotIn("UltimateRefinerSmartDetailer", node_types)
+        vae_dec_nodes = [n for n in nodes if n["type"] == "VAEDecode"]
+        save_nodes = [n for n in nodes if n["type"] == "SaveImage"]
+        self.assertEqual(len(vae_dec_nodes), 1)
+        self.assertEqual(len(save_nodes), 1)
+        self.assertTrue(any(
+            s_id == vae_dec_nodes[0]["id"] and s_slot == 0 and d_id == save_nodes[0]["id"] and d_slot == 0 and lt == "IMAGE"
+            for _, s_id, s_slot, d_id, d_slot, lt in wf["links"]
+        ))
+
         # Verify negative conditioning never enters KromossArtistEmbeddings
         artist_nodes = [n for n in nodes if n["type"] == "UltimateRefinerKromossArtistEmbeddings"]
         self.assertEqual(len(artist_nodes), 1)

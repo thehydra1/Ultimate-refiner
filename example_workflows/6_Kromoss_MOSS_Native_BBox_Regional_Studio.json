@@ -406,9 +406,7 @@
           "type": "CONDITIONING",
           "slot_index": 2,
           "links": [
-            12,
-            20,
-            26
+            12
           ]
         },
         {
@@ -437,19 +435,14 @@
           "name": "clean_model",
           "type": "MODEL",
           "slot_index": 6,
-          "links": [
-            19,
-            25
-          ]
+          "links": []
         },
         {
           "name": "vae",
           "type": "VAE",
           "slot_index": 7,
           "links": [
-            16,
-            21,
-            27
+            16
           ]
         },
         {
@@ -468,9 +461,7 @@
           "name": "hires_positive",
           "type": "CONDITIONING",
           "slot_index": 10,
-          "links": [
-            8
-          ]
+          "links": []
         }
       ],
       "properties": {
@@ -545,7 +536,7 @@
         {
           "name": "hires_positive_opt",
           "type": "CONDITIONING",
-          "link": 8
+          "link": null
         }
       ],
       "outputs": [
@@ -561,10 +552,7 @@
           "name": "hires_positive",
           "type": "CONDITIONING",
           "slot_index": 1,
-          "links": [
-            10,
-            11
-          ]
+          "links": []
         },
         {
           "name": "resolved_artists",
@@ -633,8 +621,7 @@
           "type": "LATENT",
           "slot_index": 0,
           "links": [
-            15,
-            22
+            15
           ]
         }
       ],
@@ -651,7 +638,7 @@
         "simple",
         1.0
       ],
-      "title": "Pass 1: Kromoss Native BBox KSampler"
+      "title": "Kromoss Native BBox KSampler"
     },
     {
       "id": 8,
@@ -685,8 +672,7 @@
           "type": "IMAGE",
           "slot_index": 0,
           "links": [
-            17,
-            18
+            17
           ]
         }
       ],
@@ -697,290 +683,15 @@
       "widgets_values": []
     },
     {
-      "id": 14,
-      "type": "PreviewImage",
-      "pos": [
-        1535,
-        1260
-      ],
-      "size": [
-        400,
-        340
-      ],
-      "flags": {},
-      "order": 8,
-      "mode": 0,
-      "inputs": [
-        {
-          "name": "images",
-          "type": "IMAGE",
-          "link": 17
-        }
-      ],
-      "outputs": [],
-      "properties": {
-        "cnr_id": "comfy-core",
-        "Node name for S&R": "PreviewImage"
-      },
-      "widgets_values": [],
-      "title": "Pass 1 Preview (Native BBox 1216x832)"
-    },
-    {
-      "id": 9,
-      "type": "UltimateRefinerDiTHybridHiresFix",
-      "pos": [
-        2005,
-        100
-      ],
-      "size": [
-        520,
-        860
-      ],
-      "flags": {},
-      "order": 9,
-      "mode": 0,
-      "inputs": [
-        {
-          "name": "image",
-          "type": "IMAGE",
-          "link": 18
-        },
-        {
-          "name": "model",
-          "type": "MODEL",
-          "link": 19
-        },
-        {
-          "name": "positive",
-          "type": "CONDITIONING",
-          "link": 10
-        },
-        {
-          "name": "negative",
-          "type": "CONDITIONING",
-          "link": 20
-        },
-        {
-          "name": "vae",
-          "type": "VAE",
-          "link": 21
-        },
-        {
-          "name": "upscale_model",
-          "type": "UPSCALE_MODEL",
-          "link": null
-        },
-        {
-          "name": "latent_opt",
-          "type": "LATENT",
-          "link": 22
-        },
-        {
-          "name": "custom_sampler",
-          "type": "SAMPLER",
-          "link": null
-        },
-        {
-          "name": "custom_sigmas",
-          "type": "SIGMAS",
-          "link": null
-        }
-      ],
-      "outputs": [
-        {
-          "name": "IMAGE",
-          "type": "IMAGE",
-          "slot_index": 0,
-          "links": [
-            23,
-            24
-          ]
-        },
-        {
-          "name": "LATENT",
-          "type": "LATENT",
-          "slot_index": 1,
-          "links": []
-        }
-      ],
-      "properties": {
-        "cnr_id": "ultimate-refiner",
-        "Node name for S&R": "UltimateRefinerDiTHybridHiresFix"
-      },
-      "widgets_values": [
-        1.5,
-        "1x (Single Pass)",
-        "Pixel Upscale -> VAE Encode (Sharpest \u2014 Recommended)",
-        42,
-        "randomize",
-        14,
-        3.0,
-        "euler",
-        "simple",
-        0.3,
-        0.22,
-        "Balanced Flow Denoise (Recommended)",
-        "Balanced (Recommended)",
-        "Balanced (Recommended)"
-      ],
-      "title": "Pass 2: DiT Highres Fix 1.5x (Coordinate-Free hires_positive)",
-      "color": "#3b234a",
-      "bgcolor": "#4f3163"
-    },
-    {
-      "id": 15,
-      "type": "PreviewImage",
-      "pos": [
-        2005,
-        1000
-      ],
-      "size": [
-        520,
-        340
-      ],
-      "flags": {},
-      "order": 10,
-      "mode": 0,
-      "inputs": [
-        {
-          "name": "images",
-          "type": "IMAGE",
-          "link": 23
-        }
-      ],
-      "outputs": [],
-      "properties": {
-        "cnr_id": "comfy-core",
-        "Node name for S&R": "PreviewImage"
-      },
-      "widgets_values": [],
-      "title": "Pass 2 Preview (1.5x Highres Fix)"
-    },
-    {
-      "id": 11,
-      "type": "UltimateRefinerSmartDetailer",
-      "pos": [
-        2595,
-        100
-      ],
-      "size": [
-        480,
-        860
-      ],
-      "flags": {},
-      "order": 11,
-      "mode": 0,
-      "inputs": [
-        {
-          "name": "image",
-          "type": "IMAGE",
-          "link": 24
-        },
-        {
-          "name": "model",
-          "type": "MODEL",
-          "link": 25
-        },
-        {
-          "name": "positive",
-          "type": "CONDITIONING",
-          "link": 11
-        },
-        {
-          "name": "negative",
-          "type": "CONDITIONING",
-          "link": 26
-        },
-        {
-          "name": "vae",
-          "type": "VAE",
-          "link": 27
-        },
-        {
-          "name": "upscale_model",
-          "type": "UPSCALE_MODEL",
-          "link": null
-        },
-        {
-          "name": "detail_positive_opt",
-          "type": "CONDITIONING",
-          "link": null
-        },
-        {
-          "name": "detail_negative_opt",
-          "type": "CONDITIONING",
-          "link": null
-        },
-        {
-          "name": "mask_opt",
-          "type": "MASK",
-          "link": null
-        },
-        {
-          "name": "custom_sampler",
-          "type": "SAMPLER",
-          "link": null
-        }
-      ],
-      "outputs": [
-        {
-          "name": "image",
-          "type": "IMAGE",
-          "slot_index": 0,
-          "links": [
-            28
-          ]
-        },
-        {
-          "name": "detail_mask",
-          "type": "MASK",
-          "slot_index": 1,
-          "links": []
-        },
-        {
-          "name": "detection_preview",
-          "type": "IMAGE",
-          "slot_index": 2,
-          "links": [
-            29
-          ]
-        }
-      ],
-      "properties": {
-        "cnr_id": "ultimate-refiner",
-        "Node name for S&R": "UltimateRefinerSmartDetailer"
-      },
-      "widgets_values": [
-        "Auto-Download: sam3.1_multiplex_fp16.safetensors (Comfy-Org HF, ~1.62 GB \u2014 No Login)",
-        "Faces (Universal \u2014 Human + Anthro + Anime)",
-        "",
-        0.42,
-        4,
-        "1024 (SDXL Native Square \u2014 Recommended)",
-        42,
-        "randomize",
-        12,
-        3.0,
-        "euler",
-        "simple",
-        0.34,
-        1.35,
-        0.75
-      ],
-      "title": "Pass 3: SAM3 Smart Detailer (Faces / Hands)",
-      "color": "#2b473b",
-      "bgcolor": "#385c4c"
-    },
-    {
       "id": 12,
       "type": "SaveImage",
       "pos": [
-        3115,
+        1985,
         100
       ],
       "size": [
         440,
-        430
+        560
       ],
       "flags": {},
       "order": 12,
@@ -989,7 +700,7 @@
         {
           "name": "images",
           "type": "IMAGE",
-          "link": 28
+          "link": 17
         }
       ],
       "outputs": [],
@@ -1002,35 +713,6 @@
       ]
     },
     {
-      "id": 13,
-      "type": "PreviewImage",
-      "pos": [
-        3115,
-        570
-      ],
-      "size": [
-        440,
-        390
-      ],
-      "flags": {},
-      "order": 13,
-      "mode": 0,
-      "inputs": [
-        {
-          "name": "images",
-          "type": "IMAGE",
-          "link": 29
-        }
-      ],
-      "outputs": [],
-      "properties": {
-        "cnr_id": "comfy-core",
-        "Node name for S&R": "PreviewImage"
-      },
-      "widgets_values": [],
-      "title": "SAM3 Detection Preview"
-    },
-    {
       "id": 16,
       "type": "Note",
       "pos": [
@@ -1039,7 +721,7 @@
       ],
       "size": [
         365,
-        430
+        440
       ],
       "flags": {},
       "order": 14,
@@ -1051,7 +733,7 @@
         "Node name for S&R": "Note"
       },
       "widgets_values": [
-        "KROMOSS SMART LOADER + LORA STACKER + LLM ENHANCER GUIDE:\n\n1. Optional 8-Step DMD2 Turbo LoRA: pick your Turbo / Style LoRA in Node 1 (LoRA Stacker DiT) behind Smart Loader, then set KSampler / DiT Highres Fix / Smart Detailer to 8 steps & CFG 1.0.\n2. Single Prompt (No Split): click 'Single' on Node 4 (or choose 'Single Prompt (No Split / Caption Only)' in Studio Settings) if you want plain prose instead of regional BBoxes.\n3. Pre-Wired LLM Enhancer (Node 5 -> Node 4 layout_json_in + width_opt/height_opt): leave mode = 'Off' for direct Studio boxes & resolution, or switch mode to 'Auto' / 'Force Layout' / 'Force Caption' and set Node 5 'resolution' to drive both prompts and canvas size automatically (supports Embedded Qwen3.5-9B or llama.cpp / Ollama / OpenRouter / OpenAI / Gemini)."
+        "KROMOSS SMART LOADER + LORA STACKER + LLM ENHANCER GUIDE:\n\n1. Optional 8-Step DMD2 Turbo LoRA: pick your Turbo / Style LoRA in Node 1 (LoRA Stacker DiT) behind Smart Loader, then set KSampler to 8 steps & CFG 1.0.\n2. Single Prompt (No Split): click 'Single' on Node 4 (or choose 'Single Prompt (No Split / Caption Only)' in Studio Settings) if you want plain prose instead of regional BBoxes.\n3. Pre-Wired LLM Enhancer (Node 5 -> Node 4 layout_json_in + width_opt/height_opt): leave mode = 'Off' for direct Studio boxes & resolution, or switch mode to 'Auto' / 'Force Layout' / 'Force Caption' using Embedded Qwen3.5-9B or external llama.cpp / Ollama / OpenRouter / OpenAI / Gemini (with Auto prompt_knowledge)."
       ],
       "title": "GUIDE \u2014 Kromoss Native BBox & Embedded Qwen3.5 LLM",
       "color": "#432",
@@ -1061,12 +743,12 @@
       "id": 17,
       "type": "Note",
       "pos": [
-        2005,
-        1380
+        1985,
+        700
       ],
       "size": [
-        520,
-        220
+        440,
+        340
       ],
       "flags": {},
       "order": 15,
@@ -1078,9 +760,9 @@
         "Node name for S&R": "Note"
       },
       "widgets_values": [
-        "KROMOSS ARTIST EMBEDDINGS, HIGHRES FIX & SMART DETAILER:\n\n\u2022 Node 18 (Kromoss Artist Embeddings) supports lodestones/kromoss-artist-embeddings (artist_embeddings_nolora.safetensors) with live @artist autocomplete and dual injection into BOTH Pass 1 (positive) and Pass 2/3 (hires_positive). Leave artists empty for a bit-exact bypass; never wire negative through it. For long BBox JSON prompts, try length_comp = 0.30-0.50.\n\u2022 DiT Highres Fix and Smart Detailer receive coordinate-free hires_positive (slot 10) so 1.5x upscaling & cropped face detailing never conflict with 1216x832 BBox coordinates.\n\u2022 Standard Kromoss: 30-50 steps, CFG 3.0. For an 8-step DMD2 Turbo LoRA, set steps=8 and CFG=1.0."
+        "KROMOSS ARTIST EMBEDDINGS & SAMPLING:\n\n\u2022 Node 18 (Kromoss Artist Embeddings) supports lodestones/kromoss-artist-embeddings (artist_embeddings_nolora.safetensors) with live @artist autocomplete (auto-downloads ~16 MB when Auto-Download is selected). Leave artists empty for a bit-exact bypass; never wire negative conditioning through it. For long BBox JSON prompts, try length_comp = 0.30-0.50.\n\u2022 Direct 128ch Flux2 Decode: Kromoss renders crisp detail natively in Pass 1 (VAEDecode -> SaveImage directly for fast generation).\n\u2022 Standard Kromoss: 30-50 steps, CFG 3.0. For an 8-step DMD2 Turbo LoRA, set steps = 8 and CFG = 1.0."
       ],
-      "title": "GUIDE \u2014 Highres Fix & Smart Detailer Wiring",
+      "title": "GUIDE \u2014 Kromoss Artist Embeddings & Sampling",
       "color": "#432",
       "bgcolor": "#653"
     }
@@ -1143,35 +825,11 @@
       "CONDITIONING"
     ],
     [
-      8,
-      4,
-      10,
-      18,
-      1,
-      "CONDITIONING"
-    ],
-    [
       9,
       18,
       0,
       6,
       1,
-      "CONDITIONING"
-    ],
-    [
-      10,
-      18,
-      1,
-      9,
-      2,
-      "CONDITIONING"
-    ],
-    [
-      11,
-      18,
-      1,
-      11,
-      2,
       "CONDITIONING"
     ],
     [
@@ -1218,103 +876,7 @@
       17,
       8,
       0,
-      14,
-      0,
-      "IMAGE"
-    ],
-    [
-      18,
-      8,
-      0,
-      9,
-      0,
-      "IMAGE"
-    ],
-    [
-      19,
-      4,
-      6,
-      9,
-      1,
-      "MODEL"
-    ],
-    [
-      20,
-      4,
-      2,
-      9,
-      3,
-      "CONDITIONING"
-    ],
-    [
-      21,
-      4,
-      7,
-      9,
-      4,
-      "VAE"
-    ],
-    [
-      22,
-      6,
-      0,
-      9,
-      6,
-      "LATENT"
-    ],
-    [
-      23,
-      9,
-      0,
-      15,
-      0,
-      "IMAGE"
-    ],
-    [
-      24,
-      9,
-      0,
-      11,
-      0,
-      "IMAGE"
-    ],
-    [
-      25,
-      4,
-      6,
-      11,
-      1,
-      "MODEL"
-    ],
-    [
-      26,
-      4,
-      2,
-      11,
-      3,
-      "CONDITIONING"
-    ],
-    [
-      27,
-      4,
-      7,
-      11,
-      4,
-      "VAE"
-    ],
-    [
-      28,
-      11,
-      0,
       12,
-      0,
-      "IMAGE"
-    ],
-    [
-      29,
-      11,
-      2,
-      13,
       0,
       "IMAGE"
     ],
@@ -1357,38 +919,14 @@
       "flags": {}
     },
     {
-      "title": "Step 2: Native BBox Regional Studio + Artist Embeddings + Pass 1",
+      "title": "Step 2: Native BBox Regional Studio + Artist Embeddings + Sample & Save",
       "bounding": [
         940,
         18,
-        1020,
-        1615
+        1510,
+        1410
       ],
       "color": "#4b8a5c",
-      "font_size": 20,
-      "flags": {}
-    },
-    {
-      "title": "Step 3: DiT Highres Fix 1.5x (Coordinate-Free)",
-      "bounding": [
-        1980,
-        18,
-        570,
-        1615
-      ],
-      "color": "#8a5a9e",
-      "font_size": 20,
-      "flags": {}
-    },
-    {
-      "title": "Step 4: SAM3 Smart Detailer & Final Save",
-      "bounding": [
-        2570,
-        18,
-        1010,
-        975
-      ],
-      "color": "#a36c3e",
       "font_size": 20,
       "flags": {}
     }
