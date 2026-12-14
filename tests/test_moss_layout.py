@@ -265,13 +265,29 @@ class TestMossLayoutAndEnhancer(unittest.TestCase):
         wf = json.loads(raw_txt)
 
         allowed_core = {"UNETLoader", "CLIPLoader", "VAELoader", "KSampler", "VAEDecode", "PreviewImage", "SaveImage", "Note"}
-        core_io = {"MODEL", "CLIP", "VAE", "CONDITIONING", "LATENT", "IMAGE", "UPSCALE_MODEL", "SAMPLER", "SIGMAS", "REGIONAL_DATA", "MASK"}
+        core_io = {"MODEL", "CLIP", "VAE", "CONDITIONING", "LATENT", "IMAGE", "UPSCALE_MODEL", "SAMPLER", "SIGMAS", "REGIONAL_DATA", "MASK", "LORA_STACK"}
         nodes = wf["nodes"]
         node_by_id = {n["id"]: n for n in nodes}
 
         for _, s_id, s_slot, d_id, d_slot, ltype in wf["links"]:
             self.assertEqual(node_by_id[s_id]["outputs"][s_slot]["type"], ltype)
             self.assertEqual(node_by_id[d_id]["inputs"][d_slot]["type"], ltype)
+
+        # Verify LoRA Stacker (DiT) -> Smart Loader (DiT Kromoss) wiring
+        stacker_nodes = [n for n in nodes if n["type"] == "UltimateRefinerLoraStacker"]
+        smart_nodes = [n for n in nodes if n["type"] == "UltimateRefinerSmartLoader"]
+        self.assertEqual(len(stacker_nodes), 1)
+        self.assertEqual(len(smart_nodes), 1)
+        sl_vals = smart_nodes[0]["widgets_values"]
+        self.assertEqual(sl_vals[0], "DiT / Separate Loaders (Anima, Flux, Qwen)")
+        self.assertEqual(sl_vals[4], "kromoss_bf16_OPD-priming.safetensors")
+        self.assertEqual(sl_vals[6], "qwen3.5_9b_bf16.safetensors")
+        self.assertEqual(sl_vals[8], "moss_image")
+        self.assertEqual(sl_vals[9], "flux2-vae.safetensors")
+        self.assertTrue(any(
+            s_id == stacker_nodes[0]["id"] and s_slot == 2 and d_id == smart_nodes[0]["id"] and d_slot == 0 and lt == "LORA_STACK"
+            for _, s_id, s_slot, d_id, d_slot, lt in wf["links"]
+        ))
 
         # Verify negative conditioning never enters KromossArtistEmbeddings
         artist_nodes = [n for n in nodes if n["type"] == "UltimateRefinerKromossArtistEmbeddings"]
@@ -283,6 +299,7 @@ class TestMossLayoutAndEnhancer(unittest.TestCase):
                 self.assertIn(s_slot, (1, 10))
 
         # Verify widget counts & dropdown values across all custom nodes
+        dynamic_file_fields = {"unet_name", "clip_name", "vae_name", "embeddings_file"}
         for n in nodes:
             ntype = n["type"]
             self.assertTrue(ntype in NODE_CLASS_MAPPINGS or ntype in allowed_core, f"Unexpected node {ntype}")
@@ -299,7 +316,7 @@ class TestMossLayoutAndEnhancer(unittest.TestCase):
                             widget_defs.append(("control_after_generate", ["fixed", "increment", "decrement", "randomize"]))
                 self.assertEqual(len(n["widgets_values"]), len(widget_defs), f"Widget count mismatch on {ntype}")
                 for idx, (fname, ftype) in enumerate(widget_defs):
-                    if isinstance(ftype, list) and not (ntype == "UltimateRefinerKromossArtistEmbeddings" and fname == "embeddings_file"):
+                    if isinstance(ftype, list) and fname not in dynamic_file_fields:
                         self.assertIn(n["widgets_values"][idx], ftype, f"Invalid dropdown {ntype}.{fname}={n['widgets_values'][idx]!r}")
 
 

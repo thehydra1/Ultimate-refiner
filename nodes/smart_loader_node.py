@@ -502,9 +502,13 @@ def normalize_lora_stack_entries(lora_stack: Any) -> List[Dict[str, Any]]:
     return out
 
 _FALLBACK_CLIP_TYPES = [
+    "moss_image",
     "qwen_image",
     "stable_diffusion",
     "flux",
+    "flux2",
+    "ideogram4",
+    "krea2",
     "sd3",
     "lumina2",
     "wan",

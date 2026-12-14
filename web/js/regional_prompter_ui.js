@@ -1175,7 +1175,7 @@ function injectStudioStyles() {
             z-index: 11050 !important;
         }
         .ur-modal {
-            width: min(1440px, 96vw); height: min(900px, 94vh);
+            width: min(1540px, 96vw); height: min(940px, 94vh);
             background: #12151f; border: 1px solid #2d3548; border-radius: 12px;
             box-shadow: 0 24px 70px rgba(0,0,0,0.7);
             display: flex; flex-direction: column; overflow: hidden;
@@ -1204,7 +1204,7 @@ function injectStudioStyles() {
         }
 
         .ur-modal-body {
-            flex: 1; display: grid; grid-template-columns: 240px 1fr 370px;
+            flex: 1; display: grid; grid-template-columns: 240px 1fr 420px;
             min-height: 0; overflow: hidden;
         }
         .ur-col-left {
@@ -1315,14 +1315,17 @@ function injectStudioStyles() {
         }
         .ur-tab.active { color: #f8fafc; border-bottom-color: #6366f1; background: #171c2b; }
         .ur-inspector-scroll {
-            flex: 1; overflow-y: auto; padding: 12px; display: flex; flex-direction: column; gap: 10px;
+            flex: 1; overflow-y: auto; overflow-x: hidden; padding: 12px; display: flex; flex-direction: column; gap: 10px;
         }
-        .ur-field { display: flex; flex-direction: column; gap: 4px; }
+        .ur-field { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+        .ur-inspector-scroll .ur-select, .ur-inspector-scroll .ur-input {
+            width: 100%; min-width: 0; max-width: 100%;
+        }
         .ur-field-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
         .ur-label { font-size: 11px; font-weight: 600; color: #cbd5e1; }
         .ur-sublabel { font-size: 10px; color: #94a3b8; }
-        .ur-grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
-        .ur-grid4 { display: grid; grid-template-columns: repeat(4, 1fr); gap: 5px; }
+        .ur-grid2 { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 8px; }
+        .ur-grid4 { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 5px; }
         .ur-step-bar {
             height: 8px; background: #0f131d; border-radius: 4px; border: 1px solid #2c354b;
             position: relative; overflow: hidden; margin-top: 2px;
@@ -2321,13 +2324,14 @@ function openRegionalStudioModal(initialState, initialRefUrl, onCommit, isDitStu
 
                 if (isDitStudio) {
                     const mossBox = document.createElement("div");
-                    mossBox.style.cssText = "background:#141b2c;padding:9px 10px;border-radius:7px;border:1px solid #2b3855;display:flex;flex-direction:column;gap:8px;";
+                    mossBox.style.cssText = "background:#141b2c;padding:9px 10px;border-radius:7px;border:1px solid #2b3855;display:flex;flex-direction:column;gap:8px;min-width:0;";
                     mossBox.innerHTML = `<div class="ur-label" style="color:#7dd3fc;">MOSS-Image / Kromoss Native BBox</div><div class="ur-sublabel">Auto-compiles Studio regions into single-pass abs_centralized/yxyx JSON when a MOSS/Kromoss model is loaded.</div>`;
                     const mGrid = document.createElement("div"); mGrid.className = "ur-grid2";
+                    mGrid.style.gridTemplateColumns = "minmax(0, 1.45fr) minmax(0, 1fr)";
                     const modeWrap = document.createElement("div"); modeWrap.className = "ur-field";
                     modeWrap.innerHTML = `<span class="ur-sublabel">Routing Mode</span>`;
                     const modeSel = document.createElement("select"); modeSel.className = "ur-select";
-                    [["auto", "Auto (Native BBox on MOSS/Kromoss)"], ["native_bbox", "Force Native BBox JSON"], ["attention_masks", "Force Attention Masks"]].forEach(([v, l]) => {
+                    [["auto", "Auto (MOSS Native BBox)"], ["native_bbox", "Force Native BBox JSON"], ["attention_masks", "Force Attention Masks"]].forEach(([v, l]) => {
                         const o = document.createElement("option"); o.value = v; o.textContent = l; modeSel.appendChild(o);
                     });
                     modeSel.value = state.moss_mode || "auto";
@@ -2335,7 +2339,7 @@ function openRegionalStudioModal(initialState, initialRefUrl, onCommit, isDitStu
                     modeWrap.appendChild(modeSel);
 
                     const canWrap = document.createElement("div"); canWrap.className = "ur-field";
-                    canWrap.innerHTML = `<span class="ur-sublabel">MOSS Canvas Type</span>`;
+                    canWrap.innerHTML = `<span class="ur-sublabel">Canvas Type</span>`;
                     const canSel = document.createElement("select"); canSel.className = "ur-select";
                     [["single", "single"], ["multi_panel", "multi_panel"], ["collage", "collage"]].forEach(([v, l]) => {
                         const o = document.createElement("option"); o.value = v; o.textContent = l; canSel.appendChild(o);
@@ -2440,12 +2444,13 @@ function openRegionalStudioModal(initialState, initialRefUrl, onCommit, isDitStu
 
             if (isDitStudio) {
                 const mossRegBox = document.createElement("div");
-                mossRegBox.style.cssText = "background:#141b2c;padding:8px 10px;border-radius:7px;border:1px solid #2b3855;display:flex;flex-direction:column;gap:7px;";
+                mossRegBox.style.cssText = "background:#141b2c;padding:8px 10px;border-radius:7px;border:1px solid #2b3855;display:flex;flex-direction:column;gap:7px;min-width:0;";
                 const mTop = document.createElement("div"); mTop.className = "ur-grid2";
+                mTop.style.gridTemplateColumns = "minmax(0, 1.25fr) minmax(0, 1fr)";
                 const lblWrap = document.createElement("div"); lblWrap.className = "ur-field";
                 lblWrap.innerHTML = `<span class="ur-sublabel">MOSS / Kromoss Item Label</span>`;
                 const lblSel = document.createElement("select"); lblSel.className = "ur-select";
-                [["character", "character (Person / Anthro)"], ["object", "object (Prop / Scene Element)"], ["text", "text (Exact Rendered Copy)"]].forEach(([v, l]) => {
+                [["character", "character (Subject)"], ["object", "object (Prop / Scene)"], ["text", "text (Exact Copy)"]].forEach(([v, l]) => {
                     const o = document.createElement("option"); o.value = v; o.textContent = l; lblSel.appendChild(o);
                 });
                 lblSel.value = reg.moss_label || "character";
