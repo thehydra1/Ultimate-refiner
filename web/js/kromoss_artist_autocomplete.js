@@ -1,0 +1,251 @@
+import { app } from "/scripts/app.js";
+import { api } from "/scripts/api.js";
+
+/**
+ * Live `@artist` Autocomplete for `UltimateRefinerKromossArtistEmbeddings`.
+ * Queries `/ultimate_refiner/kromoss_artists` (reads safetensors header metadata only,
+ * zero tensor weights loaded into RAM) and inserts `@artist_name` cleanly at the caret.
+ */
+
+const TARGET_NODE_CLASS = "UltimateRefinerKromossArtistEmbeddings";
+
+let _popupEl = null;
+let _popupStyleInjected = false;
+
+function ensurePopupStyles() {
+    if (_popupStyleInjected) return;
+    _popupStyleInjected = true;
+    const style = document.createElement("style");
+    style.textContent = `
+        .ur-ka-popup {
+            position: fixed;
+            z-index: 12000;
+            min-width: 260px;
+            max-width: 380px;
+            max-height: 240px;
+            overflow-y: auto;
+            background: #131722;
+            border: 1px solid #38bdf8;
+            border-radius: 7px;
+            box-shadow: 0 12px 30px rgba(0,0,0,0.65);
+            font-family: Inter, system-ui, -apple-system, sans-serif;
+            font-size: 12px;
+            color: #e2e8f0;
+            padding: 4px;
+            display: none;
+        }
+        .ur-ka-item {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 10px;
+            padding: 5px 8px;
+            border-radius: 4px;
+            cursor: pointer;
+        }
+        .ur-ka-item:hover, .ur-ka-item.active {
+            background: #1e293b;
+            color: #7dd3fc;
+        }
+        .ur-ka-name {
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+            font-weight: 500;
+        }
+        .ur-ka-count {
+            font-size: 10px;
+            color: #94a3b8;
+            flex-shrink: 0;
+        }
+        .ur-ka-hint {
+            padding: 6px 8px;
+            font-size: 11px;
+            color: #94a3b8;
+        }
+    `;
+    document.head.appendChild(style);
+}
+
+function getOrCreatePopup() {
+    ensurePopupStyles();
+    if (!_popupEl) {
+        _popupEl = document.createElement("div");
+        _popupEl.className = "ur-ka-popup";
+        document.body.appendChild(_popupEl);
+    }
+    return _popupEl;
+}
+
+function hidePopup() {
+    if (_popupEl) _popupEl.style.display = "none";
+}
+
+function extractActiveAtQuery(value, cursorPos) {
+    const upToCursor = String(value || "").slice(0, Math.max(0, cursorPos));
+    // Find last '@' after start or separator (comma / newline / '(')
+    const match = upToCursor.match(/(?:^|[,\n\r(])\s*@([^,\n\r:()]*)$/);
+    if (!match) return null;
+    const atOffset = upToCursor.lastIndexOf("@");
+    if (atOffset < 0) return null;
+    return {
+        start: atOffset,
+        end: cursorPos,
+        query: match[1] || "",
+    };
+}
+
+function attachKromossArtistAutocomplete(node) {
+    if (!node || node._urKromossArtistACAttached) return;
+    const artistsWidget = node.widgets?.find((w) => w.name === "artists");
+    const fileWidget = node.widgets?.find((w) => w.name === "embeddings_file");
+    const ta = artistsWidget?.inputEl;
+    if (!ta) return;
+
+    node._urKromossArtistACAttached = true;
+
+    let debounceTimer = null;
+    let currentHits = [];
+    let activeIdx = 0;
+    let activeSpan = null;
+    let fetchSeq = 0;
+
+    function applyChoice(artistName) {
+        if (!activeSpan) return;
+        const val = ta.value || "";
+        const before = val.slice(0, activeSpan.start);
+        const after = val.slice(activeSpan.end);
+        const inserted = `@${artistName}`;
+        ta.value = `${before}${inserted}${after}`;
+        const nextPos = before.length + inserted.length;
+        ta.setSelectionRange(nextPos, nextPos);
+        artistsWidget.value = ta.value;
+        if (artistsWidget.callback) artistsWidget.callback(ta.value);
+        ta.dispatchEvent(new Event("input", { bubbles: true }));
+        hidePopup();
+    }
+
+    function renderPopup(hits, message = "") {
+        const pop = getOrCreatePopup();
+        pop.innerHTML = "";
+        currentHits = hits || [];
+        activeIdx = 0;
+
+        if (message && !currentHits.length) {
+            const msgEl = document.createElement("div");
+            msgEl.className = "ur-ka-hint";
+            msgEl.textContent = message;
+            pop.appendChild(msgEl);
+        } else if (!currentHits.length) {
+            hidePopup();
+            return;
+        } else {
+            currentHits.forEach((hit, idx) => {
+                const row = document.createElement("div");
+                row.className = `ur-ka-item${idx === activeIdx ? " active" : ""}`;
+                const n = document.createElement("span");
+                n.className = "ur-ka-name";
+                n.textContent = `@${hit.name}`;
+                const c = document.createElement("span");
+                c.className = "ur-ka-count";
+                c.textContent = hit.count > 0 ? `${hit.count}` : "";
+                row.append(n, c);
+                row.onmousedown = (e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    applyChoice(hit.name);
+                };
+                pop.appendChild(row);
+            });
+        }
+
+        const rect = ta.getBoundingClientRect();
+        pop.style.left = `${Math.max(8, Math.min(window.innerWidth - 390, rect.left))}px`;
+        pop.style.top = `${Math.min(window.innerHeight - 250, rect.bottom + 4)}px`;
+        pop.style.display = "block";
+    }
+
+    function updateActiveRow() {
+        if (!_popupEl) return;
+        const items = _popupEl.querySelectorAll(".ur-ka-item");
+        items.forEach((el, i) => {
+            el.classList.toggle("active", i === activeIdx);
+            if (i === activeIdx) el.scrollIntoView({ block: "nearest" });
+        });
+    }
+
+    async function triggerSearch() {
+        const span = extractActiveAtQuery(ta.value, ta.selectionStart ?? ta.value.length);
+        if (!span) {
+            activeSpan = null;
+            hidePopup();
+            return;
+        }
+        activeSpan = span;
+        const seq = ++fetchSeq;
+        const embFile = fileWidget?.value || "";
+        try {
+            const resp = await api.fetchApi(
+                `/ultimate_refiner/kromoss_artists?file=${encodeURIComponent(embFile)}&q=${encodeURIComponent(span.query)}&limit=25`
+            );
+            if (seq !== fetchSeq) return;
+            const data = await resp.json();
+            if (!data?.available) {
+                renderPopup([], "Place artist_embeddings_nolora.safetensors in models/embeddings (or run once with Auto-Download) for @artist autocomplete.");
+                return;
+            }
+            const hits = Array.isArray(data.artists) ? data.artists : [];
+            renderPopup(hits, hits.length ? "" : `No artist matches "${span.query}"`);
+        } catch {
+            if (seq === fetchSeq) hidePopup();
+        }
+    }
+
+    ta.addEventListener("input", () => {
+        clearTimeout(debounceTimer);
+        debounceTimer = setTimeout(triggerSearch, 90);
+    });
+
+    ta.addEventListener("keydown", (e) => {
+        if (!_popupEl || _popupEl.style.display !== "block" || !currentHits.length) return;
+        if (e.key === "ArrowDown") {
+            e.preventDefault();
+            activeIdx = (activeIdx + 1) % currentHits.length;
+            updateActiveRow();
+        } else if (e.key === "ArrowUp") {
+            e.preventDefault();
+            activeIdx = (activeIdx - 1 + currentHits.length) % currentHits.length;
+            updateActiveRow();
+        } else if (e.key === "Enter" || e.key === "Tab") {
+            e.preventDefault();
+            e.stopPropagation();
+            const chosen = currentHits[activeIdx];
+            if (chosen) applyChoice(chosen.name);
+        } else if (e.key === "Escape") {
+            e.preventDefault();
+            hidePopup();
+        }
+    });
+
+    ta.addEventListener("blur", () => {
+        setTimeout(hidePopup, 150);
+    });
+}
+
+app.registerExtension({
+    name: "UltimateRefiner.KromossArtistAutocomplete",
+    async beforeRegisterNodeDef(nodeType, nodeData) {
+        if (nodeData.name !== TARGET_NODE_CLASS) return;
+        const origCreated = nodeType.prototype.onNodeCreated;
+        nodeType.prototype.onNodeCreated = function () {
+            const r = origCreated ? origCreated.apply(this, arguments) : undefined;
+            setTimeout(() => attachKromossArtistAutocomplete(this), 0);
+            return r;
+        };
+    },
+    nodeCreated(node) {
+        if (node?.comfyClass === TARGET_NODE_CLASS || node?.type === TARGET_NODE_CLASS) {
+            setTimeout(() => attachKromossArtistAutocomplete(node), 0);
+        }
+    },
+});

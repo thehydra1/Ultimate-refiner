@@ -273,6 +273,33 @@ class _MockIdeogram4DM(nn.Module):
         return torch.zeros_like(x)
 
 
+class _MockMOSSImageDM(nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.video_embedder = nn.Linear(128, 16)
+        self.shared_block_modulation = nn.Linear(16, 96)
+        self.layers = nn.ModuleList([nn.Identity()])
+
+
+class _MockMOSSCapturingCLIP:
+    """Captures exact prompt strings encoded during MOSS Native BBox execution."""
+
+    def __init__(self, dim: int = 4096):
+        self.dim = dim
+        self.encoded_texts = []
+
+    def clone(self):
+        return self
+
+    def tokenize(self, text: str):
+        return str(text or "")
+
+    def encode_from_tokens_scheduled(self, tokens: str):
+        self.encoded_texts.append(str(tokens or ""))
+        seq_len = max(4, min(24, len(str(tokens or "").split()) + 2))
+        return [[torch.ones((1, seq_len, self.dim), dtype=torch.float32), {}]]
+
+
 def _make_two_col_studio_state() -> dict:
     return {
         "version": 1,
@@ -351,17 +378,20 @@ class TestDiTRegionalPrompter(unittest.TestCase):
         m_krea2 = _MockDiTPatcher(_MockKrea2DM(), lf_wan)
         m_flux = _MockDiTPatcher(_MockFluxDM(), lf_flux)
         m_ideo = _MockDiTPatcher(_MockIdeogram4DM(), lf_flux2)
+        m_moss = _MockDiTPatcher(_MockMOSSImageDM(), lf_flux2)
         m_unknown = _MockDiTPatcher(nn.Identity(), lf_flux)
 
         self.assertEqual(detect_dit_regional_backend(m_anima), ("cross_attn_predict2", "anima"))
         self.assertEqual(detect_dit_regional_backend(m_krea2), ("joint_krea2", "krea2"))
         self.assertEqual(detect_dit_regional_backend(m_flux), ("joint_flux", "flux"))
         self.assertEqual(detect_dit_regional_backend(m_ideo), ("masked_fallback", "ideogram4"))
+        self.assertEqual(detect_dit_regional_backend(m_moss), ("moss_native_bbox", "moss_image"))
         self.assertEqual(detect_dit_regional_backend(m_unknown), ("masked_fallback", "generic_dit"))
 
         self.assertEqual(resolve_dit_latent_spec(m_anima), (16, 8, True))
         self.assertEqual(resolve_dit_latent_spec(m_flux), (16, 8, False))
         self.assertEqual(resolve_dit_latent_spec(m_ideo), (128, 16, False))
+        self.assertEqual(resolve_dit_latent_spec(m_moss), (128, 16, False))
         self.assertEqual(resolve_dit_latent_spec(m_flux, DIT_LATENT_TYPES[3]), (128, 16, False))
 
     def test_03_joint_attention_bias_math_isolation_and_pad_safety(self):
@@ -428,7 +458,7 @@ class TestDiTRegionalPrompter(unittest.TestCase):
         state = _make_two_col_studio_state()
 
         node = UltimateRefinerDiTRegionalPrompter()
-        patched_m, pos, neg, lat, prev, masks, clean_m, _, _ = node.apply_dit_regional_studio(
+        patched_m, pos, neg, lat, prev, masks, clean_m, _, _, _, _ = node.apply_dit_regional_studio(
             studio_json=json.dumps(state),
             batch_size=1,
             model=patcher,
@@ -485,7 +515,7 @@ class TestDiTRegionalPrompter(unittest.TestCase):
         # A. Krea 2 (5D 16ch + TextFusion isolation + attn1_patch joint mask)
         lf_wan = SimpleNamespace(latent_channels=16, spacial_downscale_ratio=8, latent_dimensions=3)
         dm_krea = _MockKrea2DM(dim=16)
-        m_krea, pos_k, _, lat_k, _, _, _, _, _ = node.apply_dit_regional_studio(
+        m_krea, pos_k, _, lat_k, _, _, _, _, _, _, _ = node.apply_dit_regional_studio(
             studio_json=json.dumps(state),
             model=_MockDiTPatcher(dm_krea, lf_wan),
             clip=_MockDiTCLIP(dim=16),
@@ -506,7 +536,7 @@ class TestDiTRegionalPrompter(unittest.TestCase):
         # B. Flux (4D 16ch + attn1_patch joint mask)
         lf_flux = SimpleNamespace(latent_channels=16, spacial_downscale_ratio=8, latent_dimensions=2)
         dm_flux = _MockFluxDM()
-        m_flux, pos_f, _, lat_f, _, _, _, _, _ = node.apply_dit_regional_studio(
+        m_flux, pos_f, _, lat_f, _, _, _, _, _, _, _ = node.apply_dit_regional_studio(
             studio_json=json.dumps(state),
             model=_MockDiTPatcher(dm_flux, lf_flux),
             clip=_MockDiTCLIP(dim=16),
@@ -520,7 +550,7 @@ class TestDiTRegionalPrompter(unittest.TestCase):
         # C. Ideogram 4 (4D 128ch 16x -> native per-region masked velocity routing, preserving native Qwen3-VL prompts!)
         lf_flux2 = SimpleNamespace(latent_channels=128, spacial_downscale_ratio=16, latent_dimensions=2)
         dm_ideo = _MockIdeogram4DM()
-        m_ideo, pos_i, _, lat_i, _, _, _, _, _ = node.apply_dit_regional_studio(
+        m_ideo, pos_i, _, lat_i, _, _, _, _, _, _, _ = node.apply_dit_regional_studio(
             studio_json=json.dumps(state),
             model=_MockDiTPatcher(dm_ideo, lf_flux2),
             clip=_MockDiTCLIP(dim=16, add_attn_mask=True),
@@ -600,6 +630,68 @@ class TestDiTRegionalPrompter(unittest.TestCase):
                 for idx, (fname, ftype) in enumerate(widget_defs):
                     if isinstance(ftype, list):
                         self.assertIn(n["widgets_values"][idx], ftype, f"Invalid dropdown {ntype}.{fname}={n['widgets_values'][idx]!r}")
+
+    def test_08_moss_kromoss_native_bbox_and_hybrid_lora(self):
+        lf_flux2 = SimpleNamespace(latent_channels=128, spacial_downscale_ratio=16, latent_dimensions=2)
+        m_moss = _MockDiTPatcher(_MockMOSSImageDM(), lf_flux2)
+        clip = _MockMOSSCapturingCLIP(dim=4096)
+
+        state = _make_two_col_studio_state()
+        state["width"] = 1216
+        state["height"] = 832
+        state["regions"][0]["moss_label"] = "character"
+        state["regions"][1]["moss_label"] = "text"
+        state["regions"][1]["moss_text"] = "ARCHIVE"
+
+        node = UltimateRefinerDiTRegionalPrompter()
+        patched_m, pos, neg, lat, prev, masks, clean_m, _, _, compiled_prompt, hires_pos = node.apply_dit_regional_studio(
+            studio_json=json.dumps(state),
+            batch_size=1,
+            model=m_moss,
+            clip=clip,
+        )
+
+        # 1. 128ch 4D Flux2/MOSS latent [1, 128, 52, 76]
+        self.assertEqual(tuple(lat["samples"].shape), (1, 128, 52, 76))
+        # 2. Zero regional attention wrappers attached in native BBox mode
+        self.assertEqual(len(patched_m.wrappers), 0)
+        # 3. Compiled single-line abs_centralized/yxyx JSON
+        comp = json.loads(compiled_prompt)
+        self.assertEqual(comp["bbox_coord_space"], "abs_centralized")
+        self.assertEqual(comp["bbox_format"], "yxyx")
+        self.assertEqual(len(comp["items"]), 2)
+        self.assertEqual(comp["items"][1]["text"], "ARCHIVE")
+        # 4. hires_positive is coordinate-free prose (encoded order: compiled_prompt, negative, hires_caption)
+        hires_txt = clip.encoded_texts[2]
+        self.assertNotIn("abs_centralized", hires_txt)
+        self.assertIn("ARCHIVE", hires_txt)
+
+        # 5. External layout_json_in override
+        override_prompt = json.dumps({"caption": "Custom enhanced twilight studio portrait."})
+        _, _, _, _, _, _, _, _, _, comp_ov, _ = node.apply_dit_regional_studio(
+            studio_json=json.dumps(state),
+            model=m_moss,
+            clip=clip,
+            layout_json_in=override_prompt,
+        )
+        self.assertEqual(comp_ov, "Custom enhanced twilight studio portrait.")
+
+        # 6. Hybrid per-region Hook-LoRA on MOSS uses 3D [1, H, W] mask (for 4D latent)
+        binder = UltimateRefinerRegionalBinder()
+        (extra,) = binder.bind_region(region_target="1", lora_strength=0.9, hooks=object())
+        plan = build_dit_regional_execution_plan(
+            model=m_moss,
+            clip=clip,
+            studio_state=state,
+            external_bindings=extra,
+            work_height=64,
+            work_width=64,
+            target_width=1216,
+            target_height=832,
+        )
+        hooked = [c for c in plan["positive"] if isinstance(c[1], dict) and c[1].get("ur_regional_hook")]
+        self.assertEqual(len(hooked), 1)
+        self.assertEqual(hooked[0][1]["mask"].ndim, 3)
 
 
 if __name__ == "__main__":

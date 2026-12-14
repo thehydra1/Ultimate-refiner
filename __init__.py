@@ -47,6 +47,12 @@ try:
     from .nodes.smart_detailer_node import (
         UltimateRefinerSmartDetailer,
     )
+    from .nodes.moss_prompt_enhancer_node import (
+        UltimateRefinerMossPromptEnhancer,
+    )
+    from .nodes.kromoss_artist_node import (
+        UltimateRefinerKromossArtistEmbeddings,
+    )
 except ImportError:
     from core.template_routes import register_workflow_template_routes
     from core.autocomplete_routes import register_autocomplete_routes
@@ -86,6 +92,12 @@ except ImportError:
     from nodes.smart_detailer_node import (
         UltimateRefinerSmartDetailer,
     )
+    from nodes.moss_prompt_enhancer_node import (
+        UltimateRefinerMossPromptEnhancer,
+    )
+    from nodes.kromoss_artist_node import (
+        UltimateRefinerKromossArtistEmbeddings,
+    )
 
 NODE_CLASS_MAPPINGS = {
     "SDXLMegaEnhancerSimple": SDXLMegaEnhancerSimple,
@@ -106,6 +118,8 @@ NODE_CLASS_MAPPINGS = {
     "UltimateRefinerLoraStacker": UltimateRefinerLoraStacker,
     "UltimateRefinerSmartLoader": UltimateRefinerSmartLoader,
     "UltimateRefinerSmartDetailer": UltimateRefinerSmartDetailer,
+    "UltimateRefinerMossPromptEnhancer": UltimateRefinerMossPromptEnhancer,
+    "UltimateRefinerKromossArtistEmbeddings": UltimateRefinerKromossArtistEmbeddings,
 }
 
 NODE_DISPLAY_NAME_MAPPINGS = {
@@ -127,6 +141,8 @@ NODE_DISPLAY_NAME_MAPPINGS = {
     "UltimateRefinerLoraStacker": "Ultimate Refiner - LoRA Stacker",
     "UltimateRefinerSmartLoader": "Ultimate Refiner - Smart Loader",
     "UltimateRefinerSmartDetailer": "Ultimate Refiner - Smart Detailer (SAM3)",
+    "UltimateRefinerMossPromptEnhancer": "Ultimate Refiner - MOSS Prompt & Layout Enhancer",
+    "UltimateRefinerKromossArtistEmbeddings": "Ultimate Refiner - Kromoss Artist Embeddings",
 }
 
 WEB_DIRECTORY = "./web"

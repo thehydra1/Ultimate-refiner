@@ -1,0 +1,307 @@
+import json
+import os
+import sys
+import unittest
+from types import SimpleNamespace
+
+import torch
+
+ROOT_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+if ROOT_DIR not in sys.path:
+    sys.path.insert(0, ROOT_DIR)
+
+from __init__ import NODE_CLASS_MAPPINGS
+from core.moss_layout import (
+    abs_xyxy_to_centered_yxyx,
+    build_moss_hires_global_caption,
+    centered_yxyx_to_abs_xyxy,
+    compile_moss_layout_draft,
+    compile_studio_state_to_moss_prompt,
+    extract_region_bbox_px,
+    moss_draft_or_compiled_to_studio_state,
+    parse_and_repair_llm_moss_output,
+)
+from core.regional_syntax import make_default_studio_state
+from nodes.moss_prompt_enhancer_node import UltimateRefinerMossPromptEnhancer
+
+
+class _MockQwen35CLIP:
+    """Mock Qwen3.5-9B CLIP implementing tokenize + generate + decode."""
+
+    def __init__(self, reply_text: str):
+        self.reply_text = reply_text
+        self.last_tokenize_args = None
+        self.last_tokenize_kwargs = None
+        self.last_generate_kwargs = None
+
+    def tokenize(self, text, **kwargs):
+        self.last_tokenize_args = text
+        self.last_tokenize_kwargs = kwargs
+        return {"qwen35_9b": [[(1, 1.0)]]}
+
+    def generate(self, tokens, **kwargs):
+        self.last_generate_kwargs = kwargs
+        return [101, 102]
+
+    def decode(self, ids):
+        return self.reply_text
+
+
+class TestMossLayoutAndEnhancer(unittest.TestCase):
+    def test_01_exact_openmoss_coordinate_parity_and_roundtrip(self):
+        # Official OpenMOSS layout.md example: 1536x1024, cup [176, 224, 800, 864] -> [-288, -592, 352, 32]
+        out = abs_xyxy_to_centered_yxyx([176, 224, 800, 864], 1536, 1024)
+        self.assertEqual(out, [-288, -592, 352, 32])
+
+        # Round-trip back to abs xyxy
+        rt = centered_yxyx_to_abs_xyxy(out, 1536, 1024)
+        self.assertEqual(rt, [176.0, 224.0, 800.0, 864.0])
+
+        # Fractional edge enclosure: floor top/left, ceil bottom/right
+        frac = abs_xyxy_to_centered_yxyx([100.8, 200.9, 300.1, 400.2], 1024, 1024)
+        self.assertEqual(frac, [200 - 512, 100 - 512, 401 - 512, 301 - 512])
+
+    def test_02_validation_errors(self):
+        # Non-multiple of 16
+        with self.assertRaises(ValueError):
+            abs_xyxy_to_centered_yxyx([0, 0, 100, 100], 1000, 1024)
+
+        # Out of bounds
+        with self.assertRaises(ValueError):
+            abs_xyxy_to_centered_yxyx([0, 0, 1200, 500], 1024, 1024)
+
+        # Missing literal text on label='text'
+        bad_text_draft = {
+            "width": 1024,
+            "height": 1024,
+            "bbox_coord_space": "abs",
+            "bbox_format": "xyxy",
+            "summary": {"caption": "Poster."},
+            "items": [{"label": "text", "caption": "Bold title.", "bbox": [100, 100, 500, 200]}],
+        }
+        with self.assertRaises(ValueError):
+            compile_moss_layout_draft(bad_text_draft)
+
+        # Unknown root key
+        bad_key_draft = {
+            "width": 1024,
+            "height": 1024,
+            "bbox_coord_space": "abs",
+            "bbox_format": "xyxy",
+            "summary": {"caption": "Poster."},
+            "items": [{"label": "object", "caption": "Cup.", "bbox": [100, 100, 500, 200]}],
+            "extra_notes": "not allowed",
+        }
+        with self.assertRaises(ValueError):
+            compile_moss_layout_draft(bad_key_draft)
+
+    def test_03_studio_state_shapes_to_moss_and_hires_caption(self):
+        state = make_default_studio_state(1024, 1024)
+        state["global_positive"] = "Warm sunlit study room, cozy atmosphere."
+        state["regions"][0]["positive"] = "A young scholar in a navy coat reading."
+        state["regions"][0]["moss_label"] = "character"
+        state["regions"][1]["shape"] = "polygon"
+        state["regions"][1]["polygon"] = [[0.5, 0.25], [0.75, 0.25], [0.75, 0.75], [0.5, 0.75]]
+        state["regions"][1]["positive"] = "Antique brass lamp on oak desk."
+        state["regions"][1]["moss_label"] = "object"
+        state["regions"].append({
+            "id": "r3",
+            "name": "Headline",
+            "enabled": True,
+            "solo": False,
+            "shape": "rect",
+            "rect": {"x": 0.25, "y": 0.0625, "w": 0.5, "h": 0.125},
+            "positive": "Serif gold title.",
+            "moss_label": "text",
+            "moss_text": "ARCHIVE",
+        })
+
+        compiled_str, draft = compile_studio_state_to_moss_prompt(state, 1024, 1024)
+        compiled = json.loads(compiled_str)
+        self.assertEqual(compiled["bbox_coord_space"], "abs_centralized")
+        self.assertEqual(compiled["bbox_format"], "yxyx")
+        self.assertEqual(len(compiled["items"]), 3)
+        # Polygon [0.5..0.75, 0.25..0.75] on 1024x1024 -> [512, 256, 768, 768] -> centered [-256, 0, 256, 256]
+        self.assertEqual(compiled["items"][1]["bbox"], [-256, 0, 256, 256])
+        self.assertEqual(compiled["items"][2]["label"], "text")
+        self.assertEqual(compiled["items"][2]["text"], "ARCHIVE")
+
+        # Brush / tensor mask bbox extraction
+        mask = torch.zeros((64, 64), dtype=torch.float32)
+        mask[16:32, 32:48] = 1.0
+        px_box = extract_region_bbox_px({"shape": "brush"}, 1024, 1024, region_mask=mask)
+        self.assertEqual(px_box, [512, 256, 768, 512])
+
+        # Coordinate-free hires caption must contain zero JSON/bbox tokens
+        hires_cap = build_moss_hires_global_caption(draft)
+        self.assertIn("Warm sunlit study room", hires_cap)
+        self.assertIn('"ARCHIVE"', hires_cap)
+        self.assertNotIn("abs_centralized", hires_cap)
+        self.assertNotIn("bbox", hires_cap)
+
+        # Round-trip compiled JSON back into Studio state
+        imported = moss_draft_or_compiled_to_studio_state(compiled_str, width=1024, height=1024)
+        self.assertEqual(len(imported["regions"]), 3)
+        self.assertEqual(imported["regions"][2]["moss_label"], "text")
+        self.assertEqual(imported["regions"][2]["moss_text"], "ARCHIVE")
+
+    def test_04_parse_and_repair_llm_output_and_locked_boxes(self):
+        # 1. LLM leaks <think>, markdown fence, unknown keys, alias label, and slightly OOB box
+        noisy_llm = (
+            "<think>Planning layout...</think>\n"
+            "```json\n"
+            '{"width": 1024, "height": 1024, "bbox_coord_space": "abs", "bbox_format": "xyxy", '
+            '"summary": {"caption": "Sunlit garden tea party.", "canvas": "single"}, '
+            '"items": [{"id": "x1", "label": "person", "caption": "A smiling botanist in a linen apron.", "bbox": [-10, 100, 500, 1100]}]}\n'
+            "```"
+        )
+        compiled_str, repaired, notes = parse_and_repair_llm_moss_output(noisy_llm, 1024, 1024)
+        self.assertIsNotNone(repaired)
+        self.assertEqual(repaired["items"][0]["label"], "character")
+        self.assertEqual(repaired["items"][0]["bbox"], [0.0, 100.0, 500.0, 1024.0])
+        self.assertTrue(any("Stripped unsupported keys" in n for n in notes))
+        comp_obj = json.loads(compiled_str)
+        self.assertEqual(comp_obj["items"][0]["bbox"], [100 - 512, 0 - 512, 1024 - 512, 500 - 512])
+
+        # 2. Locked boxes mode: LLM tries to move bbox, change label, and alter text -> must remain strictly locked!
+        locked = {
+            "width": 1024,
+            "height": 1024,
+            "bbox_coord_space": "abs",
+            "bbox_format": "xyxy",
+            "summary": {"caption": "Cozy cafe"},
+            "items": [
+                {"label": "text", "caption": "Sign", "text": "OPEN DAILY", "bbox": [256, 64, 768, 192]},
+            ],
+        }
+        drifting_llm = json.dumps({
+            "width": 512,
+            "height": 512,
+            "bbox_coord_space": "abs",
+            "bbox_format": "xyxy",
+            "summary": {"caption": "Warm golden morning inside an artisan espresso bar."},
+            "items": [
+                {"label": "object", "caption": "Hand-painted cream enamel signboard with crisp charcoal serif letters.", "text": "CLOSED", "bbox": [0, 0, 512, 512]},
+            ],
+        })
+        c2, r2, _ = parse_and_repair_llm_moss_output(drifting_llm, 1024, 1024, locked_draft=locked)
+        self.assertEqual(r2["width"], 1024)
+        self.assertEqual(r2["items"][0]["label"], "text")
+        self.assertEqual(r2["items"][0]["text"], "OPEN DAILY")
+        self.assertEqual(r2["items"][0]["bbox"], [256, 64, 768, 192])
+        self.assertIn("Hand-painted cream enamel signboard", r2["items"][0]["caption"])
+        self.assertIn("OPEN DAILY", c2)
+
+    def test_05_moss_prompt_enhancer_node_modes(self):
+        node = UltimateRefinerMossPromptEnhancer()
+
+        # A. Embedded CLIP mode: must pass explicit thinking=False (never None!) + strip </think>
+        llm_reply = (
+            "<think>Analyzing composition</think>\n"
+            '{"width": 1024, "height": 1024, "bbox_coord_space": "abs", "bbox_format": "xyxy", '
+            '"summary": {"caption": "Sunlit botanical greenhouse."}, '
+            '"items": [{"label": "character", "caption": "Gardener watering ferns.", "bbox": [128, 128, 512, 896]}]}'
+        )
+        mock_clip = _MockQwen35CLIP(llm_reply)
+        compiled, studio_s, hires_cap, draft_s, log_s = node.enhance_prompt(
+            mode="Auto (Caption or Layout)",
+            llm_backend="Embedded CLIP (Qwen3.5-9B / Zero Extra VRAM)",
+            prompt="greenhouse gardener",
+            width=1024,
+            height=1024,
+            seed=7,
+            thinking=False,
+            clip=mock_clip,
+            reference_image=torch.zeros((1, 64, 64, 3)),
+        )
+        self.assertIs(mock_clip.last_tokenize_kwargs["thinking"], False)
+        self.assertIn("system_prompt", mock_clip.last_tokenize_kwargs)
+        self.assertIn("images", mock_clip.last_tokenize_kwargs)
+        comp_json = json.loads(compiled)
+        self.assertEqual(comp_json["bbox_coord_space"], "abs_centralized")
+        self.assertIn("Gardener watering ferns", hires_cap)
+        self.assertIn("Analyzing composition", log_s)
+        st_parsed = json.loads(studio_s)
+        self.assertEqual(len(st_parsed["regions"]), 1)
+
+        # B. Compile Draft JSON Only (No LLM)
+        st_in = make_default_studio_state(1024, 1024)
+        st_in["global_positive"] = "Quiet library."
+        st_in["regions"][0]["positive"] = "Scholar reading."
+        st_in["regions"][1]["positive"] = ""
+        c_only, _, h_only, d_only, _ = node.enhance_prompt(
+            mode="Compile Draft JSON Only (No LLM)",
+            width=1024,
+            height=1024,
+            studio_json_in=json.dumps(st_in),
+        )
+        self.assertIn('"bbox_format":"yxyx"', c_only)
+        self.assertIn("Scholar reading", h_only)
+
+        # C. Passthrough Raw LLM JSON
+        raw_in = json.dumps({"caption": "A serene twilight harbor with glowing fishing lanterns."})
+        c_pt, _, h_pt, _, _ = node.enhance_prompt(
+            mode="Force Caption (Prose Only)",
+            llm_backend="Passthrough Raw LLM JSON (No LLM Call)",
+            raw_llm_output_in=raw_in,
+        )
+        self.assertEqual(c_pt, "A serene twilight harbor with glowing fishing lanterns.")
+        self.assertEqual(h_pt, c_pt)
+
+    def test_06_workflow_6_kromoss_schema_and_wiring_valid(self):
+        wf_path = os.path.join(
+            ROOT_DIR, "example_workflows", "6_Kromoss_MOSS_Native_BBox_Regional_Studio.json"
+        )
+        jpg_path = os.path.join(
+            ROOT_DIR, "example_workflows", "6_Kromoss_MOSS_Native_BBox_Regional_Studio.jpg"
+        )
+        self.assertTrue(os.path.isfile(wf_path), f"Missing Workflow 6 JSON: {wf_path}")
+        self.assertTrue(os.path.isfile(jpg_path), f"Missing Workflow 6 JPG: {jpg_path}")
+
+        with open(wf_path, "r", encoding="utf-8") as fh:
+            raw_txt = fh.read()
+        self.assertNotIn("C:\\Users", raw_txt)
+        self.assertNotIn("D:\\Stability", raw_txt)
+        wf = json.loads(raw_txt)
+
+        allowed_core = {"UNETLoader", "CLIPLoader", "VAELoader", "KSampler", "VAEDecode", "PreviewImage", "SaveImage", "Note"}
+        core_io = {"MODEL", "CLIP", "VAE", "CONDITIONING", "LATENT", "IMAGE", "UPSCALE_MODEL", "SAMPLER", "SIGMAS", "REGIONAL_DATA", "MASK"}
+        nodes = wf["nodes"]
+        node_by_id = {n["id"]: n for n in nodes}
+
+        for _, s_id, s_slot, d_id, d_slot, ltype in wf["links"]:
+            self.assertEqual(node_by_id[s_id]["outputs"][s_slot]["type"], ltype)
+            self.assertEqual(node_by_id[d_id]["inputs"][d_slot]["type"], ltype)
+
+        # Verify negative conditioning never enters KromossArtistEmbeddings
+        artist_nodes = [n for n in nodes if n["type"] == "UltimateRefinerKromossArtistEmbeddings"]
+        self.assertEqual(len(artist_nodes), 1)
+        art_id = artist_nodes[0]["id"]
+        for _, s_id, s_slot, d_id, d_slot, _ in wf["links"]:
+            if d_id == art_id:
+                # Source must be slot 1 (positive) or slot 10 (hires_positive) on Studio, NEVER slot 2 (negative)
+                self.assertIn(s_slot, (1, 10))
+
+        # Verify widget counts & dropdown values across all custom nodes
+        for n in nodes:
+            ntype = n["type"]
+            self.assertTrue(ntype in NODE_CLASS_MAPPINGS or ntype in allowed_core, f"Unexpected node {ntype}")
+            if ntype in NODE_CLASS_MAPPINGS:
+                cls = NODE_CLASS_MAPPINGS[ntype]
+                it = cls.INPUT_TYPES()
+                widget_defs = []
+                for fname, fdef in list(it.get("required", {}).items()) + list(it.get("optional", {}).items()):
+                    ftype = fdef[0]
+                    fopts = fdef[1] if len(fdef) > 1 and isinstance(fdef[1], dict) else {}
+                    if not ((isinstance(ftype, str) and ftype in core_io) or fopts.get("forceInput", False)):
+                        widget_defs.append((fname, ftype))
+                        if fname == "seed":
+                            widget_defs.append(("control_after_generate", ["fixed", "increment", "decrement", "randomize"]))
+                self.assertEqual(len(n["widgets_values"]), len(widget_defs), f"Widget count mismatch on {ntype}")
+                for idx, (fname, ftype) in enumerate(widget_defs):
+                    if isinstance(ftype, list) and not (ntype == "UltimateRefinerKromossArtistEmbeddings" and fname == "embeddings_file"):
+                        self.assertIn(n["widgets_values"][idx], ftype, f"Invalid dropdown {ntype}.{fname}={n['widgets_values'][idx]!r}")
+
+
+if __name__ == "__main__":
+    unittest.main()

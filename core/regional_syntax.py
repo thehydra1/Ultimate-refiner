@@ -77,6 +77,10 @@ DEFAULT_REGION: Dict[str, Any] = {
     "cutout": False,
     "lora_strength": 1.0,
     "loras": [],
+    "moss_label": "character",  # "character" | "object" | "text"
+    "moss_text": "",
+    "moss_tags": [],
+    "moss_palette": [],
 }
 
 # Built-in 1-click split templates (normalized [0, 1] coordinates)
@@ -150,6 +154,10 @@ def make_default_studio_state(width: int = 1024, height: int = 1024) -> Dict[str
         "anti_bleed_end": 0.35,
         "smooth_release_width": 0.12,
         "global_loras": [],
+        "moss_mode": "auto",  # "auto" | "native_bbox" | "attention_masks"
+        "moss_canvas": "single",  # "single" | "multi_panel" | "collage"
+        "moss_meta": [],
+        "moss_palette": [],
         "regions": [r1, r2],
     }
 
@@ -228,6 +236,13 @@ def sanitize_region(raw: Dict[str, Any], idx: int = 0) -> Dict[str, Any]:
     out["cutout"] = bool(out.get("cutout", False))
     out["lora_strength"] = float(max(0.0, min(3.0, float(out.get("lora_strength", 1.0)))))
     out["loras"] = sanitize_lora_list(out.get("loras"))
+    moss_lbl = str(out.get("moss_label") or "character").strip().lower()
+    if moss_lbl not in ("character", "object", "text"):
+        moss_lbl = "character"
+    out["moss_label"] = moss_lbl
+    out["moss_text"] = str(out.get("moss_text") or "")
+    out["moss_tags"] = [str(s).strip() for s in (out.get("moss_tags") or []) if str(s).strip()] if isinstance(out.get("moss_tags"), list) else []
+    out["moss_palette"] = [str(s).strip() for s in (out.get("moss_palette") or []) if str(s).strip()] if isinstance(out.get("moss_palette"), list) else []
     return out
 
 
@@ -263,6 +278,13 @@ def parse_studio_state(raw_json: str | Dict[str, Any]) -> Dict[str, Any]:
     out["anti_bleed_end"] = float(max(0.0, min(1.0, float(data.get("anti_bleed_end", 0.35)))))
     out["smooth_release_width"] = float(max(0.0, min(0.5, float(data.get("smooth_release_width", 0.12)))))
     out["global_loras"] = sanitize_lora_list(data.get("global_loras"))
+
+    moss_mode = str(data.get("moss_mode", "auto")).strip().lower()
+    out["moss_mode"] = moss_mode if moss_mode in ("auto", "native_bbox", "attention_masks") else "auto"
+    moss_canvas = str(data.get("moss_canvas", "single")).strip().lower()
+    out["moss_canvas"] = moss_canvas if moss_canvas in ("single", "multi_panel", "collage") else "single"
+    out["moss_meta"] = [str(s).strip() for s in (data.get("moss_meta") or []) if str(s).strip()] if isinstance(data.get("moss_meta"), list) else []
+    out["moss_palette"] = [str(s).strip() for s in (data.get("moss_palette") or []) if str(s).strip()] if isinstance(data.get("moss_palette"), list) else []
 
     raw_regions = data.get("regions")
     if isinstance(raw_regions, list):

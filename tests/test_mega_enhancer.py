@@ -169,8 +169,8 @@ class MockComfyModelPatcher:
 
 class TestUltimateRefiner(unittest.TestCase):
     def test_node_group_and_display_names(self):
-        """Verify all 18 nodes belong to 'Hydra's Refiner Nodes' category and are named 'Ultimate Refiner - ...'."""
-        self.assertEqual(len(NODE_CLASS_MAPPINGS), 18)
+        """Verify all 20 nodes belong to 'Hydra's Refiner Nodes' category and are named 'Ultimate Refiner - ...'."""
+        self.assertEqual(len(NODE_CLASS_MAPPINGS), 20)
         self.assertNotIn("UltimateRefinerUpscaler", NODE_CLASS_MAPPINGS)
         self.assertNotIn("UltimateRefinerDiTUpscaler", NODE_CLASS_MAPPINGS)
         self.assertNotIn("MegaSigmaHealthProbe", NODE_CLASS_MAPPINGS)
@@ -1360,8 +1360,8 @@ class TestUltimateRefiner(unittest.TestCase):
             self.assertEqual(len(meta["cell_titles"]), expected_n)
 
     def test_20_all_13_nodes_have_nonempty_tooltips(self):
-        """Verify every required and optional input across all 18 nodes provides a helpful non-empty tooltip."""
-        self.assertEqual(len(NODE_CLASS_MAPPINGS), 18)
+        """Verify every required and optional input across all 20 nodes provides a helpful non-empty tooltip."""
+        self.assertEqual(len(NODE_CLASS_MAPPINGS), 20)
         for node_key, node_cls in NODE_CLASS_MAPPINGS.items():
             input_spec = node_cls.INPUT_TYPES()
             for section in ("required", "optional"):
@@ -1814,10 +1814,10 @@ class TestUltimateRefiner(unittest.TestCase):
             for pat in forbidden_patterns:
                 self.assertIsNone(pat.search(txt), f"Forbidden pattern {pat.pattern!r} matched in {fpath}")
 
-        # 3. Verify all 5 workflow JSONs have matching .jpg template cards
+        # 3. Verify all 6 workflow JSONs have matching .jpg template cards
         wf_dir = os.path.join(repo_root, "example_workflows")
         wf_jsons = sorted(f for f in os.listdir(wf_dir) if f.endswith(".json"))
-        self.assertEqual(len(wf_jsons), 5)
+        self.assertEqual(len(wf_jsons), 6)
         for jf in wf_jsons:
             thumb = os.path.join(wf_dir, jf[:-5] + ".jpg")
             self.assertTrue(os.path.isfile(thumb), f"Missing workflow thumbnail: {thumb}")

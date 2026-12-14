@@ -1,0 +1,1231 @@
+{
+  "id": "a81d6f40-6b4e-4d52-9a19-8840kromoss1",
+  "revision": 0,
+  "last_node_id": 18,
+  "last_link_id": 28,
+  "nodes": [
+    {
+      "id": 1,
+      "type": "UNETLoader",
+      "pos": [
+        40,
+        100
+      ],
+      "size": [
+        350,
+        85
+      ],
+      "flags": {},
+      "order": 0,
+      "mode": 0,
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "MODEL",
+          "type": "MODEL",
+          "slot_index": 0,
+          "links": [
+            1
+          ]
+        }
+      ],
+      "properties": {
+        "cnr_id": "comfy-core",
+        "Node name for S&R": "UNETLoader"
+      },
+      "widgets_values": [
+        "kromoss_bf16_OPD-priming.safetensors",
+        "default"
+      ],
+      "title": "Load Kromoss / MOSS-Image Diffusion Model"
+    },
+    {
+      "id": 2,
+      "type": "CLIPLoader",
+      "pos": [
+        40,
+        230
+      ],
+      "size": [
+        350,
+        110
+      ],
+      "flags": {},
+      "order": 1,
+      "mode": 0,
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "CLIP",
+          "type": "CLIP",
+          "slot_index": 0,
+          "links": [
+            2,
+            3
+          ]
+        }
+      ],
+      "properties": {
+        "cnr_id": "comfy-core",
+        "Node name for S&R": "CLIPLoader"
+      },
+      "widgets_values": [
+        "qwen3.5_9b_bf16.safetensors",
+        "moss_image",
+        "default"
+      ],
+      "title": "Load Qwen3.5-9B Encoder (type = moss_image)"
+    },
+    {
+      "id": 3,
+      "type": "VAELoader",
+      "pos": [
+        40,
+        385
+      ],
+      "size": [
+        350,
+        60
+      ],
+      "flags": {},
+      "order": 2,
+      "mode": 0,
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "VAE",
+          "type": "VAE",
+          "slot_index": 0,
+          "links": [
+            4
+          ]
+        }
+      ],
+      "properties": {
+        "cnr_id": "comfy-core",
+        "Node name for S&R": "VAELoader"
+      },
+      "widgets_values": [
+        "flux2-vae.safetensors"
+      ],
+      "title": "Load Flux2 VAE (128ch / 16x)"
+    },
+    {
+      "id": 5,
+      "type": "UltimateRefinerMossPromptEnhancer",
+      "pos": [
+        40,
+        510
+      ],
+      "size": [
+        420,
+        440
+      ],
+      "flags": {},
+      "order": 3,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "clip",
+          "type": "CLIP",
+          "link": 3
+        },
+        {
+          "name": "reference_image",
+          "type": "IMAGE",
+          "link": null
+        },
+        {
+          "name": "studio_json_in",
+          "type": "STRING",
+          "link": null
+        },
+        {
+          "name": "raw_llm_output_in",
+          "type": "STRING",
+          "link": null
+        }
+      ],
+      "outputs": [
+        {
+          "name": "compiled_prompt",
+          "type": "STRING",
+          "slot_index": 0,
+          "links": []
+        },
+        {
+          "name": "studio_json",
+          "type": "STRING",
+          "slot_index": 1,
+          "links": []
+        },
+        {
+          "name": "hires_caption",
+          "type": "STRING",
+          "slot_index": 2,
+          "links": []
+        },
+        {
+          "name": "draft_json",
+          "type": "STRING",
+          "slot_index": 3,
+          "links": []
+        },
+        {
+          "name": "thinking_log",
+          "type": "STRING",
+          "slot_index": 4,
+          "links": []
+        }
+      ],
+      "properties": {
+        "cnr_id": "ultimate-refiner",
+        "Node name for S&R": "UltimateRefinerMossPromptEnhancer"
+      },
+      "widgets_values": [
+        "Auto (Caption or Layout)",
+        "Embedded CLIP (Qwen3.5-9B / Zero Extra VRAM)",
+        "A cozy antique bookshop poster with a scholar on the left, an explorer holding a lantern on the right, and a gold title THE LANTERN ARCHIVE at the top.",
+        1216,
+        832,
+        42,
+        "randomize",
+        1536,
+        0.65,
+        false,
+        "http://127.0.0.1:8080/v1",
+        "local-model",
+        "",
+        ""
+      ],
+      "title": "Optional Zero-VRAM Upstream LLM Enhancer (Qwen3.5-9B)",
+      "color": "#1f3347",
+      "bgcolor": "#284159"
+    },
+    {
+      "id": 4,
+      "type": "UltimateRefinerDiTRegionalPrompter",
+      "pos": [
+        520,
+        100
+      ],
+      "size": [
+        520,
+        860
+      ],
+      "flags": {},
+      "order": 4,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "model",
+          "type": "MODEL",
+          "link": 1
+        },
+        {
+          "name": "clip",
+          "type": "CLIP",
+          "link": 2
+        },
+        {
+          "name": "vae",
+          "type": "VAE",
+          "link": 4
+        },
+        {
+          "name": "reference_image",
+          "type": "IMAGE",
+          "link": null
+        },
+        {
+          "name": "extra_regions",
+          "type": "REGIONAL_DATA",
+          "link": null
+        },
+        {
+          "name": "layout_json_in",
+          "type": "STRING",
+          "link": null
+        }
+      ],
+      "outputs": [
+        {
+          "name": "model",
+          "type": "MODEL",
+          "slot_index": 0,
+          "links": [
+            5
+          ]
+        },
+        {
+          "name": "positive",
+          "type": "CONDITIONING",
+          "slot_index": 1,
+          "links": [
+            6
+          ]
+        },
+        {
+          "name": "negative",
+          "type": "CONDITIONING",
+          "slot_index": 2,
+          "links": [
+            11,
+            19,
+            25
+          ]
+        },
+        {
+          "name": "latent",
+          "type": "LATENT",
+          "slot_index": 3,
+          "links": [
+            12
+          ]
+        },
+        {
+          "name": "region_preview",
+          "type": "IMAGE",
+          "slot_index": 4,
+          "links": [
+            13
+          ]
+        },
+        {
+          "name": "region_masks",
+          "type": "MASK",
+          "slot_index": 5,
+          "links": []
+        },
+        {
+          "name": "clean_model",
+          "type": "MODEL",
+          "slot_index": 6,
+          "links": [
+            18,
+            24
+          ]
+        },
+        {
+          "name": "vae",
+          "type": "VAE",
+          "slot_index": 7,
+          "links": [
+            15,
+            20,
+            26
+          ]
+        },
+        {
+          "name": "clip",
+          "type": "CLIP",
+          "slot_index": 8,
+          "links": []
+        },
+        {
+          "name": "compiled_prompt",
+          "type": "STRING",
+          "slot_index": 9,
+          "links": []
+        },
+        {
+          "name": "hires_positive",
+          "type": "CONDITIONING",
+          "slot_index": 10,
+          "links": [
+            7
+          ]
+        }
+      ],
+      "properties": {
+        "cnr_id": "ultimate-refiner",
+        "Node name for S&R": "UltimateRefinerDiTRegionalPrompter"
+      },
+      "widgets_values": [
+        "None (Use Wired Model)",
+        "default",
+        "None (Use Wired CLIP)",
+        "None",
+        "moss_image",
+        "None (Use Wired VAE)",
+        "Auto (Detect From Model)",
+        "{\"version\": 1, \"width\": 1216, \"height\": 832, \"aspect_ratio\": \"3:2 Landscape (1216x832)\", \"global_positive\": \"Warm painterly storybook illustration of the interior of an antique brass-and-oak archive library at golden twilight, tall arched leaded-glass windows glowing with amber sunset light, soaring timber bookshelves filled with leatherbound tomes, floating dust motes, rich textures, cohesive atmospheric perspective, strictly PG-13 SFW framing, fully clothed subjects.\", \"global_negative\": \"worst quality, bad quality, blurry, watermark, deformed hands, extra fingers, nsfw, explicit, nudity, naked, sexually suggestive, lingerie, underwear, revealing clothing\", \"base_background_prompt\": \"\", \"inheritance_mode\": \"Inherit Global Prefix\", \"base_weight\": 0.25, \"anti_bleed_strength\": 0.0, \"anti_bleed_end\": 0.35, \"smooth_release_width\": 0.12, \"global_loras\": [], \"moss_mode\": \"auto\", \"moss_canvas\": \"single\", \"moss_meta\": [\"storybook illustration\", \"poster layout\", \"warm twilight\"], \"moss_palette\": [], \"regions\": [{\"id\": \"r1\", \"name\": \"Left Scholar\", \"color\": \"#ff6b6b\", \"enabled\": true, \"solo\": false, \"shape\": \"rect\", \"rect\": {\"x\": 0.05, \"y\": 0.22, \"w\": 0.39, \"h\": 0.76}, \"polygon\": [], \"brush_png\": \"\", \"positive\": \"A young woman archivist in her twenties with chestnut braided hair and round brass spectacles, fully clothed in a tailored navy wool coat over a cream high-collar blouse and dark trousers, standing in three-quarter profile holding an open embossed leather grimoire with warm curiosity.\", \"negative\": \"\", \"weight\": 1.0, \"feather\": 0.06, \"start_step\": 0.0, \"end_step\": 0.8, \"cutout\": false, \"lora_strength\": 1.0, \"loras\": [], \"moss_label\": \"character\", \"moss_text\": \"\", \"moss_tags\": [\"left subject\", \"archivist\"], \"moss_palette\": []}, {\"id\": \"r2\", \"name\": \"Right Explorer\", \"color\": \"#4ecdc4\", \"enabled\": true, \"solo\": false, \"shape\": \"rect\", \"rect\": {\"x\": 0.56, \"y\": 0.22, \"w\": 0.39, \"h\": 0.76}, \"polygon\": [], \"brush_png\": \"\", \"positive\": \"A bearded male explorer in his thirties with tousled dark hair, fully clothed in a weathered olive canvas field jacket, brown scarf, and leather cross-body satchel, raising a warm glowing brass oil lantern that casts golden highlights across his face and coat.\", \"negative\": \"\", \"weight\": 1.0, \"feather\": 0.06, \"start_step\": 0.0, \"end_step\": 0.8, \"cutout\": false, \"lora_strength\": 1.0, \"loras\": [], \"moss_label\": \"character\", \"moss_text\": \"\", \"moss_tags\": [\"right subject\", \"lantern\"], \"moss_palette\": []}, {\"id\": \"r3\", \"name\": \"Title Typography\", \"color\": \"#ffd166\", \"enabled\": true, \"solo\": false, \"shape\": \"rect\", \"rect\": {\"x\": 0.18, \"y\": 0.04, \"w\": 0.64, \"h\": 0.16}, \"polygon\": [], \"brush_png\": \"\", \"positive\": \"Elegant centered antique gold serif display lettering with subtle warm drop shadow against the upper arched window glow, clean editorial poster typography with generous kerning and no backing banner.\", \"negative\": \"\", \"weight\": 1.0, \"feather\": 0.04, \"start_step\": 0.0, \"end_step\": 0.8, \"cutout\": false, \"lora_strength\": 1.0, \"loras\": [], \"moss_label\": \"text\", \"moss_text\": \"THE LANTERN ARCHIVE\", \"moss_tags\": [\"headline\", \"serif\"], \"moss_palette\": []}]}",
+        "",
+        1
+      ],
+      "title": "Kromoss / MOSS Native BBox Regional Studio",
+      "color": "#232",
+      "bgcolor": "#353"
+    },
+    {
+      "id": 7,
+      "type": "PreviewImage",
+      "pos": [
+        520,
+        1000
+      ],
+      "size": [
+        520,
+        290
+      ],
+      "flags": {},
+      "order": 5,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "images",
+          "type": "IMAGE",
+          "link": 13
+        }
+      ],
+      "outputs": [],
+      "properties": {
+        "cnr_id": "comfy-core",
+        "Node name for S&R": "PreviewImage"
+      },
+      "widgets_values": [],
+      "title": "Regional BBox Layout Preview"
+    },
+    {
+      "id": 6,
+      "type": "KSampler",
+      "pos": [
+        1100,
+        440
+      ],
+      "size": [
+        330,
+        480
+      ],
+      "flags": {},
+      "order": 6,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "model",
+          "type": "MODEL",
+          "link": 5
+        },
+        {
+          "name": "positive",
+          "type": "CONDITIONING",
+          "link": 8
+        },
+        {
+          "name": "negative",
+          "type": "CONDITIONING",
+          "link": 11
+        },
+        {
+          "name": "latent_image",
+          "type": "LATENT",
+          "link": 12
+        }
+      ],
+      "outputs": [
+        {
+          "name": "LATENT",
+          "type": "LATENT",
+          "slot_index": 0,
+          "links": [
+            14,
+            21
+          ]
+        }
+      ],
+      "properties": {
+        "cnr_id": "comfy-core",
+        "Node name for S&R": "KSampler"
+      },
+      "widgets_values": [
+        42,
+        "randomize",
+        30,
+        3.0,
+        "euler",
+        "simple",
+        1.0
+      ],
+      "title": "Pass 1: Kromoss Native BBox KSampler"
+    },
+    {
+      "id": 8,
+      "type": "VAEDecode",
+      "pos": [
+        1100,
+        960
+      ],
+      "size": [
+        330,
+        65
+      ],
+      "flags": {},
+      "order": 7,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "samples",
+          "type": "LATENT",
+          "link": 14
+        },
+        {
+          "name": "vae",
+          "type": "VAE",
+          "link": 15
+        }
+      ],
+      "outputs": [
+        {
+          "name": "IMAGE",
+          "type": "IMAGE",
+          "slot_index": 0,
+          "links": [
+            16,
+            17
+          ]
+        }
+      ],
+      "properties": {
+        "cnr_id": "comfy-core",
+        "Node name for S&R": "VAEDecode"
+      },
+      "widgets_values": []
+    },
+    {
+      "id": 14,
+      "type": "PreviewImage",
+      "pos": [
+        1100,
+        1065
+      ],
+      "size": [
+        330,
+        270
+      ],
+      "flags": {},
+      "order": 8,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "images",
+          "type": "IMAGE",
+          "link": 16
+        }
+      ],
+      "outputs": [],
+      "properties": {
+        "cnr_id": "comfy-core",
+        "Node name for S&R": "PreviewImage"
+      },
+      "widgets_values": [],
+      "title": "Pass 1 Preview (Native BBox 1216x832)"
+    },
+    {
+      "id": 9,
+      "type": "UltimateRefinerDiTHybridHiresFix",
+      "pos": [
+        1510,
+        100
+      ],
+      "size": [
+        500,
+        595
+      ],
+      "flags": {},
+      "order": 9,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "image",
+          "type": "IMAGE",
+          "link": 17
+        },
+        {
+          "name": "model",
+          "type": "MODEL",
+          "link": 18
+        },
+        {
+          "name": "positive",
+          "type": "CONDITIONING",
+          "link": 9
+        },
+        {
+          "name": "negative",
+          "type": "CONDITIONING",
+          "link": 19
+        },
+        {
+          "name": "vae",
+          "type": "VAE",
+          "link": 20
+        },
+        {
+          "name": "upscale_model",
+          "type": "UPSCALE_MODEL",
+          "link": null
+        },
+        {
+          "name": "latent_opt",
+          "type": "LATENT",
+          "link": 21
+        },
+        {
+          "name": "custom_sampler",
+          "type": "SAMPLER",
+          "link": null
+        },
+        {
+          "name": "custom_sigmas",
+          "type": "SIGMAS",
+          "link": null
+        }
+      ],
+      "outputs": [
+        {
+          "name": "IMAGE",
+          "type": "IMAGE",
+          "slot_index": 0,
+          "links": [
+            22,
+            23
+          ]
+        },
+        {
+          "name": "LATENT",
+          "type": "LATENT",
+          "slot_index": 1,
+          "links": []
+        }
+      ],
+      "properties": {
+        "cnr_id": "ultimate-refiner",
+        "Node name for S&R": "UltimateRefinerDiTHybridHiresFix"
+      },
+      "widgets_values": [
+        1.5,
+        "1x (Single Pass)",
+        "Pixel Upscale -> VAE Encode (Sharpest \u2014 Recommended)",
+        42,
+        "randomize",
+        14,
+        3.0,
+        "euler",
+        "simple",
+        0.3,
+        0.22,
+        "Balanced Flow Denoise (Recommended)",
+        "Balanced (Recommended)",
+        "Balanced (Recommended)"
+      ],
+      "title": "Pass 2: DiT Highres Fix 1.5x (Coordinate-Free hires_positive)",
+      "color": "#3b234a",
+      "bgcolor": "#4f3163"
+    },
+    {
+      "id": 15,
+      "type": "PreviewImage",
+      "pos": [
+        1510,
+        735
+      ],
+      "size": [
+        500,
+        290
+      ],
+      "flags": {},
+      "order": 10,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "images",
+          "type": "IMAGE",
+          "link": 22
+        }
+      ],
+      "outputs": [],
+      "properties": {
+        "cnr_id": "comfy-core",
+        "Node name for S&R": "PreviewImage"
+      },
+      "widgets_values": [],
+      "title": "Pass 2 Preview (1.5x Highres Fix)"
+    },
+    {
+      "id": 11,
+      "type": "UltimateRefinerSmartDetailer",
+      "pos": [
+        2080,
+        100
+      ],
+      "size": [
+        460,
+        560
+      ],
+      "flags": {},
+      "order": 11,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "image",
+          "type": "IMAGE",
+          "link": 23
+        },
+        {
+          "name": "model",
+          "type": "MODEL",
+          "link": 24
+        },
+        {
+          "name": "positive",
+          "type": "CONDITIONING",
+          "link": 10
+        },
+        {
+          "name": "negative",
+          "type": "CONDITIONING",
+          "link": 25
+        },
+        {
+          "name": "vae",
+          "type": "VAE",
+          "link": 26
+        },
+        {
+          "name": "upscale_model",
+          "type": "UPSCALE_MODEL",
+          "link": null
+        },
+        {
+          "name": "detail_positive_opt",
+          "type": "CONDITIONING",
+          "link": null
+        },
+        {
+          "name": "detail_negative_opt",
+          "type": "CONDITIONING",
+          "link": null
+        },
+        {
+          "name": "mask_opt",
+          "type": "MASK",
+          "link": null
+        },
+        {
+          "name": "custom_sampler",
+          "type": "SAMPLER",
+          "link": null
+        }
+      ],
+      "outputs": [
+        {
+          "name": "image",
+          "type": "IMAGE",
+          "slot_index": 0,
+          "links": [
+            27
+          ]
+        },
+        {
+          "name": "detail_mask",
+          "type": "MASK",
+          "slot_index": 1,
+          "links": []
+        },
+        {
+          "name": "detection_preview",
+          "type": "IMAGE",
+          "slot_index": 2,
+          "links": [
+            28
+          ]
+        }
+      ],
+      "properties": {
+        "cnr_id": "ultimate-refiner",
+        "Node name for S&R": "UltimateRefinerSmartDetailer"
+      },
+      "widgets_values": [
+        "Auto-Download: sam3.1_multiplex_fp16.safetensors (Comfy-Org HF, ~1.62 GB \u2014 No Login)",
+        "Faces (Universal \u2014 Human + Anthro + Anime)",
+        "",
+        0.42,
+        4,
+        "1024 (SDXL Native Square \u2014 Recommended)",
+        42,
+        "randomize",
+        12,
+        3.0,
+        "euler",
+        "simple",
+        0.34,
+        1.35,
+        0.75
+      ],
+      "title": "Pass 3: SAM3 Smart Detailer (Faces / Hands)",
+      "color": "#2b473b",
+      "bgcolor": "#385c4c"
+    },
+    {
+      "id": 12,
+      "type": "SaveImage",
+      "pos": [
+        2600,
+        100
+      ],
+      "size": [
+        420,
+        400
+      ],
+      "flags": {},
+      "order": 12,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "images",
+          "type": "IMAGE",
+          "link": 27
+        }
+      ],
+      "outputs": [],
+      "properties": {
+        "cnr_id": "comfy-core",
+        "Node name for S&R": "SaveImage"
+      },
+      "widgets_values": [
+        "Kromoss_MOSS_Regional"
+      ]
+    },
+    {
+      "id": 13,
+      "type": "PreviewImage",
+      "pos": [
+        2600,
+        540
+      ],
+      "size": [
+        420,
+        290
+      ],
+      "flags": {},
+      "order": 13,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "images",
+          "type": "IMAGE",
+          "link": 28
+        }
+      ],
+      "outputs": [],
+      "properties": {
+        "cnr_id": "comfy-core",
+        "Node name for S&R": "PreviewImage"
+      },
+      "widgets_values": [],
+      "title": "SAM3 Detection Preview"
+    },
+    {
+      "id": 16,
+      "type": "Note",
+      "pos": [
+        40,
+        995
+      ],
+      "size": [
+        420,
+        295
+      ],
+      "flags": {},
+      "order": 14,
+      "mode": 0,
+      "inputs": [],
+      "outputs": [],
+      "properties": {
+        "cnr_id": "comfy-core",
+        "Node name for S&R": "Note"
+      },
+      "widgets_values": [
+        "KROMOSS / MOSS-IMAGE NATIVE BBOX + ZERO-VRAM LLM GUIDE:\n\n1. DiT Regional Studio auto-detects MOSSImage / Kromoss (128ch Flux2 latent) and compiles your Studio regions directly into native single-line abs_centralized / yxyx BBox JSON in 1 pass.\n2. Use region labels (character / object / text) and the Exact Rendered Text field in the Studio UI for crisp poster typography alongside multi-character placement.\n3. Optional Zero-VRAM LLM: Node 5 reuses the ALREADY-LOADED Qwen3.5-9B CLIP via clip.generate(). Drag Node 5 compiled_prompt -> Node 4 layout_json_in (or use Enhance Studio Regions mode to enrich your drawn boxes without moving them!)."
+      ],
+      "title": "GUIDE \u2014 Kromoss Native BBox & Embedded Qwen3.5 LLM",
+      "color": "#432",
+      "bgcolor": "#653"
+    },
+    {
+      "id": 17,
+      "type": "Note",
+      "pos": [
+        1510,
+        1060
+      ],
+      "size": [
+        500,
+        230
+      ],
+      "flags": {},
+      "order": 15,
+      "mode": 0,
+      "inputs": [],
+      "outputs": [],
+      "properties": {
+        "cnr_id": "comfy-core",
+        "Node name for S&R": "Note"
+      },
+      "widgets_values": [
+        "KROMOSS ARTIST EMBEDDINGS, HIGHRES FIX & SMART DETAILER:\n\n\u2022 Node 18 (Kromoss Artist Embeddings) supports lodestones/kromoss-artist-embeddings (artist_embeddings_nolora.safetensors) with live @artist autocomplete and dual injection into BOTH Pass 1 (positive) and Pass 2/3 (hires_positive). Leave artists empty for a bit-exact bypass; never wire negative through it. For long BBox JSON prompts, try length_comp = 0.30-0.50.\n\u2022 DiT Highres Fix and Smart Detailer receive coordinate-free hires_positive (slot 10) so 1.5x upscaling & cropped face detailing never conflict with 1216x832 BBox coordinates.\n\u2022 Standard Kromoss: 30-50 steps, CFG 3.0. For an 8-step DMD2 Turbo LoRA, set steps=8 and CFG=1.0."
+      ],
+      "title": "GUIDE \u2014 Highres Fix & Smart Detailer Wiring",
+      "color": "#432",
+      "bgcolor": "#653"
+    },
+    {
+      "id": 18,
+      "type": "UltimateRefinerKromossArtistEmbeddings",
+      "pos": [
+        1100,
+        100
+      ],
+      "size": [
+        360,
+        290
+      ],
+      "flags": {},
+      "order": 5,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "positive",
+          "type": "CONDITIONING",
+          "link": 6
+        },
+        {
+          "name": "hires_positive_opt",
+          "type": "CONDITIONING",
+          "link": 7
+        }
+      ],
+      "outputs": [
+        {
+          "name": "positive",
+          "type": "CONDITIONING",
+          "slot_index": 0,
+          "links": [
+            8
+          ]
+        },
+        {
+          "name": "hires_positive",
+          "type": "CONDITIONING",
+          "slot_index": 1,
+          "links": [
+            9,
+            10
+          ]
+        },
+        {
+          "name": "resolved_artists",
+          "type": "STRING",
+          "slot_index": 2,
+          "links": []
+        }
+      ],
+      "properties": {
+        "cnr_id": "ultimate-refiner",
+        "Node name for S&R": "UltimateRefinerKromossArtistEmbeddings"
+      },
+      "widgets_values": [
+        "Auto-Download: artist_embeddings_nolora.safetensors (HF ~16 MB \u2014 No Login)",
+        "",
+        "concat",
+        1.0,
+        "warn_and_skip",
+        "linear",
+        0.0,
+        0
+      ],
+      "title": "Kromoss Artist Embeddings (@autocomplete \u00b7 Empty = Bypass)",
+      "color": "#2b3654",
+      "bgcolor": "#38466b"
+    }
+  ],
+  "links": [
+    [
+      1,
+      1,
+      0,
+      4,
+      0,
+      "MODEL"
+    ],
+    [
+      2,
+      2,
+      0,
+      4,
+      1,
+      "CLIP"
+    ],
+    [
+      3,
+      2,
+      0,
+      5,
+      0,
+      "CLIP"
+    ],
+    [
+      4,
+      3,
+      0,
+      4,
+      2,
+      "VAE"
+    ],
+    [
+      5,
+      4,
+      0,
+      6,
+      0,
+      "MODEL"
+    ],
+    [
+      6,
+      4,
+      1,
+      18,
+      0,
+      "CONDITIONING"
+    ],
+    [
+      7,
+      4,
+      10,
+      18,
+      1,
+      "CONDITIONING"
+    ],
+    [
+      8,
+      18,
+      0,
+      6,
+      1,
+      "CONDITIONING"
+    ],
+    [
+      9,
+      18,
+      1,
+      9,
+      2,
+      "CONDITIONING"
+    ],
+    [
+      10,
+      18,
+      1,
+      11,
+      2,
+      "CONDITIONING"
+    ],
+    [
+      11,
+      4,
+      2,
+      6,
+      2,
+      "CONDITIONING"
+    ],
+    [
+      12,
+      4,
+      3,
+      6,
+      3,
+      "LATENT"
+    ],
+    [
+      13,
+      4,
+      4,
+      7,
+      0,
+      "IMAGE"
+    ],
+    [
+      14,
+      6,
+      0,
+      8,
+      0,
+      "LATENT"
+    ],
+    [
+      15,
+      4,
+      7,
+      8,
+      1,
+      "VAE"
+    ],
+    [
+      16,
+      8,
+      0,
+      14,
+      0,
+      "IMAGE"
+    ],
+    [
+      17,
+      8,
+      0,
+      9,
+      0,
+      "IMAGE"
+    ],
+    [
+      18,
+      4,
+      6,
+      9,
+      1,
+      "MODEL"
+    ],
+    [
+      19,
+      4,
+      2,
+      9,
+      3,
+      "CONDITIONING"
+    ],
+    [
+      20,
+      4,
+      7,
+      9,
+      4,
+      "VAE"
+    ],
+    [
+      21,
+      6,
+      0,
+      9,
+      6,
+      "LATENT"
+    ],
+    [
+      22,
+      9,
+      0,
+      15,
+      0,
+      "IMAGE"
+    ],
+    [
+      23,
+      9,
+      0,
+      11,
+      0,
+      "IMAGE"
+    ],
+    [
+      24,
+      4,
+      6,
+      11,
+      1,
+      "MODEL"
+    ],
+    [
+      25,
+      4,
+      2,
+      11,
+      3,
+      "CONDITIONING"
+    ],
+    [
+      26,
+      4,
+      7,
+      11,
+      4,
+      "VAE"
+    ],
+    [
+      27,
+      11,
+      0,
+      12,
+      0,
+      "IMAGE"
+    ],
+    [
+      28,
+      11,
+      2,
+      13,
+      0,
+      "IMAGE"
+    ]
+  ],
+  "groups": [
+    {
+      "title": "Step 1: Kromoss + Qwen3.5-9B + Optional Zero-VRAM LLM Enhancer",
+      "bounding": [
+        14,
+        18,
+        470,
+        1295
+      ],
+      "color": "#3f789e",
+      "font_size": 22,
+      "flags": {}
+    },
+    {
+      "title": "Step 2: Native BBox Regional Studio & Pass 1 Sampler",
+      "bounding": [
+        496,
+        18,
+        988,
+        1345
+      ],
+      "color": "#4b8a5c",
+      "font_size": 22,
+      "flags": {}
+    },
+    {
+      "title": "Step 3: DiT Highres Fix 1.5x (Coordinate-Free hires_positive)",
+      "bounding": [
+        1484,
+        18,
+        550,
+        1295
+      ],
+      "color": "#8a5a9e",
+      "font_size": 22,
+      "flags": {}
+    },
+    {
+      "title": "Step 4: SAM3 Smart Detailer & Final Save",
+      "bounding": [
+        2054,
+        18,
+        990,
+        860
+      ],
+      "color": "#a36c3e",
+      "font_size": 22,
+      "flags": {}
+    }
+  ],
+  "config": {},
+  "extra": {},
+  "version": 0.4
+}

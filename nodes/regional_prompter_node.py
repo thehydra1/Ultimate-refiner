@@ -54,12 +54,17 @@ try:
         DIT_LATENT_TYPES,
         apply_dit_regional_attention_patch,
         build_dit_regional_execution_plan,
+        resolve_dit_latent_spec,
     )
+    from ..core.moss_layout import moss_draft_or_compiled_to_studio_state
+    from ..core.regional_syntax import compose_region_masks, filter_active_regions
 except ImportError:
     from core.regional_syntax import (
         ASPECT_RATIO_PRESETS,
         INHERITANCE_MODES,
         LAYOUT_TEMPLATES,
+        compose_region_masks,
+        filter_active_regions,
         has_split_syntax,
         make_default_studio_state,
         parse_split_prompt_syntax,
@@ -75,7 +80,9 @@ except ImportError:
         DIT_LATENT_TYPES,
         apply_dit_regional_attention_patch,
         build_dit_regional_execution_plan,
+        resolve_dit_latent_spec,
     )
+    from core.moss_layout import moss_draft_or_compiled_to_studio_state
 
 CATEGORY_NAME = "Hydra's Refiner Nodes"
 
@@ -712,6 +719,7 @@ DIT_WEIGHT_DTYPES = [
 ]
 
 _DIT_FALLBACK_CLIP_TYPES = [
+    "moss_image",
     "qwen_image",
     "flux",
     "flux2",
@@ -892,16 +900,22 @@ class UltimateRefinerDiTRegionalPrompter:
                 "extra_regions": ("REGIONAL_DATA", {
                     "tooltip": "Optional chain from 'Regional Binder' nodes to bind per-region LoRA HOOKS, external SAM2/custom MASKs, or external CONDITIONING.",
                 }),
+                "layout_json_in": ("STRING", {
+                    "forceInput": True,
+                    "tooltip": "Optional compiled MOSS/Kromoss layout JSON, draft JSON, or enhanced prompt from 'MOSS Prompt & Layout Enhancer' (overrides Studio prompt compilation while keeping Studio canvas/LoRAs).",
+                }),
             },
         }
 
-    RETURN_TYPES = ("MODEL", "CONDITIONING", "CONDITIONING", "LATENT", "IMAGE", "MASK", "MODEL", "VAE", "CLIP")
-    RETURN_NAMES = ("model", "positive", "negative", "latent", "region_preview", "region_masks", "clean_model", "vae", "clip")
+    RETURN_TYPES = ("MODEL", "CONDITIONING", "CONDITIONING", "LATENT", "IMAGE", "MASK", "MODEL", "VAE", "CLIP", "STRING", "CONDITIONING")
+    RETURN_NAMES = ("model", "positive", "negative", "latent", "region_preview", "region_masks", "clean_model", "vae", "clip", "compiled_prompt", "hires_positive")
     FUNCTION = "apply_dit_regional_studio"
     CATEGORY = CATEGORY_NAME
     ESSENTIALS_CATEGORY = CATEGORY_NAME
     SEARCH_ALIASES = [
         "dit regional prompter",
+        "kromoss regional prompter",
+        "moss image regional",
         "flux regional prompter",
         "anima regional prompter",
         "krea2 regional",
@@ -911,9 +925,10 @@ class UltimateRefinerDiTRegionalPrompter:
     ]
     DESCRIPTION = (
         "All-in-One Flow-Matching DiT Regional & Split Prompter Studio with built-in cached DiT UNET/CLIP/VAE "
-        "loaders, automatic Cross-Attention (Anima / Cosmos / Wan) and 1-Pass Joint-Attention (Krea 2 / Flux / "
-        "Flux 2 / Qwen-Image / Lumina 2) routing, Global & Per-Region LoRA stacks, 4D/5D latent "
-        "auto-detection, interactive Studio canvas UI, and a mask-free clean_model output for DiT Highres Fix."
+        "loaders, native MOSS-Image / Kromoss BBox JSON compilation, Cross-Attention (Anima / Cosmos / Wan) "
+        "and 1-Pass Joint-Attention (Krea 2 / Flux / Flux 2 / Qwen-Image / Lumina 2) routing, Global & Per-Region "
+        "LoRA stacks, 4D/5D latent auto-detection, interactive Studio canvas UI, and a coordinate-free hires_positive "
+        "+ clean_model output for DiT Highres Fix & Smart Detailer."
     )
 
     def apply_dit_regional_studio(
@@ -933,6 +948,7 @@ class UltimateRefinerDiTRegionalPrompter:
         vae=None,
         reference_image: Optional[torch.Tensor] = None,
         extra_regions: Optional[Dict[Any, Dict[str, Any]]] = None,
+        layout_json_in: str = "",
     ):
         # 1. Resolve DiT Model / CLIP / VAE (wired inputs take precedence over built-in cached loaders)
         eff_model = model
@@ -968,15 +984,24 @@ class UltimateRefinerDiTRegionalPrompter:
 
         width, height = _resolve_target_dimensions(state, reference_image=reference_image)
 
+        # Apply Studio Global LoRA Stack -> mask-free `clean_model` ready for DiT Highres Fix (Hybrid)
+        clean_model, work_clip = apply_global_lora_stack(eff_model, eff_clip, state.get("global_loras"))
+
+        # Align pixel dimensions BEFORE building the execution plan so MOSS/Kromoss centered BBox
+        # coordinates match the exact generated latent pixel dimensions!
+        _, pre_down, _ = resolve_dit_latent_spec(clean_model, latent_type)
+        align = max(16, int(pre_down) * 2)
+        width = max(align, (width // align) * align)
+        height = max(align, (height // align) * align)
+        state["width"] = width
+        state["height"] = height
+
         # Working mask resolution (256px max edge is crisp for 32..128 DiT patch grids)
         work_scale = min(1.0, 256.0 / max(1, max(width, height)))
         work_w = max(32, int(round(width * work_scale)))
         work_h = max(32, int(round(height * work_scale)))
 
         bindings = extra_regions if isinstance(extra_regions, dict) else {}
-
-        # Apply Studio Global LoRA Stack -> mask-free `clean_model` ready for DiT Highres Fix (Hybrid)
-        clean_model, work_clip = apply_global_lora_stack(eff_model, eff_clip, state.get("global_loras"))
 
         plan = build_dit_regional_execution_plan(
             model=clean_model,
@@ -986,16 +1011,12 @@ class UltimateRefinerDiTRegionalPrompter:
             work_height=work_h,
             work_width=work_w,
             latent_type=latent_type,
+            target_width=width,
+            target_height=height,
+            layout_json_override=str(layout_json_in or ""),
         )
 
-        # Align pixel dimensions cleanly to VAE stride * 2 (16px for 8x VAEs, 32px for 16x Flux2/Ideogram4 VAEs)
         down = int(plan["latent_downscale"])
-        align = max(16, down * 2)
-        width = max(align, (width // align) * align)
-        height = max(align, (height // align) * align)
-        state["width"] = width
-        state["height"] = height
-
         patched_model = apply_dit_regional_attention_patch(clean_model, plan, state)
 
         # Auto-shaped 4D or 5D matching empty DiT LATENT
@@ -1011,6 +1032,17 @@ class UltimateRefinerDiTRegionalPrompter:
 
         active_regions = plan["active_regions"]
         region_masks_work = plan["region_masks"]
+        layout_ov_str = str(layout_json_in or "").strip()
+        if layout_ov_str.startswith("{"):
+            try:
+                imported = moss_draft_or_compiled_to_studio_state(layout_ov_str, width=width, height=height, base_state=state)
+                imp_active = [r for _, r in filter_active_regions(imported.get("regions") or [])]
+                if imp_active:
+                    active_regions = imp_active
+                    region_masks_work = compose_region_masks(imp_active, height=work_h, width=work_w, apply_feather=True)
+            except Exception:
+                pass
+
         preview_img = render_region_preview_image(
             regions=active_regions,
             masks=region_masks_work,
@@ -1026,6 +1058,9 @@ class UltimateRefinerDiTRegionalPrompter:
         else:
             masks_out = torch.zeros((1, height, width), dtype=torch.float32)
 
+        compiled_prompt_out = str(plan.get("compiled_prompt") or "")
+        hires_positive_out = plan.get("hires_positive", plan["positive"])
+
         result = (
             patched_model,
             plan["positive"],
@@ -1036,6 +1071,8 @@ class UltimateRefinerDiTRegionalPrompter:
             clean_model,
             eff_vae,
             work_clip,
+            compiled_prompt_out,
+            hires_positive_out,
         )
 
         if reference_image is not None and isinstance(reference_image, torch.Tensor):

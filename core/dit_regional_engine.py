@@ -57,6 +57,11 @@ from .regional_engine import (
     evaluate_region_gate,
     infer_spatial_hw,
 )
+from .moss_layout import (
+    build_moss_hires_global_caption,
+    compile_studio_state_to_moss_prompt,
+    parse_and_repair_llm_moss_output,
+)
 from .regional_syntax import (
     INHERITANCE_MODES,
     compose_region_masks,
@@ -69,7 +74,7 @@ DIT_LATENT_TYPES = [
     "Auto (Detect From Model)",
     "DiT 16ch 5D (Anima / Qwen / Krea 2 / Wan)",
     "DiT 16ch 4D (Flux 1 / SD3.5 / Lumina)",
-    "DiT 128ch 4D (Flux 2 / Ideogram 4)",
+    "DiT 128ch 4D (Flux 2 / Ideogram 4 / Kromoss / MOSS-Image)",
 ]
 
 _MASK_BLOCK_VAL = -10000.0
@@ -83,6 +88,7 @@ def detect_dit_regional_backend(model) -> Tuple[str, str]:
     """
     Auto-detects the optimal DiT regional attention backend for `model`.
     Returns `(backend_kind, arch_tag)`:
+      - `("moss_native_bbox", "moss_image")` — MOSS-Image / Kromoss (Native JSON BBox)
       - `("cross_attn_predict2", "anima")` — Anima / MiniTrainDIT / Cosmos Predict2
       - `("cross_attn_wan", "wan")` — Wan 2.1 / 2.2
       - `("joint_flux", "flux")` — Flux 1 / Flux 2 Klein / Chroma
@@ -98,6 +104,14 @@ def detect_dit_regional_backend(model) -> Tuple[str, str]:
         return "masked_fallback", "generic_dit"
 
     dm_name = dm.__class__.__name__.lower()
+
+    # 0. Native BBox DiTs: MOSS-Image / Kromoss
+    if "moss" in dm_name or (
+        hasattr(dm, "video_embedder")
+        and hasattr(dm, "shared_block_modulation")
+        and hasattr(dm, "layers")
+    ):
+        return "moss_native_bbox", "moss_image"
 
     # 1. Cross-Attention DiTs: Anima / MiniTrainDIT / Cosmos Predict2
     blocks = getattr(dm, "blocks", None)
@@ -147,7 +161,7 @@ def resolve_dit_latent_spec(
     and 4D/5D Hook-LoRA mask shaping.
     """
     lt = str(latent_type or "Auto (Detect From Model)")
-    if "128ch" in lt or "Flux 2" in lt or "Ideogram" in lt:
+    if "128ch" in lt or "Flux 2" in lt or "Ideogram" in lt or "Kromoss" in lt or "MOSS" in lt:
         return 128, 16, False
     if "16ch 5D" in lt:
         return 16, 8, True
@@ -165,7 +179,9 @@ def resolve_dit_latent_spec(
 
     dm = getattr(inner, "diffusion_model", None)
     dm_name = dm.__class__.__name__.lower() if dm is not None else ""
-    if "ideogram" in dm_name:
+    if "ideogram" in dm_name or "moss" in dm_name or (
+        dm is not None and hasattr(dm, "video_embedder") and hasattr(dm, "shared_block_modulation")
+    ):
         return 128, 16, False
     if any(k in dm_name for k in ("anima", "cosmos", "predict2", "wan", "qwen", "krea")):
         return 16, 8, True
@@ -400,11 +416,15 @@ def build_dit_regional_execution_plan(
     latent_type: str = "Auto (Detect From Model)",
     lora_loader_fn: Optional[Callable] = None,
     hook_builder_fn: Optional[Callable] = None,
+    target_width: Optional[int] = None,
+    target_height: Optional[int] = None,
+    layout_json_override: str = "",
 ) -> Dict[str, Any]:
     """
     Compiles the Studio state + optional `Regional Binder` overrides into a DiT-specific
-    regional execution plan supporting Cross-Attention DiTs, 1-Pass Joint-Attention DiTs,
-    and Universal Masked Fallback, with 4D/5D-safe Hook-LoRA conditioning assembly.
+    regional execution plan supporting MOSS-Image/Kromoss Native BBox, Cross-Attention DiTs,
+    1-Pass Joint-Attention DiTs, and Universal Masked Fallback, with 4D/5D-safe Hook-LoRA
+    conditioning assembly.
     """
     backend_kind, arch_tag = detect_dit_regional_backend(model)
     latent_ch, latent_down, is_5d = resolve_dit_latent_spec(model, latent_type)
@@ -419,9 +439,6 @@ def build_dit_regional_execution_plan(
         base_pos_text = _combine_prompt_parts(global_pos, base_bg)
     else:
         base_pos_text = global_pos
-
-    base_pos_cond = encode_prompt_with_clip(clip, base_pos_text)
-    base_neg_cond = encode_prompt_with_clip(clip, global_neg)
 
     all_regions = studio_state.get("regions") or []
     active_pairs = filter_active_regions(all_regions)
@@ -440,6 +457,161 @@ def build_dit_regional_execution_plan(
         external_masks=ext_masks_by_active,
         apply_feather=True,
     )
+
+    moss_mode = str(studio_state.get("moss_mode") or "auto").strip().lower()
+    if backend_kind == "moss_native_bbox" and moss_mode == "attention_masks":
+        # Allow advanced users to force masked fallback instead of native JSON
+        backend_kind = "masked_fallback"
+    elif moss_mode == "native_bbox":
+        backend_kind = "moss_native_bbox"
+
+    # =========================================================================
+    # BACKEND 0: MOSS-Image / Kromoss Native BBox JSON (1-Pass + Optional Hook-LoRA)
+    # =========================================================================
+    if backend_kind == "moss_native_bbox":
+        eff_w = int(target_width if target_width is not None else studio_state.get("width", 1024))
+        eff_h = int(target_height if target_height is not None else studio_state.get("height", 1024))
+        eff_w = max(16, (eff_w // 16) * 16)
+        eff_h = max(16, (eff_h // 16) * 16)
+
+        override_str = str(layout_json_override or "").strip()
+        if override_str:
+            compiled_prompt = override_str
+            hires_caption = ""
+            if override_str.startswith("{"):
+                try:
+                    import json as _json
+                    parsed_ov = _json.loads(override_str)
+                    if isinstance(parsed_ov, dict):
+                        if parsed_ov.get("bbox_coord_space") == "abs_centralized":
+                            compiled_prompt = _json.dumps(parsed_ov, ensure_ascii=False, separators=(",", ":"))
+                            hires_caption = build_moss_hires_global_caption(parsed_ov)
+                        else:
+                            compiled_prompt, rep_draft, _ = parse_and_repair_llm_moss_output(
+                                override_str, width=eff_w, height=eff_h
+                            )
+                            hires_caption = build_moss_hires_global_caption(rep_draft or studio_state)
+                except Exception:
+                    compiled_prompt, rep_draft, _ = parse_and_repair_llm_moss_output(
+                        override_str, width=eff_w, height=eff_h
+                    )
+                    hires_caption = build_moss_hires_global_caption(rep_draft or override_str)
+            if not hires_caption:
+                hires_caption = build_moss_hires_global_caption(override_str) or base_pos_text
+        else:
+            compiled_prompt, draft_dict = compile_studio_state_to_moss_prompt(
+                studio_state,
+                width=eff_w,
+                height=eff_h,
+                active_regions=active_regions,
+                region_masks=composed_masks,
+            )
+            hires_caption = build_moss_hires_global_caption(draft_dict) or base_pos_text
+
+        base_pos_cond = encode_prompt_with_clip(clip, compiled_prompt)
+        base_neg_cond = encode_prompt_with_clip(clip, global_neg)
+        hires_pos_cond = (
+            list(base_pos_cond)
+            if hires_caption.strip() == compiled_prompt.strip()
+            else encode_prompt_with_clip(clip, hires_caption)
+        )
+
+        # Optional Hybrid Per-Region LoRA Hooks (only if regions actually attach LoRAs/hooks)
+        hooked_conds: List[List[Any]] = []
+        hooked_masks: List[torch.Tensor] = []
+        hooked_end_steps: List[float] = []
+        for active_i, (orig_i, reg) in enumerate(active_pairs):
+            b = bindings.get(orig_i) or bindings.get(reg.get("name")) or {}
+            region_hooks, reg_clip = build_region_lora_hooks_and_clip(
+                clip=clip,
+                region_loras=reg.get("loras"),
+                existing_hooks=b.get("hooks", None),
+                lora_loader_fn=lora_loader_fn,
+                hook_builder_fn=hook_builder_fn,
+            )
+            if region_hooks is None:
+                continue
+            lora_str = float(b.get("lora_strength", reg.get("lora_strength", 1.0)))
+            r_start = float(reg.get("start_step", 0.0))
+            r_end = float(reg.get("end_step", 0.80))
+            hook_cond_src = b.get("conditioning")
+            if hook_cond_src is None:
+                # Use the region's native JSON-aligned prose or encode the compiled prompt under reg_clip
+                reg_txt = str(reg.get("positive") or "").strip()
+                hook_cond_src = encode_prompt_with_clip(reg_clip, reg_txt or compiled_prompt)
+            hooked_entry = _attach_mask_and_hooks_to_cond_nd(
+                hook_cond_src,
+                mask_2d=composed_masks[active_i],
+                strength=lora_str,
+                start_step=r_start,
+                end_step=r_end,
+                hooks=region_hooks,
+                is_5d_latent=is_5d,
+            )
+            for _he in hooked_entry:
+                if len(_he) > 1 and isinstance(_he[1], dict):
+                    _he[1]["ur_regional_hook"] = True
+            hooked_conds.extend(hooked_entry)
+            hooked_masks.append(composed_masks[active_i])
+            hooked_end_steps.append(r_end)
+
+        if hooked_conds:
+            hooked_union = torch.stack(hooked_masks, dim=0).max(dim=0).values.clamp(0.0, 1.0)
+            base_w = float(max(0.0, min(1.0, studio_state.get("base_weight", 0.25))))
+            comp_base_mask = ((1.0 - hooked_union) + hooked_union * base_w).clamp(0.0, 1.0)
+            max_hook_end = max(hooked_end_steps) if hooked_end_steps else 1.0
+            base_during = _attach_mask_and_hooks_to_cond_nd(
+                base_pos_cond,
+                mask_2d=comp_base_mask,
+                strength=1.0,
+                start_step=0.0,
+                end_step=max_hook_end,
+                hooks=None,
+                is_5d_latent=is_5d,
+            )
+            final_positive = list(base_during)
+            final_positive.extend(hooked_conds)
+            if max_hook_end < 0.999:
+                final_positive.extend(
+                    _attach_mask_and_hooks_to_cond_nd(
+                        base_pos_cond,
+                        mask_2d=torch.ones_like(comp_base_mask),
+                        strength=1.0,
+                        start_step=max_hook_end,
+                        end_step=1.0,
+                        hooks=None,
+                        is_5d_latent=is_5d,
+                    )
+                )
+        else:
+            final_positive = list(base_pos_cond)
+
+        base_pos_fp = _compute_context_fingerprint(_extract_crossattn_tensor(base_pos_cond))
+        return {
+            "backend_kind": "moss_native_bbox",
+            "arch_tag": arch_tag,
+            "latent_channels": latent_ch,
+            "latent_downscale": latent_down,
+            "is_5d_latent": is_5d,
+            "positive": final_positive,
+            "negative": base_neg_cond,
+            "hires_positive": hires_pos_cond,
+            "compiled_prompt": compiled_prompt,
+            "base_pos_cond": base_pos_cond,
+            "pos_conds": [],
+            "neg_conds": [],
+            "active_regions": active_regions,
+            "region_masks": composed_masks,
+            "has_any_custom_negative": False,
+            "base_pos_fingerprint": base_pos_fp,
+            "hooked_fingerprints": [],
+            "joint_token_spans": [],
+            "joint_total_txt_len": 0,
+            "joint_pad_mask": None,
+        }
+
+    base_pos_cond = encode_prompt_with_clip(clip, base_pos_text)
+    base_neg_cond = encode_prompt_with_clip(clip, global_neg)
 
     pos_conds: List[List[List[Any]]] = []
     neg_conds: List[Optional[List[List[Any]]]] = []
@@ -596,6 +768,8 @@ def build_dit_regional_execution_plan(
         "is_5d_latent": is_5d,
         "positive": final_positive,
         "negative": base_neg_cond,
+        "hires_positive": list(base_pos_cond),
+        "compiled_prompt": base_pos_text,
         "base_pos_cond": base_pos_cond,
         "pos_conds": pos_conds,
         "neg_conds": neg_conds,
@@ -671,6 +845,7 @@ def apply_dit_regional_attention_patch(
         coupling + early-step `self_attn` anti-bleed (Anima / Cosmos / Wan).
       - `joint_*`: 1-Pass continuous feathered Joint-Attention masking (Flux / Flux 2 /
         Krea 2 / Ideogram 4 / Qwen-Image / Lumina 2).
+      - `moss_native_bbox`: returns cloned model untouched (1-pass native JSON BBox).
       - `masked_fallback`: returns cloned model untouched (masks already live on `positive`).
     All temporary per-step module hooks live strictly inside `try/finally` so shared
     `diffusion_model` instances never leak stale hooks.
@@ -678,7 +853,7 @@ def apply_dit_regional_attention_patch(
     m = model.clone()
     active_regions: List[Dict[str, Any]] = plan["active_regions"]
     backend_kind: str = plan.get("backend_kind", "masked_fallback")
-    if not active_regions or backend_kind == "masked_fallback":
+    if not active_regions or backend_kind in ("masked_fallback", "moss_native_bbox"):
         return m
 
     region_masks_list: List[torch.Tensor] = plan["region_masks"]

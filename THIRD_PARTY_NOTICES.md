@@ -84,3 +84,10 @@ Published research concepts referenced in our clean-room implementations include
 - **APG**: Sadat et al., *"Eliminating Oversaturation and Artifacts of High Guidance Scales in Diffusion Models"* (ICLR 2025)
 - **Rescale CFG**: Lin et al., *"Common Diffusion Noise Schedules and Sample Steps are Flawed"* (WACV 2024)
 - **MultiDiffusion**: Bar-Tal et al., *"MultiDiffusion: Fusing Diffusion Paths for Controlled Image Generation"* (ICML 2023)
+
+---
+
+## 4. Ecosystem Format & Schema Compatibility
+
+- **OpenMOSS / MOSS-Image (`moss-image-prompt-enhancer`)**: `core/moss_layout.py`, `nodes/moss_prompt_enhancer_node.py`, and the DiT Regional Studio MOSS BBox compiler follow the public `abs` / `xyxy` -> `abs_centralized` / `yxyx` JSON layout schema and coordinate-enclosure convention published by OpenMOSS (<https://github.com/OpenMOSS/MOSS-Image>).
+- **Lodestone (`lodestones/kromoss-artist-embeddings`)**: `core/kromoss_artists.py` and `nodes/kromoss_artist_node.py` are clean-room implementations compatible with the public `artist_embeddings_nolora.safetensors` embedding table format (`vocab_json` metadata + Qwen3.5-9B prefix-token injection contract) published at <https://huggingface.co/lodestones/kromoss-artist-embeddings>. Downloaded third-party embedding weights remain subject to their author's CC BY-NC 4.0 license.

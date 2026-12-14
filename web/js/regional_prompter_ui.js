@@ -119,6 +119,12 @@ function makeRegion(idx, overrides = {}) {
         cutout: !!overrides.cutout,
         lora_strength: overrides.lora_strength !== undefined ? Number(overrides.lora_strength) : 1.0,
         loras: Array.isArray(overrides.loras) ? deepClone(overrides.loras) : [],
+        moss_label: ["character", "object", "text"].includes(String(overrides.moss_label || "").toLowerCase())
+            ? String(overrides.moss_label).toLowerCase()
+            : "character",
+        moss_text: overrides.moss_text || "",
+        moss_tags: Array.isArray(overrides.moss_tags) ? [...overrides.moss_tags] : [],
+        moss_palette: Array.isArray(overrides.moss_palette) ? [...overrides.moss_palette] : [],
     };
 }
 
@@ -137,6 +143,10 @@ function makeDefaultState() {
         anti_bleed_end: 0.35,
         smooth_release_width: 0.12,
         global_loras: [],
+        moss_mode: "auto",
+        moss_canvas: "single",
+        moss_meta: [],
+        moss_palette: [],
         regions: [
             makeRegion(0, { id: "r1", name: "Left Subject", rect: { x: 0.0, y: 0.0, w: 0.5, h: 1.0 } }),
             makeRegion(1, { id: "r2", name: "Right Subject", rect: { x: 0.5, y: 0.0, w: 0.5, h: 1.0 } }),
@@ -152,6 +162,14 @@ function parseState(raw) {
         if (!obj || typeof obj !== "object") return def;
         const merged = { ...def, ...obj };
         merged.global_loras = Array.isArray(obj.global_loras) ? deepClone(obj.global_loras) : [];
+        merged.moss_mode = ["auto", "native_bbox", "attention_masks"].includes(String(obj.moss_mode || "").toLowerCase())
+            ? String(obj.moss_mode).toLowerCase()
+            : "auto";
+        merged.moss_canvas = ["single", "multi_panel", "collage"].includes(String(obj.moss_canvas || "").toLowerCase())
+            ? String(obj.moss_canvas).toLowerCase()
+            : "single";
+        merged.moss_meta = Array.isArray(obj.moss_meta) ? [...obj.moss_meta] : [];
+        merged.moss_palette = Array.isArray(obj.moss_palette) ? [...obj.moss_palette] : [];
         if (Array.isArray(obj.regions)) {
             merged.regions = obj.regions.map((r, i) => makeRegion(i, r));
         }
@@ -159,6 +177,147 @@ function parseState(raw) {
     } catch {
         return def;
     }
+}
+
+function align16(v) {
+    return Math.max(16, Math.floor((Number(v) || 1024) / 16) * 16);
+}
+
+function exportStateToMossDraftJS(state) {
+    const W = align16(state.width);
+    const H = align16(state.height);
+    const active = getActiveRegions(state.regions || []);
+    const items = [];
+    for (const reg of active) {
+        const lbl = ["character", "object", "text"].includes(reg.moss_label) ? reg.moss_label : "character";
+        let cap = (reg.positive || "").trim();
+        let lit = (reg.moss_text || "").trim();
+        if (lbl === "text") {
+            if (!lit && !cap) continue;
+            if (!lit) lit = cap;
+            if (!cap) cap = `Crisp legible typography reading "${lit}".`;
+        } else if (!cap) {
+            continue;
+        }
+        let x1n, y1n, x2n, y2n;
+        if (reg.shape === "polygon" && Array.isArray(reg.polygon) && reg.polygon.length >= 3) {
+            const xs = reg.polygon.map((p) => Number(p[0]) || 0);
+            const ys = reg.polygon.map((p) => Number(p[1]) || 0);
+            x1n = Math.min(...xs); x2n = Math.max(...xs);
+            y1n = Math.min(...ys); y2n = Math.max(...ys);
+        } else {
+            const rc = reg.rect || { x: 0, y: 0, w: 0.5, h: 1.0 };
+            x1n = Number(rc.x) || 0; y1n = Number(rc.y) || 0;
+            x2n = x1n + (Number(rc.w) || 0.5); y2n = y1n + (Number(rc.h) || 1.0);
+        }
+        const x1 = clamp(Math.round(x1n * W), 0, W - 2);
+        const y1 = clamp(Math.round(y1n * H), 0, H - 2);
+        const x2 = clamp(Math.round(x2n * W), x1 + 2, W);
+        const y2 = clamp(Math.round(y2n * H), y1 + 2, H);
+        const item = { label: lbl, caption: cap, bbox: [x1, y1, x2, y2] };
+        if (lbl === "text") item.text = lit;
+        if (Array.isArray(reg.moss_tags) && reg.moss_tags.length) item.tags = [...reg.moss_tags];
+        if (Array.isArray(reg.moss_palette) && reg.moss_palette.length) item.palette = [...reg.moss_palette];
+        items.push(item);
+    }
+    const gPos = (state.global_positive || "").trim();
+    const bBg = (state.base_background_prompt || "").trim();
+    const sumCap = (gPos && bBg && !gPos.toLowerCase().includes(bBg.toLowerCase()))
+        ? `${gPos.replace(/[. ]+$/, "")}. ${bBg}`
+        : (gPos || bBg || "A cohesive detailed scene.");
+    if (!items.length) return { caption: sumCap };
+    const summary = { caption: sumCap };
+    if (state.moss_canvas && ["single", "multi_panel", "collage"].includes(state.moss_canvas)) {
+        summary.canvas = state.moss_canvas;
+    }
+    if (Array.isArray(state.moss_meta) && state.moss_meta.length) summary.meta = [...state.moss_meta];
+    if (Array.isArray(state.moss_palette) && state.moss_palette.length) summary.palette = [...state.moss_palette];
+    return { width: W, height: H, bbox_coord_space: "abs", bbox_format: "xyxy", summary, items };
+}
+
+function compileMossDraftJS(draft) {
+    if (!draft || typeof draft !== "object") return "";
+    if ("caption" in draft && !("items" in draft)) return String(draft.caption || "").trim();
+    const W = align16(draft.width);
+    const H = align16(draft.height);
+    const items = (draft.items || []).map((it) => {
+        const [x1, y1, x2, y2] = (it.bbox || [0, 0, W, H]).map(Number);
+        const centered = [
+            Math.floor(Number(y1.toFixed(9))) - Math.floor(H / 2),
+            Math.floor(Number(x1.toFixed(9))) - Math.floor(W / 2),
+            Math.ceil(Number(y2.toFixed(9))) - Math.floor(H / 2),
+            Math.ceil(Number(x2.toFixed(9))) - Math.floor(W / 2),
+        ];
+        const out = { label: it.label || "object", caption: it.caption || "", bbox: centered };
+        if (it.label === "text") out.text = it.text || "";
+        if (Array.isArray(it.tags) && it.tags.length) out.tags = [...it.tags];
+        if (Array.isArray(it.palette) && it.palette.length) out.palette = [...it.palette];
+        return out;
+    });
+    return JSON.stringify({
+        summary: draft.summary || { caption: "" },
+        items,
+        bbox_coord_space: "abs_centralized",
+        bbox_format: "yxyx",
+    });
+}
+
+function importMossJsonToStateJS(rawText, curState) {
+    const parsed = JSON.parse(String(rawText || "").trim());
+    if (!parsed || typeof parsed !== "object") throw new Error("Expected JSON object");
+    if ("caption" in parsed && !("items" in parsed)) {
+        return { global_positive: String(parsed.caption || "").trim(), regions: null };
+    }
+    const W = align16(parsed.width || curState.width || 1024);
+    const H = align16(parsed.height || curState.height || 1024);
+    const isYxyx = parsed.bbox_coord_space === "abs_centralized" || parsed.bbox_format === "yxyx";
+    const sum = parsed.summary || {};
+    const regions = (parsed.items || []).map((it, idx) => {
+        const b = Array.isArray(it.bbox) && it.bbox.length === 4 ? it.bbox.map(Number) : [0, 0, W, H];
+        let x1, y1, x2, y2;
+        if (isYxyx) {
+            y1 = clamp(b[0] + Math.floor(H / 2), 0, H - 1);
+            x1 = clamp(b[1] + Math.floor(W / 2), 0, W - 1);
+            y2 = clamp(b[2] + Math.floor(H / 2), y1 + 1, H);
+            x2 = clamp(b[3] + Math.floor(W / 2), x1 + 1, W);
+        } else {
+            [x1, y1, x2, y2] = b;
+            if (Math.max(Math.abs(x1), Math.abs(y1), Math.abs(x2), Math.abs(y2)) <= 1.05 && x2 > x1 && y2 > y1) {
+                x1 *= W; x2 *= W; y1 *= H; y2 *= H;
+            }
+            x1 = clamp(x1, 0, W - 1); y1 = clamp(y1, 0, H - 1);
+            x2 = clamp(x2, x1 + 1, W); y2 = clamp(y2, y1 + 1, H);
+        }
+        const lbl = ["character", "object", "text"].includes(String(it.label || "").toLowerCase())
+            ? String(it.label).toLowerCase()
+            : "object";
+        const lblName = lbl === "character" ? "Character" : lbl === "text" ? "Text" : "Object";
+        return makeRegion(idx, {
+            id: `r${idx + 1}`,
+            name: `${lblName} ${idx + 1}`,
+            shape: "rect",
+            rect: {
+                x: Number((x1 / W).toFixed(4)),
+                y: Number((y1 / H).toFixed(4)),
+                w: Number(((x2 - x1) / W).toFixed(4)),
+                h: Number(((y2 - y1) / H).toFixed(4)),
+            },
+            positive: String(it.caption || "").trim(),
+            moss_label: lbl,
+            moss_text: String(it.text || "").trim(),
+            moss_tags: Array.isArray(it.tags) ? it.tags : [],
+            moss_palette: Array.isArray(it.palette) ? it.palette : [],
+        });
+    });
+    return {
+        width: parsed.width ? W : curState.width,
+        height: parsed.height ? H : curState.height,
+        global_positive: String(sum.caption || "").trim() || curState.global_positive,
+        moss_canvas: ["single", "multi_panel", "collage"].includes(sum.canvas) ? sum.canvas : curState.moss_canvas,
+        moss_meta: Array.isArray(sum.meta) ? sum.meta : curState.moss_meta,
+        moss_palette: Array.isArray(sum.palette) ? sum.palette : curState.moss_palette,
+        regions,
+    };
 }
 
 function getActiveRegions(regions) {
@@ -743,6 +902,7 @@ function renderRegionalCanvas(canvas, state, opts = {}) {
         inProgressPoly = null,
         brushCursor = null,
         compact = false,
+        isDitStudio = false,
         onRedraw = null,
     } = opts;
 
@@ -830,7 +990,18 @@ function renderRegionalCanvas(canvas, state, opts = {}) {
         // Badge label
         if (isActive || isSelected) {
             const [cx, cy] = getRegionCentroid(reg, w, h);
-            const tag = compact ? `R${idx + 1}` : `R${idx + 1}: ${reg.name}${reg.cutout ? " ✂" : ""}`;
+            let tag = compact ? `R${idx + 1}` : `R${idx + 1}: ${reg.name}${reg.cutout ? " ✂" : ""}`;
+            if (isDitStudio) {
+                const lblShort = reg.moss_label === "text" ? "TXT" : reg.moss_label === "object" ? "OBJ" : "CHAR";
+                if (compact) {
+                    tag = `R${idx + 1}·${lblShort}`;
+                } else if (reg.moss_label === "text" && reg.moss_text) {
+                    const q = reg.moss_text.replace(/\s+/g, " ").trim().slice(0, 18);
+                    tag = `R${idx + 1} [TXT] "${q}${reg.moss_text.length > 18 ? "…" : ""}"`;
+                } else {
+                    tag = `R${idx + 1} [${lblShort}]: ${reg.name}${reg.cutout ? " ✂" : ""}`;
+                }
+            }
             ctx.save();
             ctx.font = compact ? "600 10px Inter, system-ui, sans-serif" : "600 12px Inter, system-ui, sans-serif";
             const tw = ctx.measureText(tag).width;
@@ -1166,7 +1337,7 @@ function injectStudioStyles() {
 // Pop-Out Regional Studio Modal
 // ---------------------------------------------------------------------------
 
-function openRegionalStudioModal(initialState, initialRefUrl, onCommit) {
+function openRegionalStudioModal(initialState, initialRefUrl, onCommit, isDitStudio = false) {
     injectStudioStyles();
 
     const GLOBAL_LAYER_ID = "__GLOBAL__";
@@ -1489,6 +1660,7 @@ function openRegionalStudioModal(initialState, initialRefUrl, onCommit) {
             inProgressPoly,
             brushCursor,
             compact: false,
+            isDitStudio,
             onRedraw: redrawStage,
         });
     }
@@ -2147,6 +2319,44 @@ function openRegionalStudioModal(initialState, initialRefUrl, onCommit) {
                     attachPromptAutocomplete(bgTa, (v) => { state.base_background_prompt = v; });
                 }
 
+                if (isDitStudio) {
+                    const mossBox = document.createElement("div");
+                    mossBox.style.cssText = "background:#141b2c;padding:9px 10px;border-radius:7px;border:1px solid #2b3855;display:flex;flex-direction:column;gap:8px;";
+                    mossBox.innerHTML = `<div class="ur-label" style="color:#7dd3fc;">MOSS-Image / Kromoss Native BBox</div><div class="ur-sublabel">Auto-compiles Studio regions into single-pass abs_centralized/yxyx JSON when a MOSS/Kromoss model is loaded.</div>`;
+                    const mGrid = document.createElement("div"); mGrid.className = "ur-grid2";
+                    const modeWrap = document.createElement("div"); modeWrap.className = "ur-field";
+                    modeWrap.innerHTML = `<span class="ur-sublabel">Routing Mode</span>`;
+                    const modeSel = document.createElement("select"); modeSel.className = "ur-select";
+                    [["auto", "Auto (Native BBox on MOSS/Kromoss)"], ["native_bbox", "Force Native BBox JSON"], ["attention_masks", "Force Attention Masks"]].forEach(([v, l]) => {
+                        const o = document.createElement("option"); o.value = v; o.textContent = l; modeSel.appendChild(o);
+                    });
+                    modeSel.value = state.moss_mode || "auto";
+                    modeSel.onchange = () => { state.moss_mode = modeSel.value; };
+                    modeWrap.appendChild(modeSel);
+
+                    const canWrap = document.createElement("div"); canWrap.className = "ur-field";
+                    canWrap.innerHTML = `<span class="ur-sublabel">MOSS Canvas Type</span>`;
+                    const canSel = document.createElement("select"); canSel.className = "ur-select";
+                    [["single", "single"], ["multi_panel", "multi_panel"], ["collage", "collage"]].forEach(([v, l]) => {
+                        const o = document.createElement("option"); o.value = v; o.textContent = l; canSel.appendChild(o);
+                    });
+                    canSel.value = state.moss_canvas || "single";
+                    canSel.onchange = () => { state.moss_canvas = canSel.value; };
+                    canWrap.appendChild(canSel);
+                    mGrid.append(modeWrap, canWrap);
+
+                    const metaWrap = document.createElement("div"); metaWrap.className = "ur-field";
+                    metaWrap.innerHTML = `<span class="ur-sublabel">Summary Meta Tags (optional, comma-separated)</span>`;
+                    const metaIn = document.createElement("input"); metaIn.className = "ur-input";
+                    metaIn.placeholder = "editorial poster, studio photography, fantasy illustration";
+                    metaIn.value = (state.moss_meta || []).join(", ");
+                    metaIn.oninput = () => { state.moss_meta = metaIn.value.split(",").map((s) => s.trim()).filter(Boolean); };
+                    metaWrap.appendChild(metaIn);
+
+                    mossBox.append(mGrid, metaWrap);
+                    inspectorScroll.appendChild(mossBox);
+                }
+
                 // Global Negative
                 const gnWrap = document.createElement("div"); gnWrap.className = "ur-field";
                 gnWrap.innerHTML = `<span class="ur-label">Global Negative Prompt</span>`;
@@ -2227,6 +2437,49 @@ function openRegionalStudioModal(initialState, initialRefUrl, onCommit) {
             posWrap.appendChild(posTa);
             inspectorScroll.appendChild(posWrap);
             attachPromptAutocomplete(posTa, (v) => { reg.positive = v; });
+
+            if (isDitStudio) {
+                const mossRegBox = document.createElement("div");
+                mossRegBox.style.cssText = "background:#141b2c;padding:8px 10px;border-radius:7px;border:1px solid #2b3855;display:flex;flex-direction:column;gap:7px;";
+                const mTop = document.createElement("div"); mTop.className = "ur-grid2";
+                const lblWrap = document.createElement("div"); lblWrap.className = "ur-field";
+                lblWrap.innerHTML = `<span class="ur-sublabel">MOSS / Kromoss Item Label</span>`;
+                const lblSel = document.createElement("select"); lblSel.className = "ur-select";
+                [["character", "character (Person / Anthro)"], ["object", "object (Prop / Scene Element)"], ["text", "text (Exact Rendered Copy)"]].forEach(([v, l]) => {
+                    const o = document.createElement("option"); o.value = v; o.textContent = l; lblSel.appendChild(o);
+                });
+                lblSel.value = reg.moss_label || "character";
+                lblSel.onchange = () => {
+                    pushUndo();
+                    reg.moss_label = lblSel.value;
+                    renderLayers();
+                    renderInspector();
+                    redrawStage();
+                };
+                lblWrap.appendChild(lblSel);
+
+                const tagsWrap = document.createElement("div"); tagsWrap.className = "ur-field";
+                tagsWrap.innerHTML = `<span class="ur-sublabel">Item Tags (optional, CSV)</span>`;
+                const tagsIn = document.createElement("input"); tagsIn.className = "ur-input";
+                tagsIn.placeholder = "headline, brass, serif";
+                tagsIn.value = (reg.moss_tags || []).join(", ");
+                tagsIn.oninput = () => { reg.moss_tags = tagsIn.value.split(",").map((s) => s.trim()).filter(Boolean); };
+                tagsWrap.appendChild(tagsIn);
+                mTop.append(lblWrap, tagsWrap);
+                mossRegBox.appendChild(mTop);
+
+                if (reg.moss_label === "text") {
+                    const txtWrap = document.createElement("div"); txtWrap.className = "ur-field";
+                    txtWrap.innerHTML = `<span class="ur-label" style="color:#fde047;">Exact Rendered Text (Literal Typography)</span>`;
+                    const txtTa = document.createElement("textarea"); txtTa.className = "ur-textarea"; txtTa.style.minHeight = "52px";
+                    txtTa.placeholder = "Exact wording to render inside this box (use Enter for line breaks)...";
+                    txtTa.value = reg.moss_text || "";
+                    txtTa.oninput = () => { reg.moss_text = txtTa.value; redrawStage(); };
+                    txtWrap.appendChild(txtTa);
+                    mossRegBox.appendChild(txtWrap);
+                }
+                inspectorScroll.appendChild(mossRegBox);
+            }
 
             // Negative Prompt
             const negWrap = document.createElement("div");
@@ -2466,6 +2719,54 @@ function openRegionalStudioModal(initialState, initialRefUrl, onCommit) {
             `;
             inspectorScroll.append(synWrap, btnRow, cheat);
             attachPromptAutocomplete(synTa, null);
+
+            if (isDitStudio) {
+                const mDiv = document.createElement("div"); mDiv.className = "ur-divider";
+                const mWrap = document.createElement("div"); mWrap.className = "ur-field";
+                mWrap.innerHTML = `<span class="ur-label" style="color:#7dd3fc;">MOSS / Kromoss Layout JSON (Import / Export)</span><span class="ur-sublabel">Accepts either abs/xyxy draft JSON or compiled abs_centralized/yxyx JSON</span>`;
+                const mTa = document.createElement("textarea");
+                mTa.className = "ur-textarea"; mTa.style.minHeight = "160px"; mTa.style.fontFamily = "monospace"; mTa.style.fontSize = "11px";
+                mTa.value = JSON.stringify(exportStateToMossDraftJS(state), null, 2);
+                mWrap.appendChild(mTa);
+
+                const mBtns = document.createElement("div"); mBtns.style.cssText = "display:flex;gap:6px;flex-wrap:wrap;";
+                const mImpBtn = document.createElement("button"); mImpBtn.className = "ur-btn primary"; mImpBtn.style.flex = "1";
+                mImpBtn.textContent = "Import MOSS JSON → Canvas";
+                const mStatus = document.createElement("span"); mStatus.className = "ur-sublabel";
+                mImpBtn.onclick = () => {
+                    try {
+                        const imp = importMossJsonToStateJS(mTa.value, state);
+                        pushUndo();
+                        if (imp.width) state.width = imp.width;
+                        if (imp.height) state.height = imp.height;
+                        if (imp.global_positive) state.global_positive = imp.global_positive;
+                        if (imp.moss_canvas) state.moss_canvas = imp.moss_canvas;
+                        if (imp.moss_meta) state.moss_meta = imp.moss_meta;
+                        if (imp.moss_palette) state.moss_palette = imp.moss_palette;
+                        if (Array.isArray(imp.regions) && imp.regions.length) {
+                            state.regions = imp.regions;
+                            selectedId = state.regions[0].id;
+                        }
+                        syncAllUI();
+                        mStatus.textContent = "Imported onto Studio canvas.";
+                    } catch (err) {
+                        mStatus.textContent = `Import error: ${err?.message || err}`;
+                    }
+                };
+                const mPullBtn = document.createElement("button"); mPullBtn.className = "ur-btn";
+                mPullBtn.textContent = "Pull Draft (xyxy)";
+                mPullBtn.onclick = () => { mTa.value = JSON.stringify(exportStateToMossDraftJS(state), null, 2); mStatus.textContent = ""; };
+                const mCompBtn = document.createElement("button"); mCompBtn.className = "ur-btn";
+                mCompBtn.textContent = "Copy Compiled (yxyx)";
+                mCompBtn.onclick = async () => {
+                    const compiled = compileMossDraftJS(exportStateToMossDraftJS(state));
+                    mTa.value = compiled;
+                    try { await navigator.clipboard.writeText(compiled); mStatus.textContent = "Copied compiled MOSS prompt to clipboard."; }
+                    catch { mStatus.textContent = "Generated compiled MOSS prompt above."; }
+                };
+                mBtns.append(mImpBtn, mPullBtn, mCompBtn);
+                inspectorScroll.append(mDiv, mWrap, mBtns, mStatus);
+            }
         }
     }
 
@@ -2999,6 +3300,8 @@ function attachInlineStudioWidget(node) {
 
     root.append(hdr, canvasWrap, quickBar, promptReadout);
 
+    const isDitStudioNode = node?.comfyClass === NODE_TYPE_DIT_STUDIO || node?.type === NODE_TYPE_DIT_STUDIO;
+
     function openStudio() {
         const detected = refUrl || findUpstreamLoadImageUrl(node);
         openRegionalStudioModal(state, detected, (updatedState, updatedRefUrl) => {
@@ -3007,7 +3310,7 @@ function attachInlineStudioWidget(node) {
                 selectedId = updatedState.regions[0]?.id || null;
             }
             persistState(updatedState);
-        });
+        }, isDitStudioNode);
     }
     openBtn.onclick = (e) => { e.stopPropagation(); openStudio(); };
     miniCanvas.ondblclick = (e) => { e.stopPropagation(); openStudio(); };
@@ -3029,6 +3332,7 @@ function attachInlineStudioWidget(node) {
             showFeather: false,
             showHandles: true,
             compact: true,
+            isDitStudio: isDitStudioNode,
             onRedraw: redrawMini,
         });
     }
@@ -3063,7 +3367,10 @@ function attachInlineStudioWidget(node) {
         addLine("GLOBAL", null, gTxt);
         state.regions.forEach((reg, idx) => {
             if (reg.enabled === false) return;
-            addLine(`R${idx + 1}`, reg.color, (reg.positive || "").trim());
+            const txtPreview = (isDitStudioNode && reg.moss_label === "text" && reg.moss_text)
+                ? `"${reg.moss_text}" — ${(reg.positive || "").trim()}`
+                : (reg.positive || "").trim();
+            addLine(`R${idx + 1}`, reg.color, txtPreview);
         });
 
         redrawMini();
