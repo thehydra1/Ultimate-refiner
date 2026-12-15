@@ -1,9 +1,9 @@
 """
 Hydra's Refiner Nodes (`Ultimate Refiner`)
-Unified 18-Node Model Steering, Whole-Canvas Hybrid Highres Fix, Interactive Regional Prompter Studio,
-SAM3 Smart Detailer, Smart Loader, LoRA Stacker, GPU Color & Lighting, and XY Benchmark Suite for SDXL
-(EPS & V-Prediction + ZSNR) and Flow-Matching DiT models (Krea 2 RAW / Turbo, Flux 1 / Flux 2,
-Qwen-Image, Anima, Lumina 2, SD3.5, Wan).
+Unified 17-Node Model Steering, Whole-Canvas Hybrid Highres Fix, Interactive Regional Prompter Studio,
+SAM3 Smart Detailer, Smart Loader, LoRA Stacker, and GPU Color & Lighting for SDXL
+(EPS & V-Prediction + ZSNR) and Flow-Matching DiT models (Kromoss / MOSS-Image (Native BBox),
+Krea 2 RAW / Turbo, Flux 1 / Flux 2, Qwen-Image, Anima, Lumina 2, SD3.5, Wan).
 """
 
 import os
@@ -16,11 +16,6 @@ try:
         SDXLMegaEnhancerAdvanced,
         DiTMegaEnhancerSimple,
         DiTMegaEnhancerAdvanced,
-    )
-    from .nodes.xy_benchmark_node import (
-        UltimateRefinerXYGrid,
-        UltimateRefinerXYSource,
-        UltimateRefinerXYCollector,
     )
     from .nodes.color_enhancer_node import (
         UltimateRefinerColorSimple,
@@ -62,11 +57,6 @@ except ImportError:
         DiTMegaEnhancerSimple,
         DiTMegaEnhancerAdvanced,
     )
-    from nodes.xy_benchmark_node import (
-        UltimateRefinerXYGrid,
-        UltimateRefinerXYSource,
-        UltimateRefinerXYCollector,
-    )
     from nodes.color_enhancer_node import (
         UltimateRefinerColorSimple,
         UltimateRefinerColorAdvanced,
@@ -104,9 +94,6 @@ NODE_CLASS_MAPPINGS = {
     "SDXLMegaEnhancerAdvanced": SDXLMegaEnhancerAdvanced,
     "DiTMegaEnhancerSimple": DiTMegaEnhancerSimple,
     "DiTMegaEnhancerAdvanced": DiTMegaEnhancerAdvanced,
-    "UltimateRefinerXYGrid": UltimateRefinerXYGrid,
-    "UltimateRefinerXYSource": UltimateRefinerXYSource,
-    "UltimateRefinerXYCollector": UltimateRefinerXYCollector,
     "UltimateRefinerColorSimple": UltimateRefinerColorSimple,
     "UltimateRefinerColorAdvanced": UltimateRefinerColorAdvanced,
     "UltimateRefinerHybridHiresFix": UltimateRefinerHybridHiresFix,
@@ -127,9 +114,6 @@ NODE_DISPLAY_NAME_MAPPINGS = {
     "SDXLMegaEnhancerAdvanced": "Ultimate Refiner - SDXL (Advanced)",
     "DiTMegaEnhancerSimple": "Ultimate Refiner - DiT (Simple)",
     "DiTMegaEnhancerAdvanced": "Ultimate Refiner - DiT (Advanced)",
-    "UltimateRefinerXYGrid": "Ultimate Refiner - XY Grid Benchmark",
-    "UltimateRefinerXYSource": "Ultimate Refiner - XY Pipeline Source",
-    "UltimateRefinerXYCollector": "Ultimate Refiner - XY Grid Collector",
     "UltimateRefinerColorSimple": "Ultimate Refiner - Color & Lighting (Simple)",
     "UltimateRefinerColorAdvanced": "Ultimate Refiner - Color & Lighting (Advanced)",
     "UltimateRefinerHybridHiresFix": "Ultimate Refiner - Highres Fix (Hybrid)",

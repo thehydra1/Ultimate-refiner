@@ -1092,7 +1092,6 @@ def test_resolution_selector_sdxl_and_1536_buckets_and_workflows():
     for fname in (
         "1_SDXL_Simple_and_Hybrid_Highres_Fix.json",
         "2_DiT_Simple_and_Hybrid_Highres_Fix.json",
-        "3_XY_Benchmark_Model_Tester.json",
     ):
         wf = json.loads((wf_dir / fname).read_text(encoding="utf-8"))
         types = [n["type"] for n in wf["nodes"]]

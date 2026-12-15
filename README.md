@@ -1,6 +1,6 @@
 # Hydra's Refiner Nodes (`Ultimate Refiner`)
 
-**Unified model steering, whole-canvas Hybrid Highres Fix, Interactive Regional Prompter Studio, Smart Loader, LoRA Stacker, GPU Color & Lighting, and XY benchmarking for ComfyUI.**  
+**Unified model steering, whole-canvas Hybrid Highres Fix, Interactive Regional Prompter Studio, Smart Loader, LoRA Stacker, and GPU Color & Lighting for ComfyUI.**  
 Supports **SDXL / Illustrious / NoobAI / Pony / Photoreal** (EPS & V-Prediction + ZSNR) and **Flow-Matching DiTs** (**Kromoss / MOSS-Image (Native BBox)**, **Krea 2 RAW / Turbo**, **Flux 1 / Flux 2**, **Qwen-Image**, **Anima**, **Lumina 2**, **SD3.5**, **Wan**).
 
 <p align="center">
@@ -33,7 +33,7 @@ Instead of chaining half a dozen competing nodes (Detail Daemon, FreeU, PAG, CAD
    ```bash
    git clone https://github.com/thehydra1/Ultimate-refiner.git "Ultimate Refiner"
    ```
-3. **Restart ComfyUI** and hard-refresh your browser (`Ctrl + F5`). No extra `pip install` packages are required—all **20 nodes** appear under **`Hydra's Refiner Nodes`**, and all **6 starter workflows** appear under **Workflow → Browse Templates → Ultimate Refiner**.
+3. **Restart ComfyUI** and hard-refresh your browser (`Ctrl + F5`). No extra `pip install` packages are required—all **17 nodes** appear under **`Hydra's Refiner Nodes`**, and all **5 starter workflows** appear under **Workflow → Browse Templates → Ultimate Refiner**.
 
 ### Option 2 — Manual ZIP Download
 
@@ -45,7 +45,7 @@ Instead of chaining half a dozen competing nodes (Detail Daemon, FreeU, PAG, CAD
 
 ## Included Workflows (`example_workflows/`)
 
-All **6 templates** use only **Ultimate Refiner + built-in ComfyUI nodes** (except optional `.gguf` support when `ComfyUI-GGUF` is installed), include built-in canvas guide notes, and run cleanly out of the box. Open them via **Workflow → Browse Templates → Ultimate Refiner** or drag any `.json` directly onto the ComfyUI canvas.
+All **5 templates** use only **Ultimate Refiner + built-in ComfyUI nodes** (except optional `.gguf` support when `ComfyUI-GGUF` is installed), include built-in canvas guide notes, and run cleanly out of the box. Open them via **Workflow → Browse Templates → Ultimate Refiner** or drag any `.json` directly onto the ComfyUI canvas.
 
 > [!TIP]
 > Configure **steps, CFG, sampler, and scheduler** in each workflow's KSampler according to your checkpoint or DiT model author's recommended parameters.
@@ -54,47 +54,45 @@ All **6 templates** use only **Ultimate Refiner + built-in ComfyUI nodes** (exce
 Full 2-stage SDXL pipeline: **`LoRA Stacker`** (1-wire `LORA_STACK`) → **`Smart Loader`** (EPS or V-Prediction + ZSNR, Auto CLIP Skip) + **`Resolution Selector`** → **`SDXL (Simple)`** → **`KSampler`** → **`Highres Fix (Hybrid)`** (whole-canvas 1x/2x/MultiDiffusion) → optional **`Smart Detailer (SAM3)`** (`Ctrl + B` to enable, 1-click ungated SAM 3.1 auto-download) → optional **`Color & Lighting (Simple)`**.
 
 <p align="center">
-  <img src="docs/images/workflow_1_sdxl_hybrid.jpg" alt="Workflow 1: SDXL Simple + Hybrid Highres Fix" width="100%" />
+  <a href="docs/images/workflow_1_sdxl_hybrid.jpg"><img src="docs/images/workflow_1_sdxl_hybrid.jpg" alt="Workflow 1: SDXL Simple + Hybrid Highres Fix" width="100%" /></a>
+  <br /><sub><em>Click image to open full-resolution readable graph</em></sub>
 </p>
 
 ### 2. DiT Simple + Hybrid Highres Fix ([Download JSON](example_workflows/2_DiT_Simple_and_Hybrid_Highres_Fix.json))
 Unified Flow-Matching DiT pipeline: **`Smart Loader`** in DiT mode (Diffusion Model + Single/Dual Text Encoder + External VAE) + **`LoRA Stacker`** + **`Resolution Selector`** (`DiT 16ch` / `DiT 32ch Flux2`) → **`DiT (Simple)`** → **`KSampler`** → **`DiT Highres Fix (Hybrid)`** (bypassable with `Ctrl + B`) → **`Color & Lighting (Simple)`**.
 
 <p align="center">
-  <img src="docs/images/workflow_2_dit_hybrid.jpg" alt="Workflow 2: DiT Simple + Hybrid Highres Fix" width="100%" />
+  <a href="docs/images/workflow_2_dit_hybrid.jpg"><img src="docs/images/workflow_2_dit_hybrid.jpg" alt="Workflow 2: DiT Simple + Hybrid Highres Fix" width="100%" /></a>
+  <br /><sub><em>Click image to open full-resolution readable graph</em></sub>
 </p>
 
-### 3. XY Benchmark Model Tester ([Download JSON](example_workflows/3_XY_Benchmark_Model_Tester.json))
-Seed-locked single-node comparison harness defaulting to **`Style Tiers (Safe — No Ultra): Off vs Low vs Medium vs High`** across 13 built-in benchmark axes. Switch `Smart Loader` to DiT mode to benchmark DiT architectures without rewiring.
-
-<p align="center">
-  <img src="docs/images/workflow_3_xy_benchmark.jpg" alt="Workflow 3: XY Benchmark Model Tester" width="100%" />
-</p>
-
-### 4. SDXL Regional Prompter Studio + 2× Hybrid Highres Fix ([Download JSON](example_workflows/4_SDXL_Regional_Prompter_Double_Highres_Fix.json))
+### 3. SDXL Regional Prompter Studio + 2× Hybrid Highres Fix ([Download JSON](example_workflows/3_SDXL_Regional_Prompter_Double_Highres_Fix.json))
 All-in-one multi-character spatial prompting workflow: **`Regional Prompter (Studio)`** (cached built-in Checkpoint/VAE loader, interactive canvas editor, isolated per-region LoRAs, anti-bleed `attn1` isolation) feeds regionalized `model` to Pass 1 and mask-free `clean_model` directly to **`Highres Fix (Hybrid)`** (`2.0x`, `2x Double Pass`) → optional **`Smart Detailer (SAM3)`** (`Ctrl + B` to enable) → **`Color & Lighting (Simple)`**.
 
 <p align="center">
-  <img src="docs/images/workflow_4_regional_prompter.jpg" alt="Workflow 4: SDXL Regional Prompter Studio + 2x Hybrid Highres Fix" width="100%" />
+  <a href="docs/images/workflow_3_regional_prompter.jpg"><img src="docs/images/workflow_3_regional_prompter.jpg" alt="Workflow 3: SDXL Regional Prompter Studio + 2x Hybrid Highres Fix" width="100%" /></a>
+  <br /><sub><em>Click image to open full-resolution readable graph</em></sub>
 </p>
 
-### 5. DiT Regional Prompter Studio + DiT Highres Fix ([Download JSON](example_workflows/5_DiT_Regional_Prompter_Highres_Fix.json))
+### 4. DiT Regional Prompter Studio + DiT Highres Fix ([Download JSON](example_workflows/4_DiT_Regional_Prompter_Highres_Fix.json))
 All-in-one Flow-Matching DiT multi-subject spatial prompting workflow: **`DiT Regional Prompter (Studio)`** (cached DiT UNET / Single-or-Dual CLIP / VAE loader, 1-Pass Joint-Attention masking for **Krea 2 / Flux / Flux 2 / Qwen-Image / Lumina 2** and Cross-Attention coupling for **Anima / Cosmos / Wan**, 4D/5D latent auto-detection, interactive Studio canvas, and 4D/5D-safe per-region LoRAs) feeds regionalized `model` into Pass 1 and mask-free `clean_model` directly into **`DiT Highres Fix (Hybrid)`**.
 
 <p align="center">
-  <img src="docs/images/workflow_5_dit_regional.jpg" alt="Workflow 5: DiT Regional Prompter Studio + DiT Highres Fix" width="100%" />
+  <a href="docs/images/workflow_4_dit_regional.jpg"><img src="docs/images/workflow_4_dit_regional.jpg" alt="Workflow 4: DiT Regional Prompter Studio + DiT Highres Fix" width="100%" /></a>
+  <br /><sub><em>Click image to open full-resolution readable graph</em></sub>
 </p>
 
-### 6. Kromoss / MOSS-Image Native BBox Regional Studio ([Download JSON](example_workflows/6_Kromoss_MOSS_Native_BBox_Regional_Studio.json))
+### 5. Kromoss / MOSS-Image Native BBox Regional Studio ([Download JSON](example_workflows/5_Kromoss_MOSS_Native_BBox_Regional_Studio.json))
 Streamlined 2-group Kromoss / MOSS-Image pipeline with **8-Step OPD Turbo LoRA defaults pre-configured**: **`LoRA Stacker`** (`opd-priming-8-steps-dmd-lora_cfg-static_20000.safetensors` pre-selected) → **`Smart Loader`** in DiT **`Hide Prompts (Loader Only)`** mode (supports `.safetensors`, INT8/NVFP4, and `.gguf` auto-scanning via `ComfyUI-GGUF`) → optional pre-wired **`MOSS Prompt & Layout Enhancer`** (`Off` bypass default, or `Embedded Qwen3.5-9B` / external LLMs with automatic prompt/resolution override) → **`DiT Regional Prompter (Studio)`** (compiles Studio boxes to single-pass `abs_centralized / yxyx` JSON) → **`Kromoss Artist Embeddings`** (`@artist` autocomplete + ~16 MB ungated HF auto-download) → **`KSampler`** (`8 steps`, `CFG 1.0`, `euler / simple`) → **`VAEDecode`** → **`SaveImage`**.
 
 <p align="center">
-  <img src="example_workflows/6_Kromoss_MOSS_Native_BBox_Regional_Studio.jpg" alt="Workflow 6: Kromoss / MOSS-Image Native BBox Regional Studio" width="100%" />
+  <a href="docs/images/workflow_5_kromoss_moss_bbox.jpg"><img src="docs/images/workflow_5_kromoss_moss_bbox.jpg" alt="Workflow 5: Kromoss / MOSS-Image Native BBox Regional Studio" width="100%" /></a>
+  <br /><sub><em>Click image to open full-resolution readable graph</em></sub>
 </p>
 
 ---
 
-## All 20 Nodes at a Glance
+## All 17 Nodes at a Glance
 
 All nodes register under **`Hydra's Refiner Nodes`**:
 
@@ -117,9 +115,6 @@ All nodes register under **`Hydra's Refiner Nodes`**:
 | | **Ultimate Refiner - Regional Binder (LoRA / Mask)** | Chainable companion binding external ComfyUI LoRA Hooks, SAM2/custom `MASK`s, or external `CONDITIONING` to any SDXL or DiT region. |
 | **Color & Lighting** | **Ultimate Refiner - Color & Lighting (Simple)** | ~10 ms GPU Retinex grading (14 presets) + optional `image_ref_opt` reference color match (`hm-mvgd-hm`, `mkl`, `reinhard`). |
 | | **Ultimate Refiner - Color & Lighting (Advanced)** | Full 25-parameter manual control over exposure, shadows, `tanh` clarity, emissive bloom, smart vibrance, and RGB split-toning. |
-| **Benchmarking** | **Ultimate Refiner - XY Grid Benchmark** | Standalone 1-node seed-locked contact sheet generator across 13 built-in benchmark sweeps. |
-| | **Ultimate Refiner - XY Pipeline Source** | Native `OUTPUT_IS_LIST` loop driver for XY-testing external upscalers, FaceDetailer, or multi-pass pipelines. |
-| | **Ultimate Refiner - XY Grid Collector** | Collects looped `INPUT_IS_LIST` outputs from `XY Pipeline Source` into a labeled comparison sheet. |
 
 ---
 
@@ -314,14 +309,6 @@ Every SDXL and DiT Refiner node renders a live inline canvas plot plus a `1920×
 
 </details>
 
-<details>
-<summary><strong>Click to expand: XY Benchmarking Suite</strong></summary>
-
-* **`Ultimate Refiner - XY Grid Benchmark`**: Self-contained single-node seed-locked benchmark across 13 built-in sweeps (Style Tiers, Style Tiers Safe — No Ultra, All Styles, 3×4 Matrix, Highres Reduction, Attention Guidance, CFG Rescale Modes, Lighting Modes, Creative Variety, Subsystem Ablation, Spectral 3-Band CFG Shootout, Split-Brain Timestep, and FreeU Modes).
-* **`Ultimate Refiner - XY Pipeline Source` + `XY Grid Collector`**: Uses ComfyUI's native `OUTPUT_IS_LIST` / `INPUT_IS_LIST` loop to benchmark external multi-pass upscalers or detailers automatically into a labeled contact sheet (`grid_cell_scale = 0.50` default keeps contact sheets lightweight while `IMAGE_BATCH` stays full resolution).
-
-</details>
-
 ---
 
 ## Benchmark Reproducibility Log (Models, Prompts & Settings)
@@ -329,7 +316,7 @@ Every SDXL and DiT Refiner node renders a live inline canvas plot plus a `1920×
 Every showcase image in this repository was generated locally in ComfyUI with fixed seeds and zero post-processing outside the documented nodes.
 
 <details>
-<summary><strong>Click to expand: Full Verbatim Model, LoRA, Prompt, Seed &amp; Parameter Table (All 19 Visuals: 11 Generated Showcases, Telemetry &amp; 7 Live UI Captures)</strong></summary>
+<summary><strong>Click to expand: Full Verbatim Model, LoRA, Prompt, Seed &amp; Parameter Table (All 19 Visuals: 11 Generated Showcases, Telemetry &amp; 8 Live UI Captures)</strong></summary>
 
 1. **[`hero_sdxl_before_after.jpg`](docs/images/hero_sdxl_before_after.jpg)** (`3WolfMondAI-SDG v1.0`, SDXL V-Prediction + ZSNR via `Smart Loader` + `LoRA Stacker`: Custom Style LoRA @ `0.85`, Fur Enhancer LoRA @ `0.60`)
    * **Comparison:** Raw Baseline (`Off`) vs. `SDXL (Simple)` (`Anime - High` + `Spectral 3-Band` + `Split-Brain +0.14` + `FreeU Subtle Depth`) vs. `+ Highres Fix (Hybrid) 1.75x` (`2x Double Pass`, `4x-AnimeSharp`, `denoise=0.36/0.26`, `Crisp` detail, `Balanced` protection)
@@ -383,7 +370,9 @@ Every showcase image in this repository was generated locally in ComfyUI with fi
       * **Region 1 (Left):** `a single anthropomorphic golden lion airship captain standing upright, thick tawny lion mane, golden fur, feline muzzle, amber eyes, brass aviator goggles resting on his forehead, wearing a dark navy blue wool naval greatcoat with gold shoulder epaulets over a buttoned cream waistcoat, holding a polished brass spyglass, noble expression, fully clothed`
       * **Region 2 (Right):** `a single young human woman sky-navigator standing upright, braided platinum silver hair, clear human face, sapphire blue eyes, wearing a crimson red leather flight jacket with cream shearling collar over a high-collar charcoal tunic and leather gloves, holding an ornate glowing cyan glass astrolabe compass, warm confident smile, fully clothed`
 
-11. **UI & Diagnostic Captures (8 files):** [`diagnostic_telemetry_chart.jpg`](docs/images/diagnostic_telemetry_chart.jpg) ([diagnostics.py](core/diagnostics.py)); [`ui_regional_prompter_studio.jpg`](docs/images/ui_regional_prompter_studio.jpg), [`ui_smart_loader_lora_stacker.jpg`](docs/images/ui_smart_loader_lora_stacker.jpg), and [`workflow_1_sdxl_hybrid.jpg`](docs/images/workflow_1_sdxl_hybrid.jpg)–[`workflow_5_dit_regional.jpg`](docs/images/workflow_5_dit_regional.jpg) (captured directly from live ComfyUI `v0.37.0`).
+11. **[`kromoss_native_bbox_showcase.jpg`](docs/images/kromoss_native_bbox_showcase.jpg)** (`kromoss_bf16_OPD-priming` + `Custom Style OPD LoRA (0.85)` + `8-Step OPD Turbo (1.0)`, Single-Pass Native `abs_centralized / yxyx` BBox, `8` Steps, `CFG = 1.0`, `euler / simple`, `1216×832`) — 4-scene Anthro Pitchdeck verifying nested held props, `"FOX & HEARTH"` literal text rendering, multi-species duo + center prop, dual nested sub-boxes, and 3-panel comic strips.
+
+12. **UI & Diagnostic Captures (8 files):** [`diagnostic_telemetry_chart.jpg`](docs/images/diagnostic_telemetry_chart.jpg) ([diagnostics.py](core/diagnostics.py)); [`ui_regional_prompter_studio.jpg`](docs/images/ui_regional_prompter_studio.jpg), [`ui_smart_loader_lora_stacker.jpg`](docs/images/ui_smart_loader_lora_stacker.jpg), and [`workflow_1_sdxl_hybrid.jpg`](docs/images/workflow_1_sdxl_hybrid.jpg)–[`workflow_5_kromoss_moss_bbox.jpg`](docs/images/workflow_5_kromoss_moss_bbox.jpg) (captured at full high-DPI resolution directly from live ComfyUI `v0.48.0`).
 
 </details>
 

@@ -518,7 +518,7 @@ class TestRegionalPrompter(unittest.TestCase):
         wf_path = os.path.join(
             ROOT_DIR,
             "example_workflows",
-            "4_SDXL_Regional_Prompter_Double_Highres_Fix.json",
+            "3_SDXL_Regional_Prompter_Double_Highres_Fix.json",
         )
         self.assertTrue(os.path.isfile(wf_path))
         with open(wf_path, "r", encoding="utf-8") as fh:
@@ -536,7 +536,7 @@ class TestRegionalPrompter(unittest.TestCase):
         # Verify exact widget count and valid combo values on every Ultimate Refiner node
         core_io = {
             "MODEL", "CLIP", "VAE", "CONDITIONING", "LATENT", "IMAGE", "MASK",
-            "HOOKS", "REGIONAL_DATA", "UPSCALE_MODEL", "SAMPLER", "SIGMAS", "XY_REFINER_META",
+            "HOOKS", "REGIONAL_DATA", "UPSCALE_MODEL", "SAMPLER", "SIGMAS",
         }
         for n in wf["nodes"]:
             ntype = n["type"]

@@ -303,15 +303,15 @@ class TestMossLayoutAndEnhancer(unittest.TestCase):
         self.assertEqual(c_pt, "A serene twilight harbor with glowing fishing lanterns.")
         self.assertEqual(h_pt, c_pt)
 
-    def test_06_workflow_6_kromoss_schema_and_wiring_valid(self):
+    def test_06_workflow_5_kromoss_schema_and_wiring_valid(self):
         wf_path = os.path.join(
-            ROOT_DIR, "example_workflows", "6_Kromoss_MOSS_Native_BBox_Regional_Studio.json"
+            ROOT_DIR, "example_workflows", "5_Kromoss_MOSS_Native_BBox_Regional_Studio.json"
         )
         jpg_path = os.path.join(
-            ROOT_DIR, "example_workflows", "6_Kromoss_MOSS_Native_BBox_Regional_Studio.jpg"
+            ROOT_DIR, "example_workflows", "5_Kromoss_MOSS_Native_BBox_Regional_Studio.jpg"
         )
-        self.assertTrue(os.path.isfile(wf_path), f"Missing Workflow 6 JSON: {wf_path}")
-        self.assertTrue(os.path.isfile(jpg_path), f"Missing Workflow 6 JPG: {jpg_path}")
+        self.assertTrue(os.path.isfile(wf_path), f"Missing Workflow 5 JSON: {wf_path}")
+        self.assertTrue(os.path.isfile(jpg_path), f"Missing Workflow 5 JPG: {jpg_path}")
 
         with open(wf_path, "r", encoding="utf-8") as fh:
             raw_txt = fh.read()

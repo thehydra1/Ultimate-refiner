@@ -1,15 +1,15 @@
 """
 Unit & Integration Tests for Hydra's Refiner Nodes (Ultimate Refiner Suite).
 Tests:
-1. All 16 Refiner nodes (`SDXLMegaEnhancerSimple`, `SDXLMegaEnhancerAdvanced`, `DiTMegaEnhancerSimple`,
-   `DiTMegaEnhancerAdvanced`, `UltimateRefinerXYGrid`, `UltimateRefinerHybridHiresFix`,
+1. All 17 Refiner nodes (`SDXLMegaEnhancerSimple`, `SDXLMegaEnhancerAdvanced`, `DiTMegaEnhancerSimple`,
+   `DiTMegaEnhancerAdvanced`, `UltimateRefinerHybridHiresFix`,
    `UltimateRefinerDiTHybridHiresFix`, `UltimateRefinerResolutionSelector`, `UltimateRefinerLoraStacker`,
    `UltimateRefinerSmartLoader`, etc.)
 2. SDXL & DiT Style Presets (Anime, Realism, Hardline x Low/Medium/High/Ultra + 1 Backgrounds preset)
 3. CADS activation in presets (`Backgrounds`, `Anime - High/Ultra`, `Realism - High/Ultra`) & `cads_mode` override
 4. 4-Option Highres / BBox / SEGS / USDU Reduction (`None`, `Medium Reduction`, `High Reduction`, `Full Reduction`)
 5. Detail Daemon, High-Frequency Micro-Noise, CADS, FreeU V2, PAG, SAG, APG + Rescale CFG
-6. Full-HD (1920x1160) Diagnostic Chart and XY Grid Contact Sheet rendering
+6. Full-HD (1920x1160) Diagnostic Chart rendering
 """
 
 import os
@@ -44,12 +44,6 @@ from nodes.mega_enhancer_node import (
     SDXLMegaEnhancerAdvanced,
     DiTMegaEnhancerSimple,
     DiTMegaEnhancerAdvanced,
-)
-from nodes.xy_benchmark_node import (
-    UltimateRefinerXYGrid,
-    UltimateRefinerXYSource,
-    UltimateRefinerXYCollector,
-    _compose_xy_grid_image,
 )
 from core.detail_daemon import (
     evaluate_detail_daemon_at_t,
@@ -169,11 +163,14 @@ class MockComfyModelPatcher:
 
 class TestUltimateRefiner(unittest.TestCase):
     def test_node_group_and_display_names(self):
-        """Verify all 20 nodes belong to 'Hydra's Refiner Nodes' category and are named 'Ultimate Refiner - ...'."""
-        self.assertEqual(len(NODE_CLASS_MAPPINGS), 20)
+        """Verify all 17 nodes belong to 'Hydra's Refiner Nodes' category and are named 'Ultimate Refiner - ...'."""
+        self.assertEqual(len(NODE_CLASS_MAPPINGS), 17)
         self.assertNotIn("UltimateRefinerUpscaler", NODE_CLASS_MAPPINGS)
         self.assertNotIn("UltimateRefinerDiTUpscaler", NODE_CLASS_MAPPINGS)
         self.assertNotIn("MegaSigmaHealthProbe", NODE_CLASS_MAPPINGS)
+        self.assertNotIn("UltimateRefinerXYGrid", NODE_CLASS_MAPPINGS)
+        self.assertNotIn("UltimateRefinerXYSource", NODE_CLASS_MAPPINGS)
+        self.assertNotIn("UltimateRefinerXYCollector", NODE_CLASS_MAPPINGS)
         for key, cls in NODE_CLASS_MAPPINGS.items():
             self.assertEqual(cls.CATEGORY, "Hydra's Refiner Nodes")
             self.assertEqual(getattr(cls, "ESSENTIALS_CATEGORY", None), "Hydra's Refiner Nodes")
@@ -244,7 +241,7 @@ class TestUltimateRefiner(unittest.TestCase):
                     )
 
     def test_attention_guidance_modes_and_sag_disabled_default(self):
-        """Verify ATTENTION_GUIDANCE_MODES override behavior, SAG removal from defaults, and XY attention sweep."""
+        """Verify ATTENTION_GUIDANCE_MODES override behavior and SAG removal from defaults."""
         base = {"pag_enabled": True, "pag_scale": 1.5, "sag_enabled": False, "sag_scale": 0.0}
 
         # 1. Preset Default keeps preset values
@@ -282,24 +279,8 @@ class TestUltimateRefiner(unittest.TestCase):
         )
         self.assertEqual(len(m_res.post_cfg_functions), 0)
 
-        # 7. Verify XY Pipeline Source sweeps 4 Attention Guidance cells
-        source_node = UltimateRefinerXYSource()
-        b_mods, b_sigs, u_mods, u_sigs, meta = source_node.generate_xy_models(
-            sdxl_model,
-            target_architecture="SDXL",
-            benchmark_type="Attention Guidance: Off vs PAG vs SAG vs Both",
-            style_family="Anime",
-            intensity_tier="Medium",
-        )
-        self.assertEqual(len(b_mods), 4)
-        self.assertEqual(meta["default_cols"], 4)
-        self.assertIn("Off", meta["cell_titles"][0])
-        self.assertIn("PAG Only", meta["cell_titles"][1])
-        self.assertIn("SAG Only", meta["cell_titles"][2])
-        self.assertIn("Both", meta["cell_titles"][3])
-
     def test_rescale_cfg_modes_and_pure_dynamic_range(self):
-        """Verify RESCALE_CFG_MODES overrides, 100% native CFG dynamic range default, and XY rescale sweep."""
+        """Verify RESCALE_CFG_MODES overrides and 100% native CFG dynamic range default."""
         base = {
             "rescale_cfg_enabled": False,
             "guidance_mode": "Disabled",
@@ -343,22 +324,6 @@ class TestUltimateRefiner(unittest.TestCase):
             preset="Anime - Low",
         )
         self.assertIsNone(m_res.cfg_function, "Default preset should have zero sampler_cfg_function installed")
-
-        # 7. Verify XY Pipeline Source sweeps 4 CFG Rescale cells
-        source_node = UltimateRefinerXYSource()
-        b_mods, b_sigs, u_mods, u_sigs, meta = source_node.generate_xy_models(
-            sdxl_model,
-            target_architecture="SDXL",
-            benchmark_type="CFG Rescale Modes: Off vs Mild vs APG vs Aggressive",
-            style_family="Anime",
-            intensity_tier="Medium",
-        )
-        self.assertEqual(len(b_mods), 4)
-        self.assertEqual(meta["default_cols"], 4)
-        self.assertIn("Off", meta["cell_titles"][0])
-        self.assertIn("Mild", meta["cell_titles"][1])
-        self.assertIn("APG", meta["cell_titles"][2])
-        self.assertIn("Aggressive", meta["cell_titles"][3])
 
     def test_four_level_highres_bbox_reduction(self):
         """Verify None -> Medium Reduction -> High Reduction -> Full Reduction scales down and safely disables tile hooks."""
@@ -446,92 +411,6 @@ class TestUltimateRefiner(unittest.TestCase):
             preview_steps=20,
         )
         self.assertEqual(len(s4), 21)
-
-    def test_xy_grid_benchmark_configs_and_contact_sheet(self):
-        """Verify UltimateRefinerXYGrid runs tier and ablation benchmarks and renders a clean labeled XY Grid tensor."""
-        sdxl_model = MockComfyModelPatcher(is_unet=True)
-        xy_node = UltimateRefinerXYGrid()
-        latent_image = {"samples": torch.randn((1, 4, 32, 32))}
-
-        xy_grid, batch_imgs, report = xy_node.run_xy_benchmark(
-            model=sdxl_model,
-            positive=[],
-            negative=[],
-            vae=None,
-            latent_image=latent_image,
-            target_architecture="SDXL",
-            benchmark_type="Style Tiers: Off vs Low vs Medium vs High vs Ultra",
-            style_family="Anime",
-            intensity_tier="High",
-            highres_bbox_reduction="None",
-            seed=42,
-            steps=20,
-            cfg=6.0,
-        )
-        self.assertEqual(batch_imgs.shape[0], 5)
-        self.assertEqual(xy_grid.ndim, 4)
-        self.assertEqual(xy_grid.shape[0], 1)
-        self.assertEqual(xy_grid.shape[3], 3)
-        self.assertIn("Anime - Ultra", report)
-
-        xy_grid_abl, batch_abl, report_abl = xy_node.run_xy_benchmark(
-            model=sdxl_model,
-            positive=[],
-            negative=[],
-            vae=None,
-            latent_image=latent_image,
-            target_architecture="SDXL",
-            benchmark_type="Subsystem Ablation: Off vs DetailDaemon vs PAG vs FreeU vs All Combined",
-            style_family="Realism",
-            intensity_tier="High",
-            highres_bbox_reduction="None",
-            seed=42,
-            steps=20,
-            cfg=6.0,
-        )
-        self.assertEqual(batch_abl.shape[0], 5)
-        self.assertIn("Detail Daemon Only", report_abl)
-
-    def test_xy_pipeline_source_and_collector_loop(self):
-        """Verify 1-Click Automatic Loop (UltimateRefinerXYSource -> USSP/SEGS -> UltimateRefinerXYCollector)."""
-        sdxl_model = MockComfyModelPatcher(is_unet=True)
-        src_node = UltimateRefinerXYSource()
-        col_node = UltimateRefinerXYCollector()
-
-        self.assertEqual(src_node.OUTPUT_IS_LIST, (True, True, True, True, False))
-        self.assertTrue(col_node.INPUT_IS_LIST)
-
-        base_models, upscale_models, base_sigmas, upscale_sigmas, xy_meta = src_node.generate_xy_models(
-            model=sdxl_model,
-            target_architecture="SDXL",
-            benchmark_type="Highres / BBox Reduction: None vs Medium vs High vs Full",
-            style_family="Anime",
-            intensity_tier="High",
-            upscale_reduction="Medium Reduction",
-            cads_mode="Preset Default",
-            preview_steps=24,
-        )
-        # 4 reduction modes: None, Medium Reduction, High Reduction, Full Reduction
-        self.assertEqual(len(base_models), 4)
-        self.assertEqual(len(upscale_models), 4)
-        self.assertEqual(len(base_sigmas), 4)
-        self.assertEqual(len(upscale_sigmas), 4)
-        self.assertEqual(len(xy_meta["cell_titles"]), 4)
-
-        # Simulate 4 high-res upscaled images coming out of USSP / SEGS one after another
-        ussp_images = [torch.rand((1, 512, 512, 3)) for _ in range(4)]
-        xy_grid, img_batch, report_str = col_node.collect_xy_grid(
-            images=ussp_images,
-            xy_meta=[xy_meta],
-            columns=[0],
-            grid_cell_scale=[0.50],
-        )
-        # Native batch preserves full 512x512 resolution
-        self.assertEqual(tuple(img_batch.shape), (4, 512, 512, 3))
-        # Contact sheet scales each 512x512 cell by 0.50 -> 256x256 per cell across 4 columns
-        self.assertEqual(xy_grid.shape[0], 1)
-        self.assertEqual(xy_grid.shape[3], 3)
-        self.assertIn("Highres / BBox Reduction", report_str)
 
     def test_apg_and_rescale_cfg_math(self):
         """Verify APG orthogonal projection and v-prediction Rescale CFG output sign."""
@@ -666,22 +545,6 @@ class TestUltimateRefiner(unittest.TestCase):
         self.assertTrue(call_counter["fast_flag"])
         self.assertGreater(float(out_mid.mean().item()), 1.0)
 
-        # Verify Creative Variety & Weirdness XY sweep
-        src_node = UltimateRefinerXYSource()
-        b_models, u_models, _, _, xy_meta = src_node.generate_xy_models(
-            model=MockComfyModelPatcher(is_unet=True),
-            target_architecture="SDXL",
-            benchmark_type="Creative Variety & Weirdness: Off vs CADS vs Quirky vs Weird vs Chaos",
-            style_family="Anime",
-            intensity_tier="High",
-            upscale_reduction="Medium Reduction",
-            cads_mode="Preset Default",
-            weirdness_mode="Off",
-            preview_steps=20,
-        )
-        self.assertEqual(len(b_models), 5)
-        self.assertIn("Chaos Scene Mutator", xy_meta["cell_titles"][-1])
-
     def test_color_and_lighting_enhancer_and_freeu_dc_lock(self):
         """Verify Retinex Color & Lighting Enhancer nodes, shadow-detail guard, and 4-channel 3D Latent Relighting."""
         from core.presets import LIGHTING_MODES, apply_lighting_mode_override
@@ -797,20 +660,6 @@ class TestUltimateRefiner(unittest.TestCase):
             self.assertEqual(matched_out.shape, usdu_2mp.shape)
             self.assertGreater(float(matched_out[..., 0].mean()), float(matched_out[..., 2].mean()) + 0.15)
             self.assertIn(cm_m, cm_rep)
-
-        # 4. Verify XY Lighting Modes sweep
-        src_node = UltimateRefinerXYSource()
-        b_models, _, _, _, xy_meta = src_node.generate_xy_models(
-            model=MockComfyModelPatcher(is_unet=True),
-            target_architecture="SDXL",
-            benchmark_type="Lighting Modes: Standard FreeU vs Lock Base Shadows vs Moody Dark vs Midnight vs Bright",
-            style_family="Anime",
-            intensity_tier="High",
-            upscale_reduction="Medium Reduction",
-            preview_steps=20,
-        )
-        self.assertEqual(len(b_models), 5)
-        self.assertIn("Counter FreeU Lift", xy_meta["cell_titles"][1])
 
     def test_5d_dit_latent_support_krea2_turbo_realism_ultra(self):
         """Verify 5D [B, C, T, H, W] DiT latents (Krea 2 Turbo / Cosmos / Wan) run Realism - Ultra without unpacking errors."""
@@ -1290,8 +1139,8 @@ class TestUltimateRefiner(unittest.TestCase):
         embs_early_off = [v for _, v in m_sb.model.diffusion_model.recorded_embs]
         self.assertAlmostEqual(embs_early_off[0], embs_early_off[-1], places=5)
 
-    def test_19_integrated_nodes_and_new_xy_sweeps(self):
-        """Verify integrated DiT FreeU, Spectral 3-Band CFG, Split-Brain Timestep on Simple/Advanced/Universal & XY nodes."""
+    def test_19_integrated_nodes(self):
+        """Verify integrated DiT FreeU, Spectral 3-Band CFG, Split-Brain Timestep on Simple/Advanced nodes."""
         from core.presets import DIT_FREEU_MODES, SPLIT_BRAIN_MODES
 
         # 1. DiT Simple with DiT FreeU + Spectral 3-Band + Split-Brain
@@ -1340,28 +1189,9 @@ class TestUltimateRefiner(unittest.TestCase):
         )
         self.assertIsNone(p_bypass.cfg_function)
 
-        # 4. New XY sweeps
-        src = UltimateRefinerXYSource()
-        for btype, expected_n in (
-            ("Spectral 3-Band CFG Shootout: Off vs Spectral Balanced vs Spectral Strong vs APG vs Rescale", 5),
-            ("Split-Brain Timestep: Off vs Subtle (+0.08) vs Recommended (+0.14) vs Deep (+0.22) vs Reverse (-0.12)", 5),
-            ("DiT / UNet FreeU Modes: Off vs Subtle vs Balanced Pop vs Punchy Contrast", 4),
-        ):
-            b_m, u_m, _, _, meta = src.generate_xy_models(
-                model=MockComfyModelPatcher(is_unet=False),
-                target_architecture="Anima",
-                benchmark_type=btype,
-                style_family="Anime",
-                intensity_tier="Medium",
-                preview_steps=16,
-            )
-            self.assertEqual(len(b_m), expected_n)
-            self.assertEqual(len(u_m), expected_n)
-            self.assertEqual(len(meta["cell_titles"]), expected_n)
-
-    def test_20_all_13_nodes_have_nonempty_tooltips(self):
-        """Verify every required and optional input across all 20 nodes provides a helpful non-empty tooltip."""
-        self.assertEqual(len(NODE_CLASS_MAPPINGS), 20)
+    def test_20_all_17_nodes_have_nonempty_tooltips(self):
+        """Verify every required and optional input across all 17 nodes provides a helpful non-empty tooltip."""
+        self.assertEqual(len(NODE_CLASS_MAPPINGS), 17)
         for node_key, node_cls in NODE_CLASS_MAPPINGS.items():
             input_spec = node_cls.INPUT_TYPES()
             for section in ("required", "optional"):
@@ -1381,24 +1211,9 @@ class TestUltimateRefiner(unittest.TestCase):
                         f"{node_key}.{section}.{field_name} has missing/short tooltip: {tip!r}",
                     )
 
-    def test_21_clean_room_upscaler_and_safe_xy_sweep(self):
-        """Verify Safe Style Tiers XY sweep and THIRD_PARTY_NOTICES.md compliance."""
-        # 1. Safe Style Tiers XY sweep excludes Ultra (Off, Low, Medium, High = 4 cells)
-        src = UltimateRefinerXYSource()
-        b_m, u_m, _, _, meta = src.generate_xy_models(
-            model=MockComfyModelPatcher(is_unet=True),
-            target_architecture="SDXL",
-            benchmark_type="Style Tiers (Safe — No Ultra): Off vs Low vs Medium vs High",
-            style_family="Anime",
-            intensity_tier="Medium",
-            preview_steps=20,
-        )
-        self.assertEqual(len(b_m), 4)
-        self.assertEqual(len(u_m), 4)
-        self.assertEqual(len(meta["cell_titles"]), 4)
-        self.assertTrue(all("Ultra" not in t for t in meta["cell_titles"]))
-
-        # 4. THIRD_PARTY_NOTICES.md contains MIT notices for FreeU and Detail Daemon
+    def test_21_third_party_notices_compliance(self):
+        """Verify THIRD_PARTY_NOTICES.md compliance."""
+        # THIRD_PARTY_NOTICES.md contains MIT notices for FreeU and Detail Daemon
         notices_path = os.path.join(os.path.dirname(os.path.dirname(__file__)), "THIRD_PARTY_NOTICES.md")
         self.assertTrue(os.path.isfile(notices_path))
         with open(notices_path, "r", encoding="utf-8") as fh:
@@ -1407,7 +1222,7 @@ class TestUltimateRefiner(unittest.TestCase):
             self.assertIn(author, notices_txt)
 
     def test_22_example_workflows_valid_native_and_refiner_only(self):
-        """Verify all 3 example workflows + screenshots use only built-in ComfyUI + Ultimate Refiner nodes and pass schema checks."""
+        """Verify example workflows + screenshots use only built-in ComfyUI + Ultimate Refiner nodes and pass schema checks."""
         import json
 
         repo_root = os.path.dirname(os.path.dirname(__file__))
@@ -1433,13 +1248,12 @@ class TestUltimateRefiner(unittest.TestCase):
         }
         core_io_types = {
             "MODEL", "CLIP", "VAE", "CONDITIONING", "LATENT", "IMAGE", "MASK",
-            "UPSCALE_MODEL", "SAMPLER", "SIGMAS", "XY_REFINER_META", "LORA_STACK",
+            "UPSCALE_MODEL", "SAMPLER", "SIGMAS", "LORA_STACK",
         }
 
         wf_names = [
             "1_SDXL_Simple_and_Hybrid_Highres_Fix",
             "2_DiT_Simple_and_Hybrid_Highres_Fix",
-            "3_XY_Benchmark_Model_Tester",
         ]
 
         for name in wf_names:
@@ -1814,10 +1628,10 @@ class TestUltimateRefiner(unittest.TestCase):
             for pat in forbidden_patterns:
                 self.assertIsNone(pat.search(txt), f"Forbidden pattern {pat.pattern!r} matched in {fpath}")
 
-        # 3. Verify all 6 workflow JSONs have matching .jpg template cards
+        # 3. Verify all 5 workflow JSONs have matching .jpg template cards
         wf_dir = os.path.join(repo_root, "example_workflows")
         wf_jsons = sorted(f for f in os.listdir(wf_dir) if f.endswith(".json"))
-        self.assertEqual(len(wf_jsons), 6)
+        self.assertEqual(len(wf_jsons), 5)
         for jf in wf_jsons:
             thumb = os.path.join(wf_dir, jf[:-5] + ".jpg")
             self.assertTrue(os.path.isfile(thumb), f"Missing workflow thumbnail: {thumb}")
@@ -1884,11 +1698,11 @@ class TestUltimateRefiner(unittest.TestCase):
                     return web.json_response(
                         {
                             mod_name: [
-                                "4_SDXL_Regional_Prompter_Double_Highres_Fix",
+                                "3_SDXL_Regional_Prompter_Double_Highres_Fix",
                                 "2_DiT_Simple_and_Hybrid_Highres_Fix",
-                                "3_XY_Benchmark_Model_Tester",
-                                "5_DiT_Regional_Prompter_Highres_Fix",
+                                "4_DiT_Regional_Prompter_Highres_Fix",
                                 "1_SDXL_Simple_and_Hybrid_Highres_Fix",
+                                "5_Kromoss_MOSS_Native_BBox_Regional_Studio",
                             ],
                             "other_node": ["z_wf", "a_wf"],
                         }
@@ -1924,9 +1738,9 @@ class TestUltimateRefiner(unittest.TestCase):
                         [
                             "1_SDXL_Simple_and_Hybrid_Highres_Fix",
                             "2_DiT_Simple_and_Hybrid_Highres_Fix",
-                            "3_XY_Benchmark_Model_Tester",
-                            "4_SDXL_Regional_Prompter_Double_Highres_Fix",
-                            "5_DiT_Regional_Prompter_Highres_Fix",
+                            "3_SDXL_Regional_Prompter_Double_Highres_Fix",
+                            "4_DiT_Regional_Prompter_Highres_Fix",
+                            "5_Kromoss_MOSS_Native_BBox_Regional_Studio",
                         ],
                     )
                     self.assertEqual(parsed["other_node"], ["z_wf", "a_wf"])

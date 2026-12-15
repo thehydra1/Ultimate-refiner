@@ -14,8 +14,7 @@ This guide walks through **Hydra's Refiner Nodes (`Ultimate Refiner`)** in plain
 4. [Upscaling Without Seams or Ghosting (`Highres Fix (Hybrid)`)](#4-upscaling-without-seams-or-ghosting-highres-fix-hybrid)
 5. [Multi-Character Scenes & Isolated LoRAs (`Regional Prompter Studio`)](#5-multi-character-scenes--isolated-loras-regional-prompter-studio)
 6. [10 ms Final Polish & Palette Restoration (`Color & Lighting`)](#6-10-ms-final-polish--palette-restoration-color--lighting)
-7. [Testing Any Checkpoint in 1 Click (`XY Benchmark` Nodes)](#7-testing-any-checkpoint-in-1-click-xy-benchmark-nodes)
-8. [Troubleshooting & Common Mistakes Cheat Sheet](#8-troubleshooting--common-mistakes-cheat-sheet)
+7. [Troubleshooting & Common Mistakes Cheat Sheet](#7-troubleshooting--common-mistakes-cheat-sheet)
 
 ---
 
@@ -30,9 +29,9 @@ You do **not** need to build graphs from scratch. After installing `Ultimate Ref
 | :--- | :--- | :--- |
 | **Single-subject or standard SDXL scene** *(Illustrious, NoobAI, Pony, Anthro, Photoreal)* + crisp 1.5×–2.5× upscale | **[`1_SDXL_Simple_and_Hybrid_Highres_Fix.json`](example_workflows/1_SDXL_Simple_and_Hybrid_Highres_Fix.json)** | `LoRA Stacker` → `Smart Loader` → `SDXL (Simple)` → `Highres Fix (Hybrid)` → `Color & Lighting` |
 | **Flow-Matching DiT scene** *(Krea 2, Flux 1/2, Qwen-Image, Anima, Lumina 2, SD3.5, Wan)* + DiT upscale | **[`2_DiT_Simple_and_Hybrid_Highres_Fix.json`](example_workflows/2_DiT_Simple_and_Hybrid_Highres_Fix.json)** | `Smart Loader (DiT)` → `DiT (Simple)` → `DiT Highres Fix (Hybrid)` → `Color & Lighting` |
-| **Test which Refiner preset suits a new checkpoint** on one seed-locked contact sheet | **[`3_XY_Benchmark_Model_Tester.json`](example_workflows/3_XY_Benchmark_Model_Tester.json)** | `Smart Loader` → `XY Grid Benchmark` *(4-panel preset comparison out of the box)* |
-| **2+ characters, mixed species, or separate character LoRAs on SDXL** + 2× upscale | **[`4_SDXL_Regional_Prompter_Double_Highres_Fix.json`](example_workflows/4_SDXL_Regional_Prompter_Double_Highres_Fix.json)** | `Regional Prompter (Studio)` → `SDXL (Simple)` → `Highres Fix (Hybrid)` |
-| **2+ characters or spatial layout control on Flow-Matching DiTs** *(Krea 2, Flux, Qwen, Anima)* | **[`5_DiT_Regional_Prompter_Highres_Fix.json`](example_workflows/5_DiT_Regional_Prompter_Highres_Fix.json)** | `DiT Regional Prompter (Studio)` → `DiT (Simple)` → `DiT Highres Fix (Hybrid)` |
+| **2+ characters, mixed species, or separate character LoRAs on SDXL** + 2× upscale | **[`3_SDXL_Regional_Prompter_Double_Highres_Fix.json`](example_workflows/3_SDXL_Regional_Prompter_Double_Highres_Fix.json)** | `Regional Prompter (Studio)` → `SDXL (Simple)` → `Highres Fix (Hybrid)` |
+| **2+ characters or spatial layout control on Flow-Matching DiTs** *(Krea 2, Flux, Qwen, Anima)* | **[`4_DiT_Regional_Prompter_Highres_Fix.json`](example_workflows/4_DiT_Regional_Prompter_Highres_Fix.json)** | `DiT Regional Prompter (Studio)` → `DiT (Simple)` → `DiT Highres Fix (Hybrid)` |
+| **Kromoss / MOSS-Image native BBox layout, literal text, & `@artist` embeddings** *(8-Step Turbo defaults)* | **[`5_Kromoss_MOSS_Native_BBox_Regional_Studio.json`](example_workflows/5_Kromoss_MOSS_Native_BBox_Regional_Studio.json)** | `LoRA Stacker (OPD Turbo)` → `Smart Loader (DiT)` → `MOSS Prompt Enhancer` → `DiT Regional Prompter (Studio)` → `Kromoss Artist Embeddings` |
 
 > [!TIP]
 > **First-Run Checklist on Any Template:**
@@ -208,19 +207,7 @@ Running high-denoise upscales or FreeU can subtly lift midtones or shift shadow 
 
 ---
 
-## 7. Testing Any Checkpoint in 1 Click (`XY Benchmark` Nodes)
-
-Every SDXL merge and DiT model responds slightly differently to guidance and schedule steering. Before settling on a daily preset for a new checkpoint:
-
-1. Open Template **`3_XY_Benchmark_Model_Tester.json`** (`Workflow → Browse Templates → Ultimate Refiner`).
-2. Select your checkpoint (or switch `Smart Loader` to DiT mode) and enter a representative prompt.
-3. Leave `benchmark_type` on its default **`Style Tiers (Safe — No Ultra): Off vs Low vs Medium vs High`** and click **Run**.
-4. **`Ultimate Refiner - XY Grid Benchmark`** automatically runs all 4 configurations on the **exact same locked seed** and outputs a labeled **`XY_GRID_IMAGE`** contact sheet, full-resolution **`IMAGE_BATCH`**, and timing/parameter **`BENCHMARK_REPORT`**.
-5. **Testing Multi-Node Pipelines (`XY Pipeline Source` + `XY Grid Collector`):** If you want to XY-test an entire multi-stage graph (such as Base Pass + `Highres Fix (Hybrid)` or `FaceDetailer`), place **`XY Pipeline Source`** before your `KSampler` and **`XY Grid Collector`** at the end—ComfyUI automatically loops through every sweep cell and stitches the finished upscales into one labeled comparison sheet.
-
----
-
-## 8. Troubleshooting & Common Mistakes Cheat Sheet
+## 7. Troubleshooting & Common Mistakes Cheat Sheet
 
 | What You See | Why It Happened | Quick Fix |
 | :--- | :--- | :--- |

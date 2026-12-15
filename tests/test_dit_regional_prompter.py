@@ -589,9 +589,9 @@ class TestDiTRegionalPrompter(unittest.TestCase):
         self.assertEqual(m_tensor.ndim, 4)
         self.assertEqual(tuple(m_tensor.shape), (1, 1, 64, 64))
 
-    def test_07_workflow_5_dit_regional_schema_valid(self):
-        wf_path = os.path.join(ROOT_DIR, "example_workflows", "5_DiT_Regional_Prompter_Highres_Fix.json")
-        self.assertTrue(os.path.isfile(wf_path), f"Missing Workflow 5 JSON: {wf_path}")
+    def test_07_workflow_4_dit_regional_schema_valid(self):
+        wf_path = os.path.join(ROOT_DIR, "example_workflows", "4_DiT_Regional_Prompter_Highres_Fix.json")
+        self.assertTrue(os.path.isfile(wf_path), f"Missing Workflow 4 JSON: {wf_path}")
         with open(wf_path, "r", encoding="utf-8") as fh:
             wf = json.load(fh)
 
