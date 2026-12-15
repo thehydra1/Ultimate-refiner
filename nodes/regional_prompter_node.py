@@ -58,6 +58,7 @@ try:
     )
     from ..core.moss_layout import moss_draft_or_compiled_to_studio_state
     from ..core.regional_syntax import compose_region_masks, filter_active_regions
+    from .smart_loader_node import _list_folder_with_gguf, _load_clip_smart, _load_unet_smart
 except ImportError:
     from core.regional_syntax import (
         ASPECT_RATIO_PRESETS,
@@ -83,6 +84,7 @@ except ImportError:
         resolve_dit_latent_spec,
     )
     from core.moss_layout import moss_draft_or_compiled_to_studio_state
+    from nodes.smart_loader_node import _list_folder_with_gguf, _load_clip_smart, _load_unet_smart
 
 CATEGORY_NAME = "Hydra's Refiner Nodes"
 
@@ -735,20 +737,12 @@ _DIT_FALLBACK_CLIP_TYPES = [
 
 
 def _list_available_diffusion_models() -> List[str]:
-    try:
-        import folder_paths
-        return [DIT_UNET_USE_WIRED] + sorted(folder_paths.get_filename_list("diffusion_models"))
-    except Exception:
-        return [DIT_UNET_USE_WIRED]
+    return [DIT_UNET_USE_WIRED] + _list_folder_with_gguf("diffusion_models", "unet_gguf")
 
 
 def _list_available_text_encoders(include_wired: bool = True) -> List[str]:
     prefix = [DIT_CLIP_USE_WIRED] if include_wired else ["None"]
-    try:
-        import folder_paths
-        return prefix + sorted(folder_paths.get_filename_list("text_encoders"))
-    except Exception:
-        return prefix
+    return prefix + _list_folder_with_gguf("text_encoders", "clip_gguf")
 
 
 def _list_available_dit_vaes() -> List[str]:
@@ -771,7 +765,8 @@ def _list_available_clip_types() -> List[str]:
 
 
 def _load_dit_unet_cached(unet_name: str, weight_dtype: str = "default"):
-    key = (str(unet_name), str(weight_dtype))
+    eff_dt = "gguf" if str(unet_name or "").lower().endswith(".gguf") else str(weight_dtype)
+    key = (str(unet_name), eff_dt)
     if _DIT_UNET_CACHE["key"] == key and _DIT_UNET_CACHE["model"] is not None:
         m = _DIT_UNET_CACHE["model"]
         return m.clone() if hasattr(m, "clone") else m
@@ -781,15 +776,16 @@ def _load_dit_unet_cached(unet_name: str, weight_dtype: str = "default"):
     if torch.cuda.is_available():
         torch.cuda.empty_cache()
 
-    import nodes as comfy_nodes
-    base_m = comfy_nodes.UNETLoader().load_unet(unet_name, weight_dtype)[0]
+    base_m = _load_unet_smart(unet_name, weight_dtype)
     _DIT_UNET_CACHE.update({"key": key, "model": base_m})
     return base_m.clone() if hasattr(base_m, "clone") else base_m
 
 
 def _load_dit_clip_cached(clip_name: str, clip_name_2: str = "None", clip_type: str = "qwen_image"):
     use_dual = bool(clip_name_2 and clip_name_2 not in ("None", DIT_CLIP_USE_WIRED))
-    key = (str(clip_name), str(clip_name_2) if use_dual else "None", str(clip_type))
+    eff_c2 = str(clip_name_2) if use_dual else "None"
+    is_gguf = str(clip_name or "").lower().endswith(".gguf") or (use_dual and eff_c2.lower().endswith(".gguf"))
+    key = (str(clip_name), eff_c2, str(clip_type), "gguf" if is_gguf else "std")
     if _DIT_CLIP_CACHE["key"] == key and _DIT_CLIP_CACHE["clip"] is not None:
         c = _DIT_CLIP_CACHE["clip"]
         return c.clone() if hasattr(c, "clone") else c
@@ -799,13 +795,7 @@ def _load_dit_clip_cached(clip_name: str, clip_name_2: str = "None", clip_type: 
     if torch.cuda.is_available():
         torch.cuda.empty_cache()
 
-    import nodes as comfy_nodes
-    if use_dual:
-        dual_types = comfy_nodes.DualCLIPLoader.INPUT_TYPES()["required"]["type"][0]
-        eff_type = clip_type if clip_type in dual_types else ("flux" if "flux" in dual_types else dual_types[0])
-        base_c = comfy_nodes.DualCLIPLoader().load_clip(clip_name, clip_name_2, eff_type)[0]
-    else:
-        base_c = comfy_nodes.CLIPLoader().load_clip(clip_name, clip_type)[0]
+    base_c = _load_clip_smart(clip_name, eff_c2, clip_type)
     _DIT_CLIP_CACHE.update({"key": key, "clip": base_c})
     return base_c.clone() if hasattr(base_c, "clone") else base_c
 

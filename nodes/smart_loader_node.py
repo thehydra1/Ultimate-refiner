@@ -529,24 +529,81 @@ def _get_checkpoint_choices() -> List[str]:
         return ["None"]
 
 
-def _get_diffusion_model_choices() -> List[str]:
+def _list_folder_with_gguf(primary_key: str, gguf_key: str) -> List[str]:
+    """Lists models from `primary_key` plus `.gguf` files from `gguf_key` (ComfyUI-GGUF) if available."""
+    items: List[str] = []
     try:
         import folder_paths  # type: ignore
 
-        items = sorted(folder_paths.get_filename_list("diffusion_models"))
-        return ["None"] + items if items else ["None"]
+        items.extend(folder_paths.get_filename_list(primary_key))
+        fmap = getattr(folder_paths, "folder_names_and_paths", {})
+        if gguf_key in fmap:
+            items.extend(folder_paths.get_filename_list(gguf_key))
+        else:
+            for root_dir in folder_paths.get_folder_paths(primary_key):
+                if not os.path.isdir(root_dir):
+                    continue
+                for r, _dirs, files in os.walk(root_dir):
+                    for fn in files:
+                        if fn.lower().endswith(".gguf"):
+                            items.append(os.path.relpath(os.path.join(r, fn), root_dir))
     except Exception:
-        return ["None"]
+        pass
+    return sorted(set(items))
+
+
+def _load_unet_smart(unet_name: str, weight_dtype: str = "default") -> Any:
+    """Loads `.safetensors`/`.pt` diffusion models via `UNETLoader` or `.gguf` via `ComfyUI-GGUF`."""
+    import nodes as comfy_nodes  # type: ignore
+
+    if str(unet_name or "").lower().endswith(".gguf"):
+        gguf_cls = getattr(comfy_nodes, "NODE_CLASS_MAPPINGS", {}).get("UnetLoaderGGUF")
+        if gguf_cls is None:
+            raise RuntimeError(
+                "Loading .gguf diffusion models requires ComfyUI-GGUF (`UnetLoaderGGUF`) to be installed."
+            )
+        return gguf_cls().load_unet(unet_name)[0]
+    return comfy_nodes.UNETLoader().load_unet(unet_name, weight_dtype)[0]
+
+
+def _load_clip_smart(clip_name: str, clip_name_2: str = "None", clip_type: str = "qwen_image") -> Any:
+    """Loads single or dual CLIP text encoders (`.safetensors` or `.gguf` via `ComfyUI-GGUF`)."""
+    import nodes as comfy_nodes  # type: ignore
+
+    use_dual = bool(clip_name_2 and clip_name_2 not in ("None",))
+    is_gguf = str(clip_name or "").lower().endswith(".gguf") or (
+        use_dual and str(clip_name_2 or "").lower().endswith(".gguf")
+    )
+    if use_dual:
+        dual_types = comfy_nodes.DualCLIPLoader.INPUT_TYPES()["required"]["type"][0]
+        eff_dual_type = clip_type if clip_type in dual_types else ("flux" if "flux" in dual_types else dual_types[0])
+        if is_gguf:
+            gguf_cls = getattr(comfy_nodes, "NODE_CLASS_MAPPINGS", {}).get("DualCLIPLoaderGGUF")
+            if gguf_cls is None:
+                raise RuntimeError(
+                    "Loading .gguf text encoders requires ComfyUI-GGUF (`DualCLIPLoaderGGUF`) to be installed."
+                )
+            return gguf_cls().load_clip(clip_name, clip_name_2, eff_dual_type)[0]
+        return comfy_nodes.DualCLIPLoader().load_clip(clip_name, clip_name_2, eff_dual_type)[0]
+
+    if is_gguf:
+        gguf_cls = getattr(comfy_nodes, "NODE_CLASS_MAPPINGS", {}).get("CLIPLoaderGGUF")
+        if gguf_cls is None:
+            raise RuntimeError(
+                "Loading .gguf text encoders requires ComfyUI-GGUF (`CLIPLoaderGGUF`) to be installed."
+            )
+        return gguf_cls().load_clip(clip_name, clip_type)[0]
+    return comfy_nodes.CLIPLoader().load_clip(clip_name, clip_type)[0]
+
+
+def _get_diffusion_model_choices() -> List[str]:
+    items = _list_folder_with_gguf("diffusion_models", "unet_gguf")
+    return ["None"] + items if items else ["None"]
 
 
 def _get_text_encoder_choices() -> List[str]:
-    try:
-        import folder_paths  # type: ignore
-
-        items = sorted(folder_paths.get_filename_list("text_encoders"))
-        return ["None"] + items if items else ["None"]
-    except Exception:
-        return ["None"]
+    items = _list_folder_with_gguf("text_encoders", "clip_gguf")
+    return ["None"] + items if items else ["None"]
 
 
 def _get_vae_choices() -> List[str]:
@@ -797,21 +854,21 @@ class UltimateRefinerSmartLoader:
                     _get_diffusion_model_choices(),
                     {
                         "default": "None",
-                        "tooltip": "Diffusion model / UNET file for DiT models (Anima, Flux, Qwen, Krea 2, etc.).",
+                        "tooltip": "Diffusion model / UNET file for DiT models (.safetensors, INT8/NVFP4, or .gguf via ComfyUI-GGUF).",
                     },
                 ),
                 "weight_dtype": (
                     WEIGHT_DTYPES,
                     {
                         "default": "default",
-                        "tooltip": "Precision for DiT diffusion model loading (default, fp8_e4m3fn, fp8_e4m3fn_fast, fp8_e5m2).",
+                        "tooltip": "Precision for DiT diffusion model loading (default keeps BF16/INT/NVFP4/GGUF native weights; or cast BF16 -> FP8).",
                     },
                 ),
                 "clip_name": (
                     _get_text_encoder_choices(),
                     {
                         "default": "None",
-                        "tooltip": "Primary text encoder / CLIP file for DiT models (e.g. Qwen 3 0.6B for Anima, T5/CLIP-L for Flux).",
+                        "tooltip": "Primary text encoder / CLIP file for DiT models (.safetensors or .gguf via ComfyUI-GGUF).",
                     },
                 ),
                 "clip_name_2": (
@@ -1016,12 +1073,11 @@ class UltimateRefinerSmartLoader:
                 if _unet_loader_fn is not None:
                     model = _unet_loader_fn(unet_name, weight_dtype)
                 else:
-                    import nodes as comfy_nodes  # type: ignore
-
+                    eff_dt = "gguf" if str(unet_name or "").lower().endswith(".gguf") else str(weight_dtype)
                     model = _get_cached_unet(
                         unet_name,
-                        weight_dtype,
-                        lambda name, dt: comfy_nodes.UNETLoader().load_unet(name, dt)[0],
+                        eff_dt,
+                        _load_unet_smart,
                     )
 
             if clip is None:
@@ -1032,23 +1088,19 @@ class UltimateRefinerSmartLoader:
                     if _dual_clip_loader_fn is not None:
                         clip = _dual_clip_loader_fn(clip_name, clip_name_2, clip_type)
                     else:
-                        import nodes as comfy_nodes  # type: ignore
-
-                        dual_types = comfy_nodes.DualCLIPLoader.INPUT_TYPES()["required"]["type"][0]
-                        eff_dual_type = clip_type if clip_type in dual_types else ("flux" if "flux" in dual_types else dual_types[0])
+                        is_gguf = str(clip_name or "").lower().endswith(".gguf") or str(clip_name_2 or "").lower().endswith(".gguf")
                         clip = _get_cached_clip(
-                            ("dual_clip", str(clip_name), str(clip_name_2), str(eff_dual_type)),
-                            lambda: comfy_nodes.DualCLIPLoader().load_clip(clip_name, clip_name_2, eff_dual_type)[0],
+                            ("dual_clip", str(clip_name), str(clip_name_2), str(clip_type), "gguf" if is_gguf else "std"),
+                            lambda: _load_clip_smart(clip_name, clip_name_2, clip_type),
                         )
                 else:
                     if _clip_loader_fn is not None:
                         clip = _clip_loader_fn(clip_name, clip_type)
                     else:
-                        import nodes as comfy_nodes  # type: ignore
-
+                        is_gguf = str(clip_name or "").lower().endswith(".gguf")
                         clip = _get_cached_clip(
-                            ("clip", str(clip_name), str(clip_type)),
-                            lambda: comfy_nodes.CLIPLoader().load_clip(clip_name, clip_type)[0],
+                            ("clip", str(clip_name), str(clip_type), "gguf" if is_gguf else "std"),
+                            lambda: _load_clip_smart(clip_name, "None", clip_type),
                         )
 
             if vae is None:

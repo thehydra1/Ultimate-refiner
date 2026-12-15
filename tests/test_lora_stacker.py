@@ -537,6 +537,105 @@ class TestLoraStackerAndSmartLoader(unittest.TestCase):
         )
         self.assertEqual(compile_calls, [])
 
+    def test_10_gguf_autoscan_and_dispatch(self):
+        import sys
+        import types
+        from nodes.smart_loader_node import _list_folder_with_gguf, _load_clip_smart, _load_unet_smart
+
+        calls = []
+
+        class _FakeFolderPaths:
+            folder_names_and_paths = {
+                "diffusion_models": ([], {".safetensors"}),
+                "unet_gguf": ([], {".gguf"}),
+                "text_encoders": ([], {".safetensors"}),
+                "clip_gguf": ([], {".gguf"}),
+            }
+
+            @staticmethod
+            def get_filename_list(key):
+                return {
+                    "diffusion_models": ["kromoss_bf16.safetensors"],
+                    "unet_gguf": ["kromoss-Q8_0.gguf"],
+                    "text_encoders": ["qwen3.5_9b.safetensors"],
+                    "clip_gguf": ["qwen3.5-Q8_0.gguf"],
+                }.get(key, [])
+
+        class _FakeUNETLoader:
+            def load_unet(self, name, dt):
+                calls.append(("std_unet", name, dt))
+                return (f"STD_UNET:{name}:{dt}",)
+
+        class _FakeUnetGGUF:
+            def load_unet(self, name):
+                calls.append(("gguf_unet", name))
+                return (f"GGUF_UNET:{name}",)
+
+        class _FakeCLIPLoader:
+            def load_clip(self, name, ctype):
+                calls.append(("std_clip", name, ctype))
+                return (f"STD_CLIP:{name}:{ctype}",)
+
+        class _FakeDualCLIPLoader:
+            @classmethod
+            def INPUT_TYPES(cls):
+                return {"required": {"type": (["flux", "sd3"],)}}
+
+            def load_clip(self, c1, c2, ctype):
+                calls.append(("std_dual_clip", c1, c2, ctype))
+                return (f"STD_DUAL:{c1}+{c2}:{ctype}",)
+
+        class _FakeCLIPGGUF:
+            def load_clip(self, name, ctype):
+                calls.append(("gguf_clip", name, ctype))
+                return (f"GGUF_CLIP:{name}:{ctype}",)
+
+        class _FakeDualCLIPGGUF:
+            def load_clip(self, c1, c2, ctype):
+                calls.append(("gguf_dual_clip", c1, c2, ctype))
+                return (f"GGUF_DUAL:{c1}+{c2}:{ctype}",)
+
+        fake_nodes = types.ModuleType("nodes")
+        fake_nodes.UNETLoader = _FakeUNETLoader
+        fake_nodes.CLIPLoader = _FakeCLIPLoader
+        fake_nodes.DualCLIPLoader = _FakeDualCLIPLoader
+        fake_nodes.NODE_CLASS_MAPPINGS = {
+            "UnetLoaderGGUF": _FakeUnetGGUF,
+            "CLIPLoaderGGUF": _FakeCLIPGGUF,
+            "DualCLIPLoaderGGUF": _FakeDualCLIPGGUF,
+        }
+
+        prev_fp = sys.modules.get("folder_paths")
+        prev_nodes = sys.modules.get("nodes")
+        sys.modules["folder_paths"] = _FakeFolderPaths
+        sys.modules["nodes"] = fake_nodes
+        try:
+            self.assertEqual(
+                _list_folder_with_gguf("diffusion_models", "unet_gguf"),
+                ["kromoss-Q8_0.gguf", "kromoss_bf16.safetensors"],
+            )
+            self.assertEqual(
+                _list_folder_with_gguf("text_encoders", "clip_gguf"),
+                ["qwen3.5-Q8_0.gguf", "qwen3.5_9b.safetensors"],
+            )
+            self.assertEqual(_load_unet_smart("kromoss-Q8_0.gguf", "fp8_e4m3fn"), "GGUF_UNET:kromoss-Q8_0.gguf")
+            self.assertEqual(_load_unet_smart("kromoss_bf16.safetensors", "fp8_e4m3fn"), "STD_UNET:kromoss_bf16.safetensors:fp8_e4m3fn")
+            self.assertEqual(_load_clip_smart("qwen3.5-Q8_0.gguf", "None", "moss_image"), "GGUF_CLIP:qwen3.5-Q8_0.gguf:moss_image")
+            self.assertEqual(_load_clip_smart("qwen3.5-Q8_0.gguf", "t5.safetensors", "flux"), "GGUF_DUAL:qwen3.5-Q8_0.gguf+t5.safetensors:flux")
+
+            fake_nodes.NODE_CLASS_MAPPINGS.clear()
+            with self.assertRaises(RuntimeError):
+                _load_unet_smart("kromoss-Q8_0.gguf", "default")
+        finally:
+            if prev_fp is None:
+                sys.modules.pop("folder_paths", None)
+            else:
+                sys.modules["folder_paths"] = prev_fp
+            if prev_nodes is None:
+                sys.modules.pop("nodes", None)
+            else:
+                sys.modules["nodes"] = prev_nodes
+
 
 if __name__ == "__main__":
     unittest.main()
