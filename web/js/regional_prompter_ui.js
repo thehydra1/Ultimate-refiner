@@ -77,8 +77,8 @@ const BUILTIN_TEMPLATES = {
     ],
     "Two Subjects + Background (Cutout)": [
         { name: "Background", shape: "rect", rect: { x: 0.0, y: 0.0, w: 1.0, h: 1.0 }, cutout: false, feather: 0.04 },
-        { name: "Left Character", shape: "rect", rect: { x: 0.06, y: 0.14, w: 0.41, h: 0.82 }, cutout: true, feather: 0.07 },
-        { name: "Right Character", shape: "rect", rect: { x: 0.53, y: 0.14, w: 0.41, h: 0.82 }, cutout: true, feather: 0.07 },
+        { name: "Left Character", shape: "rect", rect: { x: 0.06, y: 0.14, w: 0.41, h: 0.82 }, cutout: true, feather: 0.07, moss_label: "character" },
+        { name: "Right Character", shape: "rect", rect: { x: 0.53, y: 0.14, w: 0.41, h: 0.82 }, cutout: true, feather: 0.07, moss_label: "character" },
     ],
     "Golden Ratio (Left Focus)": [
         { name: "Main Focus (Left)", shape: "rect", rect: { x: 0.0, y: 0.0, w: 0.618, h: 1.0 }, cutout: false },
@@ -124,7 +124,7 @@ function makeRegion(idx, overrides = {}) {
         loras: Array.isArray(overrides.loras) ? deepClone(overrides.loras) : [],
         moss_label: ["character", "object", "text"].includes(String(overrides.moss_label || "").toLowerCase())
             ? String(overrides.moss_label).toLowerCase()
-            : "character",
+            : "object",
         moss_text: overrides.moss_text || "",
         moss_tags: Array.isArray(overrides.moss_tags) ? [...overrides.moss_tags] : [],
         moss_palette: Array.isArray(overrides.moss_palette) ? [...overrides.moss_palette] : [],
@@ -192,7 +192,7 @@ function exportStateToMossDraftJS(state) {
     const active = getActiveRegions(state.regions || []);
     const items = [];
     for (const reg of active) {
-        const lbl = ["character", "object", "text"].includes(reg.moss_label) ? reg.moss_label : "character";
+        const lbl = ["character", "object", "text"].includes(reg.moss_label) ? reg.moss_label : "object";
         let cap = (reg.positive || "").trim();
         let lit = (reg.moss_text || "").trim();
         if (lbl === "text") {
@@ -995,14 +995,15 @@ function renderRegionalCanvas(canvas, state, opts = {}) {
             const [cx, cy] = getRegionCentroid(reg, w, h);
             let tag = compact ? `R${idx + 1}` : `R${idx + 1}: ${reg.name}${reg.cutout ? " ✂" : ""}`;
             if (isDitStudio) {
-                const lblShort = reg.moss_label === "text" ? "TXT" : reg.moss_label === "object" ? "OBJ" : "CHAR";
                 if (compact) {
-                    tag = `R${idx + 1}·${lblShort}`;
+                    tag = reg.moss_label === "text" ? `R${idx + 1}·TXT` : reg.moss_label === "character" ? `R${idx + 1}·CHAR` : `R${idx + 1}`;
                 } else if (reg.moss_label === "text" && reg.moss_text) {
                     const q = reg.moss_text.replace(/\s+/g, " ").trim().slice(0, 18);
                     tag = `R${idx + 1} [TXT] "${q}${reg.moss_text.length > 18 ? "…" : ""}"`;
+                } else if (reg.moss_label === "character") {
+                    tag = `R${idx + 1} [CHAR]: ${reg.name}${reg.cutout ? " ✂" : ""}`;
                 } else {
-                    tag = `R${idx + 1} [${lblShort}]: ${reg.name}${reg.cutout ? " ✂" : ""}`;
+                    tag = `R${idx + 1}: ${reg.name}${reg.cutout ? " ✂" : ""}`;
                 }
             }
             ctx.save();
@@ -2453,10 +2454,10 @@ function openRegionalStudioModal(initialState, initialRefUrl, onCommit, isDitStu
                 const lblWrap = document.createElement("div"); lblWrap.className = "ur-field";
                 lblWrap.innerHTML = `<span class="ur-sublabel">MOSS / Kromoss Item Label</span>`;
                 const lblSel = document.createElement("select"); lblSel.className = "ur-select";
-                [["character", "character (Subject)"], ["object", "object (Prop / Scene)"], ["text", "text (Exact Copy)"]].forEach(([v, l]) => {
+                [["object", "object (Default / General / Prop)"], ["character", "character (Person / Creature)"], ["text", "text (Exact Copy)"]].forEach(([v, l]) => {
                     const o = document.createElement("option"); o.value = v; o.textContent = l; lblSel.appendChild(o);
                 });
-                lblSel.value = reg.moss_label || "character";
+                lblSel.value = reg.moss_label || "object";
                 lblSel.onchange = () => {
                     pushUndo();
                     reg.moss_label = lblSel.value;
@@ -3297,7 +3298,7 @@ function attachInlineStudioWidget(node) {
                 ...item,
                 positive: old[i]?.positive || "",
                 negative: old[i]?.negative || "",
-                moss_label: old[i]?.moss_label || item.moss_label || "character",
+                moss_label: old[i]?.moss_label || item.moss_label || "object",
                 moss_text: old[i]?.moss_text || "",
             }));
             if (isDitStudioNode) {

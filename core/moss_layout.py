@@ -469,9 +469,9 @@ def studio_state_to_moss_draft(
     items: List[Dict[str, Any]] = []
     for idx, reg in enumerate(regions_to_use):
         pos_txt = str(reg.get("positive") or "").strip()
-        lbl = str(reg.get("moss_label") or "character").strip().lower()
+        lbl = str(reg.get("moss_label") or "object").strip().lower()
         if lbl not in MOSS_ALLOWED_LABELS:
-            lbl = "character"
+            lbl = "object"
         lit_text = str(reg.get("moss_text") or "").strip()
 
         if lbl == "text":

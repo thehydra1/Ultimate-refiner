@@ -77,7 +77,7 @@ DEFAULT_REGION: Dict[str, Any] = {
     "cutout": False,
     "lora_strength": 1.0,
     "loras": [],
-    "moss_label": "character",  # "character" | "object" | "text"
+    "moss_label": "object",  # "object" | "character" | "text"
     "moss_text": "",
     "moss_tags": [],
     "moss_palette": [],
@@ -239,9 +239,9 @@ def sanitize_region(raw: Dict[str, Any], idx: int = 0) -> Dict[str, Any]:
     out["cutout"] = bool(out.get("cutout", False))
     out["lora_strength"] = float(max(0.0, min(3.0, float(out.get("lora_strength", 1.0)))))
     out["loras"] = sanitize_lora_list(out.get("loras"))
-    moss_lbl = str(out.get("moss_label") or "character").strip().lower()
+    moss_lbl = str(out.get("moss_label") or "object").strip().lower()
     if moss_lbl not in ("character", "object", "text"):
-        moss_lbl = "character"
+        moss_lbl = "object"
     out["moss_label"] = moss_lbl
     out["moss_text"] = str(out.get("moss_text") or "")
     out["moss_tags"] = [str(s).strip() for s in (out.get("moss_tags") or []) if str(s).strip()] if isinstance(out.get("moss_tags"), list) else []
