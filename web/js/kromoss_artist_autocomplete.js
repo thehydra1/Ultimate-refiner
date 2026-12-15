@@ -108,6 +108,7 @@ function attachKromossArtistAutocomplete(node, attempt = 0) {
     }
 
     node._urKromossArtistACAttached = true;
+    ta.dataset.urSkipTagAc = "1";
 
     let debounceTimer = null;
     let pollTimer = null;

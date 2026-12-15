@@ -125,3 +125,20 @@ def test_repo_bundles_no_csv_and_gitignores_user_data():
         for root, _, files in os.walk(sub_dir):
             for fname in files:
                 assert not fname.lower().endswith(".csv"), f"Unexpected bundled CSV: {os.path.join(root, fname)}"
+
+
+def test_tag_autocomplete_js_guards_and_singleton():
+    ac_js = os.path.join(REPO_ROOT, "web", "js", "tag_autocomplete_ui.js")
+    ka_js = os.path.join(REPO_ROOT, "web", "js", "kromoss_artist_autocomplete.js")
+    with open(ac_js, "r", encoding="utf-8") as f:
+        ac_src = f.read()
+    with open(ka_js, "r", encoding="utf-8") as f:
+        ka_src = f.read()
+
+    assert "yieldToCustomScripts: false" in ac_src
+    assert "if (!window.__urTagAutocomplete)" in ac_src
+    assert "urSkipTagAc" in ac_src
+    assert "nodeCreated(node)" in ac_src
+    assert "loadedGraphNode(node)" in ac_src
+    assert "focusin" in ac_src
+    assert 'ta.dataset.urSkipTagAc = "1"' in ka_src

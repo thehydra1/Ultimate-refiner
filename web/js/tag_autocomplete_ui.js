@@ -24,7 +24,7 @@ const DEFAULT_SETTINGS = {
     maxSuggestions: 20,
     insertOnTab: true,
     insertOnEnter: true,
-    yieldToCustomScripts: true,
+    yieldToCustomScripts: false,
 };
 
 const SOURCE_OPTIONS = [
@@ -389,7 +389,7 @@ class TagIndexStore {
     }
 }
 
-const tagStore = new TagIndexStore();
+const tagStore = window.__urTagAutocomplete?._store || new TagIndexStore();
 
 // ---------------------------------------------------------------------------
 // Caret Positioning & Formatting Helpers
@@ -710,12 +710,23 @@ class BuiltInTagAutoComplete {
     }
 
     _shouldRun() {
+        if (this.el?.dataset?.urSkipTagAc === "1") return false;
         const cfg = getConfig();
         if (!cfg.enabled) return false;
-        if (!this.forceAttach && cfg.yieldToCustomScripts && isPysssssActiveInDOM()) {
-            // Yield on standard ComfyUI nodes if Custom-Scripts is active & enabled in localStorage
-            const pyEnabled = localStorage.getItem("pysssss.AutoCompleter") !== "false";
-            if (pyEnabled) return false;
+        if (!this.forceAttach && this.el?.dataset?.urOwnNode !== "1" && cfg.yieldToCustomScripts && isPysssssActiveInDOM()) {
+            // Yield on non-UR nodes ONLY if pysssss is enabled AND actually attached/functional
+            let pyEnabled = true;
+            try {
+                const sVal = app?.ui?.settings?.getSettingValue?.("pysssss.AutoCompleter");
+                if (sVal !== undefined && sVal !== null) pyEnabled = Boolean(sVal);
+                else pyEnabled = localStorage.getItem("pysssss.AutoCompleter") !== "false";
+            } catch {}
+            const pyAttachedHere = Boolean(
+                this.el._pysssss ||
+                this.el.dataset?.pysssss ||
+                document.querySelector(".pysssss-autocomplete")
+            );
+            if (pyEnabled && pyAttachedHere) return false;
         }
         return true;
     }
@@ -897,10 +908,51 @@ class BuiltInTagAutoComplete {
 }
 
 function attachBuiltInTagAutocomplete(textarea, onValueSync = null, forceAttach = false) {
-    if (!textarea || textarea._urBuiltInAc) return textarea?._urBuiltInAc || null;
+    if (!textarea || textarea.dataset?.urSkipTagAc === "1") return null;
+    if (textarea._urBuiltInAc) return textarea._urBuiltInAc;
     const inst = new BuiltInTagAutoComplete(textarea, { onValueSync, forceAttach });
     textarea._urBuiltInAc = inst;
     return inst;
+}
+
+function resolveWidgetTextarea(w) {
+    if (!w) return null;
+    if (w.inputEl?.tagName === "TEXTAREA") return w.inputEl;
+    if (w.element?.tagName === "TEXTAREA") return w.element;
+    return w.element?.querySelector?.("textarea") || null;
+}
+
+function isUltimateRefinerNode(node) {
+    const cls = String(node?.comfyClass || node?.type || "");
+    return (
+        cls.startsWith("UltimateRefiner") ||
+        cls.startsWith("SDXLMegaEnhancer") ||
+        cls.startsWith("DiTMegaEnhancer")
+    );
+}
+
+function attachToNodeTextareas(node, attempt = 0) {
+    if (!node || !Array.isArray(node.widgets)) return;
+    const cls = String(node?.comfyClass || node?.type || "");
+    const isUr = isUltimateRefinerNode(node);
+    let missingDom = false;
+
+    for (const w of node.widgets) {
+        const ta = resolveWidgetTextarea(w);
+        if (cls === "UltimateRefinerKromossArtistEmbeddings" && w.name === "artists") {
+            if (ta) ta.dataset.urSkipTagAc = "1";
+            continue;
+        }
+        if (ta) {
+            if (isUr) ta.dataset.urOwnNode = "1";
+            attachBuiltInTagAutocomplete(ta, null, isUr);
+        } else if (w.type === "customtext" || w.options?.multiline) {
+            missingDom = true;
+        }
+    }
+    if (missingDom && attempt < 6) {
+        setTimeout(() => attachToNodeTextareas(node, attempt + 1), 150);
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1200,138 +1252,170 @@ async function openTagManagerModal() {
 // Register Extension & Public Bridge
 // ---------------------------------------------------------------------------
 
-window.__urTagAutocomplete = {
-    attach: attachBuiltInTagAutocomplete,
-    openManager: openTagManagerModal,
-    reload: () => tagStore.ensureLoaded(true),
-    hasWords: () => tagStore.hasWords(),
-    ensureLoaded: () => tagStore.ensureLoaded(false),
-    getConfig,
-};
+if (!window.__urTagAutocomplete) {
+    window.__urTagAutocomplete = {
+        _store: tagStore,
+        attach: attachBuiltInTagAutocomplete,
+        openManager: openTagManagerModal,
+        reload: () => tagStore.ensureLoaded(true),
+        hasWords: () => tagStore.hasWords(),
+        ensureLoaded: () => tagStore.ensureLoaded(false),
+        getConfig,
+    };
 
-app.registerExtension({
-    name: "UltimateRefiner.TagAutocomplete",
-    init() {
-        // Hook standard ComfyUI multiline STRING widgets (Smart Loader, CLIPTextEncode, etc.)
-        const origSTRING = ComfyWidgets.STRING;
-        if (typeof origSTRING === "function" && !origSTRING._urAcWrapped) {
-            const wrapped = function (node, inputName, inputData) {
-                const r = origSTRING.apply(this, arguments);
-                try {
-                    if (inputData?.[1]?.multiline) {
-                        const el = r?.widget?.inputEl ?? r?.widget?.element;
-                        if (el && el.tagName === "TEXTAREA") {
-                            attachBuiltInTagAutocomplete(el, null, false);
+    document.addEventListener(
+        "focusin",
+        (e) => {
+            const ta = e?.target;
+            if (!ta || ta.tagName !== "TEXTAREA") return;
+            if (ta._urBuiltInAc || ta._urAcAttached || ta.dataset?.urSkipTagAc === "1") return;
+            if (
+                ta.classList.contains("comfy-multiline-input") ||
+                ta.closest(".dom-widget, .litegraph, [data-testid='node-widget']")
+            ) {
+                attachBuiltInTagAutocomplete(ta, null, ta.dataset?.urOwnNode === "1");
+            }
+        },
+        true
+    );
+
+    app.registerExtension({
+        name: "UltimateRefiner.TagAutocomplete",
+        init() {
+            // Hook standard ComfyUI multiline STRING widgets (Smart Loader, CLIPTextEncode, etc.)
+            const origSTRING = ComfyWidgets.STRING;
+            if (typeof origSTRING === "function" && !origSTRING._urAcWrapped) {
+                const wrapped = function (node, inputName, inputData) {
+                    const r = origSTRING.apply(this, arguments);
+                    try {
+                        const cls = String(node?.comfyClass || node?.type || "");
+                        if (inputData?.[1]?.multiline) {
+                            const el = resolveWidgetTextarea(r?.widget);
+                            if (el) {
+                                if (cls === "UltimateRefinerKromossArtistEmbeddings" && inputName === "artists") {
+                                    el.dataset.urSkipTagAc = "1";
+                                } else {
+                                    const isUr = isUltimateRefinerNode(node);
+                                    if (isUr) el.dataset.urOwnNode = "1";
+                                    attachBuiltInTagAutocomplete(el, null, isUr);
+                                }
+                            }
                         }
-                    }
-                } catch {}
-                return r;
-            };
-            wrapped._urAcWrapped = true;
-            ComfyWidgets.STRING = wrapped;
-        }
-    },
-    setup() {
-        const settingsApi = app?.ui?.settings;
-        if (settingsApi?.addSetting) {
-            settingsApi.addSetting({
-                id: LS_PREFIX + "Enabled",
-                name: "Tag Autocomplete: Enabled",
-                category: ["Ultimate Refiner", "Tag Autocomplete", "Enabled"],
-                type: "boolean",
-                defaultValue: DEFAULT_SETTINGS.enabled,
-                tooltip: "Enable Ultimate Refiner's built-in Danbooru/e621 tag autocomplete across Regional Studio, Smart Loader, and multiline prompt boxes.",
-                onChange: (v) => writeLocalSetting("Enabled", v),
-            });
-            settingsApi.addSetting({
-                id: LS_PREFIX + "Manager",
-                name: "Tag Autocomplete: Download / Manage Tag CSVs",
-                category: ["Ultimate Refiner", "Tag Autocomplete", "Tag Lists"],
-                type: () => {
-                    const btn = document.createElement("button");
-                    btn.textContent = "Manage / Download Tag Lists (Danbooru / e621 / CSV)";
-                    btn.style.cssText = "padding:6px 12px;border-radius:6px;background:#4f46e5;color:#fff;border:1px solid #6366f1;cursor:pointer;font-weight:600;font-size:12px;";
-                    btn.onclick = () => openTagManagerModal();
-                    return btn;
-                },
-                defaultValue: "",
-            });
-            settingsApi.addSetting({
-                id: LS_PREFIX + "Source",
-                name: "Tag Autocomplete: Active Tag List",
-                category: ["Ultimate Refiner", "Tag Autocomplete", "Active Source"],
-                type: "combo",
-                options: SOURCE_OPTIONS,
-                defaultValue: DEFAULT_SETTINGS.source,
-                tooltip: "Choose which installed local CSV tag lists to search.",
-                onChange: (v) => {
-                    writeLocalSetting("Source", v);
-                    tagStore.ensureLoaded(true);
-                },
-            });
-            settingsApi.addSetting({
-                id: LS_PREFIX + "ReplaceUnderscore",
-                name: "Tag Autocomplete: Replace Underscores with Spaces",
-                category: ["Ultimate Refiner", "Tag Autocomplete", "Replace Underscores"],
-                type: "boolean",
-                defaultValue: DEFAULT_SETTINGS.replaceUnderscore,
-                onChange: (v) => writeLocalSetting("ReplaceUnderscore", v),
-            });
-            settingsApi.addSetting({
-                id: LS_PREFIX + "EscapeParens",
-                name: "Tag Autocomplete: Escape Parentheses ()",
-                category: ["Ultimate Refiner", "Tag Autocomplete", "Escape Parentheses"],
-                type: "boolean",
-                defaultValue: DEFAULT_SETTINGS.escapeParens,
-                onChange: (v) => writeLocalSetting("EscapeParens", v),
-            });
-            settingsApi.addSetting({
-                id: LS_PREFIX + "Separator",
-                name: "Tag Autocomplete: Tag Separator",
-                category: ["Ultimate Refiner", "Tag Autocomplete", "Separator"],
-                type: "text",
-                defaultValue: DEFAULT_SETTINGS.separator,
-                onChange: (v) => writeLocalSetting("Separator", v),
-            });
-            settingsApi.addSetting({
-                id: LS_PREFIX + "MaxSuggestions",
-                name: "Tag Autocomplete: Max Suggestions",
-                category: ["Ultimate Refiner", "Tag Autocomplete", "Max Suggestions"],
-                type: "slider",
-                attrs: { min: 5, max: 50, step: 1 },
-                defaultValue: DEFAULT_SETTINGS.maxSuggestions,
-                onChange: (v) => writeLocalSetting("MaxSuggestions", v),
-            });
-            settingsApi.addSetting({
-                id: LS_PREFIX + "InsertOnTab",
-                name: "Tag Autocomplete: Insert on Tab",
-                category: ["Ultimate Refiner", "Tag Autocomplete", "Insert on Tab"],
-                type: "boolean",
-                defaultValue: DEFAULT_SETTINGS.insertOnTab,
-                onChange: (v) => writeLocalSetting("InsertOnTab", v),
-            });
-            settingsApi.addSetting({
-                id: LS_PREFIX + "InsertOnEnter",
-                name: "Tag Autocomplete: Insert on Enter",
-                category: ["Ultimate Refiner", "Tag Autocomplete", "Insert on Enter"],
-                type: "boolean",
-                defaultValue: DEFAULT_SETTINGS.insertOnEnter,
-                onChange: (v) => writeLocalSetting("InsertOnEnter", v),
-            });
-            settingsApi.addSetting({
-                id: LS_PREFIX + "YieldToCustomScripts",
-                name: "Tag Autocomplete: Auto-Yield to ComfyUI-Custom-Scripts",
-                category: ["Ultimate Refiner", "Tag Autocomplete", "Auto-Yield"],
-                type: "boolean",
-                defaultValue: DEFAULT_SETTINGS.yieldToCustomScripts,
-                tooltip: "When enabled, avoids double popups on standard nodes if ComfyUI-Custom-Scripts autocomplete is active. Turn off to use Ultimate Refiner autocomplete everywhere.",
-                onChange: (v) => writeLocalSetting("YieldToCustomScripts", v),
-            });
-        }
+                    } catch {}
+                    return r;
+                };
+                wrapped._urAcWrapped = true;
+                ComfyWidgets.STRING = wrapped;
+            }
+        },
+        nodeCreated(node) {
+            attachToNodeTextareas(node, 0);
+        },
+        loadedGraphNode(node) {
+            attachToNodeTextareas(node, 0);
+        },
+        setup() {
+            const settingsApi = app?.ui?.settings;
+            if (settingsApi?.addSetting) {
+                settingsApi.addSetting({
+                    id: LS_PREFIX + "Enabled",
+                    name: "Tag Autocomplete: Enabled",
+                    category: ["Ultimate Refiner", "Tag Autocomplete", "Enabled"],
+                    type: "boolean",
+                    defaultValue: DEFAULT_SETTINGS.enabled,
+                    tooltip: "Enable Ultimate Refiner's built-in Danbooru/e621 tag autocomplete across Regional Studio, Smart Loader, and multiline prompt boxes.",
+                    onChange: (v) => writeLocalSetting("Enabled", v),
+                });
+                settingsApi.addSetting({
+                    id: LS_PREFIX + "Manager",
+                    name: "Tag Autocomplete: Download / Manage Tag CSVs",
+                    category: ["Ultimate Refiner", "Tag Autocomplete", "Tag Lists"],
+                    type: () => {
+                        const btn = document.createElement("button");
+                        btn.textContent = "Manage / Download Tag Lists (Danbooru / e621 / CSV)";
+                        btn.style.cssText = "padding:6px 12px;border-radius:6px;background:#4f46e5;color:#fff;border:1px solid #6366f1;cursor:pointer;font-weight:600;font-size:12px;";
+                        btn.onclick = () => openTagManagerModal();
+                        return btn;
+                    },
+                    defaultValue: "",
+                });
+                settingsApi.addSetting({
+                    id: LS_PREFIX + "Source",
+                    name: "Tag Autocomplete: Active Tag List",
+                    category: ["Ultimate Refiner", "Tag Autocomplete", "Active Source"],
+                    type: "combo",
+                    options: SOURCE_OPTIONS,
+                    defaultValue: DEFAULT_SETTINGS.source,
+                    tooltip: "Choose which installed local CSV tag lists to search.",
+                    onChange: (v) => {
+                        writeLocalSetting("Source", v);
+                        tagStore.ensureLoaded(true);
+                    },
+                });
+                settingsApi.addSetting({
+                    id: LS_PREFIX + "ReplaceUnderscore",
+                    name: "Tag Autocomplete: Replace Underscores with Spaces",
+                    category: ["Ultimate Refiner", "Tag Autocomplete", "Replace Underscores"],
+                    type: "boolean",
+                    defaultValue: DEFAULT_SETTINGS.replaceUnderscore,
+                    onChange: (v) => writeLocalSetting("ReplaceUnderscore", v),
+                });
+                settingsApi.addSetting({
+                    id: LS_PREFIX + "EscapeParens",
+                    name: "Tag Autocomplete: Escape Parentheses ()",
+                    category: ["Ultimate Refiner", "Tag Autocomplete", "Escape Parentheses"],
+                    type: "boolean",
+                    defaultValue: DEFAULT_SETTINGS.escapeParens,
+                    onChange: (v) => writeLocalSetting("EscapeParens", v),
+                });
+                settingsApi.addSetting({
+                    id: LS_PREFIX + "Separator",
+                    name: "Tag Autocomplete: Tag Separator",
+                    category: ["Ultimate Refiner", "Tag Autocomplete", "Separator"],
+                    type: "text",
+                    defaultValue: DEFAULT_SETTINGS.separator,
+                    onChange: (v) => writeLocalSetting("Separator", v),
+                });
+                settingsApi.addSetting({
+                    id: LS_PREFIX + "MaxSuggestions",
+                    name: "Tag Autocomplete: Max Suggestions",
+                    category: ["Ultimate Refiner", "Tag Autocomplete", "Max Suggestions"],
+                    type: "slider",
+                    attrs: { min: 5, max: 50, step: 1 },
+                    defaultValue: DEFAULT_SETTINGS.maxSuggestions,
+                    onChange: (v) => writeLocalSetting("MaxSuggestions", v),
+                });
+                settingsApi.addSetting({
+                    id: LS_PREFIX + "InsertOnTab",
+                    name: "Tag Autocomplete: Insert on Tab",
+                    category: ["Ultimate Refiner", "Tag Autocomplete", "Insert on Tab"],
+                    type: "boolean",
+                    defaultValue: DEFAULT_SETTINGS.insertOnTab,
+                    onChange: (v) => writeLocalSetting("InsertOnTab", v),
+                });
+                settingsApi.addSetting({
+                    id: LS_PREFIX + "InsertOnEnter",
+                    name: "Tag Autocomplete: Insert on Enter",
+                    category: ["Ultimate Refiner", "Tag Autocomplete", "Insert on Enter"],
+                    type: "boolean",
+                    defaultValue: DEFAULT_SETTINGS.insertOnEnter,
+                    onChange: (v) => writeLocalSetting("InsertOnEnter", v),
+                });
+                settingsApi.addSetting({
+                    id: LS_PREFIX + "YieldToCustomScripts",
+                    name: "Tag Autocomplete: Auto-Yield to ComfyUI-Custom-Scripts",
+                    category: ["Ultimate Refiner", "Tag Autocomplete", "Auto-Yield"],
+                    type: "boolean",
+                    defaultValue: DEFAULT_SETTINGS.yieldToCustomScripts,
+                    tooltip: "Off by default so Ultimate Refiner autocomplete works reliably on ComfyUI v0.48+ even if ComfyUI-Custom-Scripts is still installed. Enable only if you prefer ComfyUI-Custom-Scripts on non-Ultimate Refiner nodes.",
+                    onChange: (v) => writeLocalSetting("YieldToCustomScripts", v),
+                });
+            }
 
-        // Warm local tag index asynchronously (does nothing if user hasn't downloaded any CSV yet)
-        setTimeout(() => {
-            tagStore.ensureLoaded(false);
-        }, 600);
-    },
-});
+            // Warm local tag index asynchronously (does nothing if user hasn't downloaded any CSV yet)
+            setTimeout(() => {
+                tagStore.ensureLoaded(false);
+            }, 600);
+        },
+    });
+}

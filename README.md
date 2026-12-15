@@ -403,7 +403,7 @@ Ultimate Refiner includes an optional, self-contained **Tag Autocomplete** engin
    * **Custom URL Download:** Paste any raw `https://` URL pointing to a `.csv` or `.txt` tag list.
    * **Upload Your Own CSV / TXT:** Select a local `.csv` or `.txt` file from disk (supports standard 1- to 4-column formats: `tag`, `tag,count`, `tag,category,count`, or `tag,category,count,aliases`), or drop files directly into `Ultimate Refiner/user_data/autocomplete/`.
    * **Import from `ComfyUI-Custom-Scripts`:** If an existing `ComfyUI-Custom-Scripts/user/autocomplete.txt` is detected, a 1-click import button lets you bring it over automatically.
-3. **Coexistence with `ComfyUI-Custom-Scripts`:** **`Auto-Yield to ComfyUI-Custom-Scripts`** is enabled by default so standard ComfyUI prompt boxes never display duplicate popups if you still have Custom-Scripts installed. Disable that setting if you uninstall Custom-Scripts or prefer Ultimate Refiner's autocomplete everywhere.
+3. **Coexistence with `ComfyUI-Custom-Scripts`:** **`Auto-Yield to ComfyUI-Custom-Scripts`** is **off by default** so Ultimate Refiner's built-in autocomplete works immediately on modern ComfyUI frontends (and only yields if enabled while Custom-Scripts is actively attached to a non-Ultimate Refiner node).
 
 ---
 
