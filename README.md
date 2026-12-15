@@ -215,7 +215,8 @@ Both **`Regional Prompter (Studio)`** (SDXL) and **`DiT Regional Prompter (Studi
 * **Isolated Per-Region LoRA Stackers:** Assign character, species, or style LoRAs directly inside any region (`Region LoRAs (Isolated)`), scoping both UNet/DiT `HookGroup` weights and CLIP trigger-word encoding strictly to that region's spatial mask while exporting a mask-free **`clean_model`** wire for **`Hybrid Highres Fix`**.
 
 <p align="center">
-  <img src="docs/images/ui_regional_prompter_studio.jpg" alt="Pop-Out Regional Prompter Studio Interactive Modal GUI" width="100%" />
+  <a href="docs/images/ui_regional_prompter_studio.jpg"><img src="docs/images/ui_regional_prompter_studio.jpg" alt="Pop-Out Regional Prompter Studio Interactive Modal GUI" width="100%" /></a>
+  <br /><sub><em>Click image to open full-resolution UI capture</em></sub>
 </p>
 
 #### SDXL — Multi-Species Separation & Isolated Per-Region LoRAs
