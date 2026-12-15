@@ -192,9 +192,11 @@ function attachKromossArtistAutocomplete(node, attempt = 0) {
         activeSpan = span;
         const seq = ++fetchSeq;
         const embFile = fileWidget?.value || "";
+        const autoUpdW = node.widgets?.find((w) => w.name === "auto_update");
+        const autoUpdParam = autoUpdW?.value === false ? "0" : "1";
         try {
             const resp = await api.fetchApi(
-                `/ultimate_refiner/kromoss_artists?file=${encodeURIComponent(embFile)}&q=${encodeURIComponent(span.query)}&limit=25`
+                `/ultimate_refiner/kromoss_artists?file=${encodeURIComponent(embFile)}&q=${encodeURIComponent(span.query)}&limit=25&auto_update=${autoUpdParam}`
             );
             if (seq !== fetchSeq) return;
             const data = await resp.json();
@@ -261,6 +263,44 @@ app.registerExtension({
             const r = origCreated ? origCreated.apply(this, arguments) : undefined;
             setTimeout(() => attachKromossArtistAutocomplete(this), 0);
             return r;
+        };
+        const origGetExtraMenuOptions = nodeType.prototype.getExtraMenuOptions;
+        nodeType.prototype.getExtraMenuOptions = function (_, options) {
+            if (origGetExtraMenuOptions) origGetExtraMenuOptions.apply(this, arguments);
+            const selfNode = this;
+            options.unshift({
+                content: "↻ Check for Kromoss Artist Embeddings Update (HF)",
+                callback: async () => {
+                    const fw = selfNode.widgets?.find((w) => w.name === "embeddings_file");
+                    try {
+                        const res = await api.fetchApi("/ultimate_refiner/kromoss_artists/check_update", {
+                            method: "POST",
+                            headers: { "Content-Type": "application/json" },
+                            body: JSON.stringify({ file: fw?.value || "" }),
+                        });
+                        const data = await res.json();
+                        const cnt = data?.artist_count ? `${Number(data.artist_count).toLocaleString()} artists` : "ready";
+                        const msg = data?.error
+                            ? `Update check failed (kept local copy): ${data.error}`
+                            : data?.updated
+                              ? `Updated artist_embeddings_nolora.safetensors from Hugging Face (${cnt})!`
+                              : `Kromoss Artist Embeddings is already up to date (${cnt}).`;
+                        app.extensionManager?.toast?.add?.({
+                            severity: data?.error ? "warn" : "info",
+                            summary: "Kromoss Artist Embeddings",
+                            detail: msg,
+                            life: 4500,
+                        });
+                    } catch (err) {
+                        app.extensionManager?.toast?.add?.({
+                            severity: "warn",
+                            summary: "Kromoss Artist Embeddings",
+                            detail: `Update check error: ${err?.message || err}`,
+                            life: 4500,
+                        });
+                    }
+                },
+            });
         };
     },
     nodeCreated(node) {

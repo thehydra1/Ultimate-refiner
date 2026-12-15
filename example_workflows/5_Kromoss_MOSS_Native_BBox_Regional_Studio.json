@@ -688,7 +688,8 @@
         "warn_and_skip",
         "linear",
         0,
-        0
+        0,
+        true
       ],
       "widgets_values_named": {
         "embeddings_file": "Auto-Download: artist_embeddings_nolora.safetensors (HF ~16 MB \u2014 No Login)",
@@ -698,7 +699,8 @@
         "unknown_artist": "warn_and_skip",
         "bias_mapping": "linear",
         "length_comp": 0,
-        "ref_tokens": 0
+        "ref_tokens": 0,
+        "auto_update": true
       },
       "color": "#2b3654",
       "bgcolor": "#38466b"

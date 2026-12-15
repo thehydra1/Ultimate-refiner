@@ -216,6 +216,94 @@ class TestKromossArtistEmbeddings(unittest.TestCase):
                 self.assertTrue(res2["available"])
                 self.assertEqual(res2["artists"][0]["name"], "wlop")
 
+    def test_06_auto_update_etag_sha256_atomic_swap_throttle_and_offline_fallback(self):
+        import hashlib
+        from unittest.mock import patch
+        import core.kromoss_artists as ka
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            emb_path = _write_mock_artist_safetensors(tmp_dir, name=ka.HF_DEFAULT_FILENAME)
+            orig_bytes = emb_path.read_bytes()
+            orig_sha = hashlib.sha256(orig_bytes).hexdigest()
+
+            # Build a newer replacement safetensors table with an extra artist ("new_artist_v2")
+            staged_dir = tmp_dir / "remote"
+            staged_dir.mkdir()
+            artists_v2 = ["wlop", "yuumei", "ruu_(tksymkw)", "ask_(askzy)", "new_artist_v2"]
+            counts_v2 = {"wlop": 1200, "yuumei": 900, "ruu_(tksymkw)": 450, "ask_(askzy)": 300, "new_artist_v2": 9999}
+            table_v2 = torch.randn((5, 4096), dtype=torch.float32)
+            v2_path = staged_dir / ka.HF_DEFAULT_FILENAME
+            save_file(
+                {"weight": table_v2},
+                str(v2_path),
+                metadata={"vocab_json": json.dumps({"version": 2, "artists": artists_v2, "counts": counts_v2})},
+            )
+            v2_bytes = v2_path.read_bytes()
+            v2_sha = hashlib.sha256(v2_bytes).hexdigest()
+
+            def reset_check_state():
+                ka._UPDATE_CHECK_STATE["last_check"] = 0.0
+                ka._UPDATE_CHECK_STATE["checking"] = False
+
+            # 1. Matching ETag + size -> 0 downloads
+            reset_check_state()
+            dl_count = 0
+
+            def fake_dl(target):
+                nonlocal dl_count
+                dl_count += 1
+                target.write_bytes(v2_bytes)
+                return target
+
+            with (
+                patch.object(ka, "_fetch_remote_default_meta", return_value={"etag": orig_sha, "size": len(orig_bytes)}),
+                patch.object(ka, "_download_default_embeddings_to", side_effect=fake_dl),
+            ):
+                r_same = ka.check_and_update_default_embeddings(emb_path, force=True)
+                self.assertTrue(r_same["checked"])
+                self.assertFalse(r_same["updated"])
+                self.assertEqual(dl_count, 0)
+
+            # 2. Offline / network error -> silently preserves local file untouched
+            reset_check_state()
+            with patch.object(ka, "_fetch_remote_default_meta", side_effect=OSError("offline")):
+                r_off = ka.check_and_update_default_embeddings(emb_path, force=False)
+                self.assertFalse(r_off["checked"])
+                self.assertFalse(r_off["updated"])
+                self.assertEqual(emb_path.read_bytes(), orig_bytes)
+
+            # 3. TTL throttle skips repeat check immediately after an attempt unless force=True
+            head_calls = []
+
+            def fake_head(timeout=5.0):
+                head_calls.append(timeout)
+                return {"etag": v2_sha, "size": len(v2_bytes)}
+
+            with (
+                patch.object(ka, "_fetch_remote_default_meta", side_effect=fake_head),
+                patch.object(ka, "_download_default_embeddings_to", side_effect=fake_dl),
+            ):
+                r_throttled = ka.check_and_update_default_embeddings(emb_path, force=False)
+                self.assertFalse(r_throttled["checked"])
+                self.assertEqual(len(head_calls), 0)
+
+                # 4. force=True detects new ETag/size, swaps atomically, and invalidates _CACHE
+                r_upd = ka.check_and_update_default_embeddings(emb_path, force=True)
+                self.assertTrue(r_upd["checked"])
+                self.assertTrue(r_upd["updated"])
+                self.assertEqual(r_upd["artist_count"], 5)
+                self.assertEqual(dl_count, 1)
+
+                hits = ka.search_artists(str(emb_path), query="new_artist", auto_update=False)
+                self.assertEqual(hits["total"], 5)
+                self.assertEqual(hits["artists"][0]["name"], "new_artist_v2")
+
+            # 5. Custom embedding filenames are never treated as HF default
+            self.assertTrue(ka._is_hf_default_selection(ka.AUTO_DOWNLOAD_CHOICE))
+            self.assertTrue(ka._is_hf_default_selection(ka.HF_DEFAULT_FILENAME))
+            self.assertFalse(ka._is_hf_default_selection("my_custom_artists.safetensors"))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -12,6 +12,7 @@ Clean-room ComfyUI node supporting `lodestones/kromoss-artist-embeddings`
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from typing import Any, Dict, Tuple
 
@@ -19,6 +20,8 @@ try:
     from ..core.kromoss_artists import (
         AUTO_DOWNLOAD_CHOICE,
         NONE_CHOICE,
+        _is_hf_default_selection,
+        check_and_update_default_embeddings,
         discover_kromoss_embedding_files,
         format_resolved_artists,
         inject_kromoss_artists_into_conditioning,
@@ -31,6 +34,8 @@ except ImportError:
     from core.kromoss_artists import (
         AUTO_DOWNLOAD_CHOICE,
         NONE_CHOICE,
+        _is_hf_default_selection,
+        check_and_update_default_embeddings,
         discover_kromoss_embedding_files,
         format_resolved_artists,
         inject_kromoss_artists_into_conditioning,
@@ -57,15 +62,41 @@ def _register_kromoss_artist_routes() -> None:
         async def _get_kromoss_artists(request):
             emb_file = request.rel_url.query.get("file", "") or AUTO_DOWNLOAD_CHOICE
             query = request.rel_url.query.get("q", "")
+            raw_upd = str(request.rel_url.query.get("auto_update", "1")).strip().lower()
+            auto_upd = raw_upd not in ("0", "false", "no", "off")
             try:
                 limit = int(request.rel_url.query.get("limit", "25"))
             except Exception:
                 limit = 25
             try:
-                payload = search_artists(emb_file, query=query, limit=limit, auto_download=True)
+                payload = search_artists(
+                    emb_file,
+                    query=query,
+                    limit=limit,
+                    auto_download=True,
+                    auto_update=auto_upd,
+                )
             except Exception as exc:
                 payload = {"total": 0, "artists": [], "available": False, "downloading": False, "error": str(exc)}
             return web.json_response(payload)
+
+        @server_inst.routes.post("/ultimate_refiner/kromoss_artists/check_update")
+        async def _check_kromoss_artists_update(request):
+            try:
+                emb_file = ""
+                try:
+                    body = await request.json()
+                    if isinstance(body, dict):
+                        emb_file = str(body.get("file", "") or "")
+                except Exception:
+                    emb_file = str(request.rel_url.query.get("file", "") or "")
+                target = None
+                if emb_file and _is_hf_default_selection(emb_file):
+                    target = resolve_kromoss_embedding_path(emb_file, allow_download=False, auto_update=False)
+                result = await asyncio.to_thread(check_and_update_default_embeddings, target, True)
+                return web.json_response(result)
+            except Exception as exc:
+                return web.json_response({"checked": False, "updated": False, "error": str(exc)}, status=500)
 
         server_inst._ur_kromoss_artist_routes = True
     except Exception:
@@ -170,6 +201,17 @@ class UltimateRefinerKromossArtistEmbeddings:
                     "advanced": True,
                     "tooltip": "Baseline prompt token length for length_comp (0 = auto 64).",
                 }),
+                "auto_update": ("BOOLEAN", {
+                    "default": True,
+                    "label_on": "Auto-Update (HF)",
+                    "label_off": "Local Only (Offline)",
+                    "advanced": True,
+                    "tooltip": (
+                        "Automatically check Hugging Face (at most once every 30 min via lightweight HEAD ETag/SHA256) "
+                        "and atomically pull newer releases of artist_embeddings_nolora.safetensors. Safe offline — falls "
+                        "back silently to the local file if unreachable; never modifies custom embedding files."
+                    ),
+                }),
             },
         }
 
@@ -185,6 +227,7 @@ class UltimateRefinerKromossArtistEmbeddings:
         bias_mapping: str = "linear",
         length_comp: float = 0.0,
         ref_tokens: int = 0,
+        auto_update: bool = True,
     ) -> Tuple[Any, Any, str]:
         eff_hires_in = hires_positive_opt if hires_positive_opt is not None else positive
 
@@ -195,15 +238,24 @@ class UltimateRefinerKromossArtistEmbeddings:
         ):
             if (
                 float(strength) > 0.0
-                and str(embeddings_file or "").strip().startswith("Auto-Download:")
+                and _is_hf_default_selection(str(embeddings_file or ""))
+                and (bool(auto_update) or str(embeddings_file or "").strip().startswith("Auto-Download:"))
             ):
                 try:
-                    resolve_kromoss_embedding_path(embeddings_file, allow_download=True)
+                    resolve_kromoss_embedding_path(
+                        embeddings_file,
+                        allow_download=True,
+                        auto_update=bool(auto_update),
+                    )
                 except Exception as exc:
-                    logging.warning("[Ultimate Refiner Kromoss Artists] Prefetch skipped: %s", exc)
+                    logging.warning("[Ultimate Refiner Kromoss Artists] Prefetch/update skipped: %s", exc)
             return (positive, eff_hires_in, "")
 
-        emb_path = resolve_kromoss_embedding_path(embeddings_file, allow_download=True)
+        emb_path = resolve_kromoss_embedding_path(
+            embeddings_file,
+            allow_download=True,
+            auto_update=bool(auto_update),
+        )
         if emb_path is None:
             return (positive, eff_hires_in, "")
 

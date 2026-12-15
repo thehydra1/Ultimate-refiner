@@ -18,6 +18,7 @@ contract (`cond_tensor` `[B, L, 4096]`, `attention_mask` `[B, L]`, and
 from __future__ import annotations
 
 import difflib
+import hashlib
 import json
 import logging
 import math
@@ -25,6 +26,7 @@ import os
 import re
 import struct
 import threading
+import time
 import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
@@ -332,11 +334,115 @@ def _find_existing_default_embeddings() -> Optional[Path]:
 
 _DOWNLOAD_LOCK = threading.Lock()
 _DOWNLOAD_STATE: Dict[str, Any] = {"running": False, "error": ""}
+UPDATE_CHECK_TTL_SEC = 1800.0
+_UPDATE_CHECK_LOCK = threading.Lock()
+_UPDATE_CHECK_STATE: Dict[str, Any] = {
+    "last_check": 0.0,
+    "last_remote_etag": "",
+    "last_remote_size": 0,
+    "checking": False,
+}
+_LOCAL_SHA256_CACHE: Dict[Tuple[str, int, int], str] = {}
+_HEX64_RE = re.compile(r"^[0-9a-fA-F]{64}$")
+
+
+def _is_hf_default_selection(selection: str) -> bool:
+    sel = str(selection or "").strip()
+    if not sel:
+        return False
+    if sel == AUTO_DOWNLOAD_CHOICE or sel.startswith("Auto-Download:"):
+        return True
+    return os.path.basename(sel).lower() == HF_DEFAULT_FILENAME
+
+
+def _fetch_remote_default_meta(timeout: float = 5.0) -> Optional[Dict[str, Any]]:
+    """Lightweight HTTP HEAD check against Hugging Face to read ETag/SHA256 and Content-Length."""
+    req = urllib.request.Request(
+        HF_DOWNLOAD_URL,
+        method="HEAD",
+        headers={"User-Agent": "UltimateRefiner/1.0"},
+    )
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        raw_etag = (
+            resp.headers.get("X-Linked-Etag")
+            or resp.headers.get("ETag")
+            or ""
+        ).strip()
+        if raw_etag.startswith("W/"):
+            raw_etag = raw_etag[2:].strip()
+        etag = raw_etag.strip('"').strip()
+        raw_len = resp.headers.get("Content-Length")
+        try:
+            size = int(raw_len) if raw_len is not None else 0
+        except (TypeError, ValueError):
+            size = 0
+        return {"etag": etag, "size": size}
+
+
+def _compute_file_sha256(path: Path) -> str:
+    real = os.path.realpath(str(path))
+    st = os.stat(real)
+    key = (real, int(st.st_mtime_ns), int(st.st_size))
+    cached = _LOCAL_SHA256_CACHE.get(key)
+    if cached is not None:
+        return cached
+    h = hashlib.sha256()
+    with open(real, "rb") as f:
+        while True:
+            chunk = f.read(256 * 1024)
+            if not chunk:
+                break
+            h.update(chunk)
+    digest = h.hexdigest()
+    for k in [k for k in _LOCAL_SHA256_CACHE if k[0] == real]:
+        _LOCAL_SHA256_CACHE.pop(k, None)
+    _LOCAL_SHA256_CACHE[key] = digest
+    return digest
+
+
+def _is_local_file_outdated(local_path: Path, remote_meta: Dict[str, Any]) -> bool:
+    remote_size = int(remote_meta.get("size") or 0)
+    remote_etag = str(remote_meta.get("etag") or "").strip()
+    local_size = local_path.stat().st_size
+    if remote_size > 0 and local_size != remote_size:
+        return True
+    if _HEX64_RE.match(remote_etag):
+        return _compute_file_sha256(local_path).lower() != remote_etag.lower()
+    return False
+
+
+def _download_default_embeddings_to(target: Path) -> Path:
+    """Streams `HF_DOWNLOAD_URL` atomically to `<target>.part`, validates safetensors header, and replaces `target`."""
+    target.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = target.parent / f"{target.name}.part"
+    log.info("Downloading %s from Hugging Face (%s)...", HF_DEFAULT_FILENAME, HF_DOWNLOAD_URL)
+    req = urllib.request.Request(HF_DOWNLOAD_URL, headers={"User-Agent": "UltimateRefiner/1.0"})
+    try:
+        with urllib.request.urlopen(req, timeout=120) as resp, tmp_path.open("wb") as out_f:
+            while True:
+                chunk = resp.read(1024 * 256)
+                if not chunk:
+                    break
+                out_f.write(chunk)
+        if not tmp_path.is_file() or tmp_path.stat().st_size < 1024:
+            raise RuntimeError("Downloaded file is empty or incomplete.")
+        # Validate safetensors header before replacing existing file
+        read_safetensors_metadata(tmp_path)
+        os.replace(tmp_path, target)
+    except Exception:
+        if tmp_path.is_file():
+            try:
+                tmp_path.unlink()
+            except OSError:
+                pass
+        raise
+    _UPDATE_CHECK_STATE["last_check"] = time.monotonic()
+    return target
 
 
 def ensure_downloaded_default_embeddings() -> Path:
     """
-    Downloads `artist_embeddings_nolora.safetensors` (~16 MB, ungated) from
+    Downloads `artist_embeddings_nolora.safetensors` (~16-28 MB, ungated) from
     `lodestones/kromoss-artist-embeddings` into `models/embeddings/` atomically.
     """
     existing = _find_existing_default_embeddings()
@@ -347,30 +453,101 @@ def ensure_downloaded_default_embeddings() -> Path:
         existing = _find_existing_default_embeddings()
         if existing is not None:
             return existing
+        return _download_default_embeddings_to(_get_embeddings_dir() / HF_DEFAULT_FILENAME)
 
-        emb_dir = _get_embeddings_dir()
-        target = emb_dir / HF_DEFAULT_FILENAME
-        tmp_path = emb_dir / f"{HF_DEFAULT_FILENAME}.part"
-        log.info("Downloading %s from Hugging Face (%s)...", HF_DEFAULT_FILENAME, HF_DOWNLOAD_URL)
-        req = urllib.request.Request(HF_DOWNLOAD_URL, headers={"User-Agent": "UltimateRefiner/1.0"})
+
+def check_and_update_default_embeddings(
+    target_path: Optional[Path] = None,
+    force: bool = False,
+    timeout: float = 5.0,
+) -> Dict[str, Any]:
+    """
+    Checks Hugging Face (at most once per `UPDATE_CHECK_TTL_SEC` unless `force=True`) for a newer
+    `artist_embeddings_nolora.safetensors` release via lightweight HTTP HEAD ETag/Content-Length.
+    Atomically replaces the local file when outdated. Safe offline: network errors fall back to the
+    existing local file without raising.
+    """
+    resolved_target = target_path if (target_path is not None and target_path.is_file()) else _find_existing_default_embeddings()
+    if resolved_target is None or not resolved_target.is_file():
+        downloaded = ensure_downloaded_default_embeddings()
+        cnt = len(load_vocab_index(downloaded).artists)
+        return {"checked": True, "updated": True, "path": str(downloaded), "artist_count": cnt, "error": ""}
+
+    now = time.monotonic()
+    if not force:
+        with _UPDATE_CHECK_LOCK:
+            last_t = float(_UPDATE_CHECK_STATE.get("last_check", 0.0) or 0.0)
+            if last_t > 0.0 and (now - last_t) < UPDATE_CHECK_TTL_SEC:
+                return {"checked": False, "updated": False, "path": str(resolved_target), "error": ""}
+
+    try:
+        remote_meta = _fetch_remote_default_meta(timeout=timeout)
+    except Exception as exc:
+        with _UPDATE_CHECK_LOCK:
+            _UPDATE_CHECK_STATE["last_check"] = time.monotonic()
+        log.debug("Kromoss artist embedding update check skipped (offline/error): %s", exc)
+        return {"checked": False, "updated": False, "path": str(resolved_target), "error": str(exc)}
+
+    if not remote_meta:
+        with _UPDATE_CHECK_LOCK:
+            _UPDATE_CHECK_STATE["last_check"] = time.monotonic()
+        return {"checked": False, "updated": False, "path": str(resolved_target), "error": "Empty response"}
+
+    with _UPDATE_CHECK_LOCK:
+        _UPDATE_CHECK_STATE["last_check"] = time.monotonic()
+        _UPDATE_CHECK_STATE["last_remote_etag"] = str(remote_meta.get("etag") or "")
+        _UPDATE_CHECK_STATE["last_remote_size"] = int(remote_meta.get("size") or 0)
+
+    if not _is_local_file_outdated(resolved_target, remote_meta):
+        cnt = len(load_vocab_index(resolved_target).artists)
+        return {"checked": True, "updated": False, "path": str(resolved_target), "artist_count": cnt, "error": ""}
+
+    old_cnt = 0
+    try:
+        old_cnt = len(load_vocab_index(resolved_target).artists)
+    except Exception:
+        pass
+
+    try:
+        with _DOWNLOAD_LOCK:
+            if not _is_local_file_outdated(resolved_target, remote_meta):
+                cnt = len(load_vocab_index(resolved_target).artists)
+                return {"checked": True, "updated": False, "path": str(resolved_target), "artist_count": cnt, "error": ""}
+            _download_default_embeddings_to(resolved_target)
+        new_cnt = len(load_vocab_index(resolved_target).artists)
+        log.info(
+            "Updated %s from Hugging Face (%d -> %d artists).",
+            resolved_target.name,
+            old_cnt,
+            new_cnt,
+        )
+        return {"checked": True, "updated": True, "path": str(resolved_target), "artist_count": new_cnt, "error": ""}
+    except Exception as exc:
+        log.warning("Auto-update of %s failed (keeping local copy): %s", resolved_target.name, exc)
+        return {"checked": True, "updated": False, "path": str(resolved_target), "error": str(exc)}
+
+
+def start_background_update_check(target_path: Path, force: bool = False) -> bool:
+    """Spawns a single non-blocking daemon thread to refresh `artist_embeddings_nolora.safetensors` if stale."""
+    now = time.monotonic()
+    with _UPDATE_CHECK_LOCK:
+        if _UPDATE_CHECK_STATE.get("checking") or _DOWNLOAD_STATE.get("running"):
+            return False
+        last_t = float(_UPDATE_CHECK_STATE.get("last_check", 0.0) or 0.0)
+        if not force and last_t > 0.0 and (now - last_t) < UPDATE_CHECK_TTL_SEC:
+            return False
+        _UPDATE_CHECK_STATE["checking"] = True
+
+    def _worker() -> None:
         try:
-            with urllib.request.urlopen(req, timeout=120) as resp, tmp_path.open("wb") as out_f:
-                while True:
-                    chunk = resp.read(1024 * 256)
-                    if not chunk:
-                        break
-                    out_f.write(chunk)
-            if not tmp_path.is_file() or tmp_path.stat().st_size < 1024:
-                raise RuntimeError("Downloaded file is empty or incomplete.")
-            os.replace(tmp_path, target)
-        except Exception:
-            if tmp_path.is_file():
-                try:
-                    tmp_path.unlink()
-                except OSError:
-                    pass
-            raise
-        return target
+            check_and_update_default_embeddings(target_path=target_path, force=force)
+        finally:
+            with _UPDATE_CHECK_LOCK:
+                _UPDATE_CHECK_STATE["checking"] = False
+
+    t = threading.Thread(target=_worker, name="ur_kromoss_artist_upd", daemon=True)
+    t.start()
+    return True
 
 
 def start_background_default_download() -> Dict[str, Any]:
@@ -404,36 +581,60 @@ def start_background_default_download() -> Dict[str, Any]:
         }
 
 
-def resolve_kromoss_embedding_path(selection: str, allow_download: bool = True) -> Optional[Path]:
+def resolve_kromoss_embedding_path(
+    selection: str,
+    allow_download: bool = True,
+    auto_update: bool = False,
+) -> Optional[Path]:
     """Resolves a dropdown selection or local path into a readable `.safetensors` Path."""
     sel = str(selection or "").strip()
     if not sel or sel == NONE_CHOICE:
         return None
+
+    resolved: Optional[Path] = None
+    freshly_downloaded = False
     if sel == AUTO_DOWNLOAD_CHOICE or sel.startswith("Auto-Download:"):
         existing = _find_existing_default_embeddings()
         if existing is not None:
-            return existing
-        if not allow_download:
-            return None
-        return ensure_downloaded_default_embeddings()
+            resolved = existing
+        elif allow_download:
+            resolved = ensure_downloaded_default_embeddings()
+            freshly_downloaded = True
+    else:
+        try:
+            import folder_paths  # type: ignore
 
-    try:
-        import folder_paths  # type: ignore
+            prefix = f"{EXTRA_FOLDER_NAME}/"
+            if sel.startswith(prefix):
+                p = folder_paths.get_full_path(EXTRA_FOLDER_NAME, sel[len(prefix) :])
+                if p and os.path.isfile(p):
+                    resolved = Path(p)
+            if resolved is None:
+                for key in ("embeddings", EXTRA_FOLDER_NAME):
+                    p = folder_paths.get_full_path(key, sel)
+                    if p and os.path.isfile(p):
+                        resolved = Path(p)
+                        break
+        except Exception:
+            pass
 
-        prefix = f"{EXTRA_FOLDER_NAME}/"
-        if sel.startswith(prefix):
-            p = folder_paths.get_full_path(EXTRA_FOLDER_NAME, sel[len(prefix) :])
-            if p and os.path.isfile(p):
-                return Path(p)
-        for key in ("embeddings", EXTRA_FOLDER_NAME):
-            p = folder_paths.get_full_path(key, sel)
-            if p and os.path.isfile(p):
-                return Path(p)
-    except Exception:
-        pass
+        if resolved is None:
+            direct = Path(sel)
+            if direct.is_file():
+                resolved = direct
 
-    direct = Path(sel)
-    return direct if direct.is_file() else None
+    if (
+        resolved is not None
+        and auto_update
+        and not freshly_downloaded
+        and _is_hf_default_selection(sel)
+    ):
+        try:
+            check_and_update_default_embeddings(target_path=resolved, force=False)
+        except Exception as exc:
+            log.debug("Kromoss artist auto-update check skipped: %s", exc)
+
+    return resolved
 
 
 def search_artists(
@@ -441,14 +642,15 @@ def search_artists(
     query: str = "",
     limit: int = 25,
     auto_download: bool = False,
+    auto_update: bool = False,
 ) -> Dict[str, Any]:
     """Searches artist names without loading embedding weights into RAM."""
-    path = resolve_kromoss_embedding_path(emb_selection, allow_download=False)
+    path = resolve_kromoss_embedding_path(emb_selection, allow_download=False, auto_update=False)
     if path is None:
         if auto_download and str(emb_selection or "").strip().startswith("Auto-Download:"):
             dl = start_background_default_download()
             if dl.get("available"):
-                path = resolve_kromoss_embedding_path(emb_selection, allow_download=False)
+                path = resolve_kromoss_embedding_path(emb_selection, allow_download=False, auto_update=False)
             else:
                 return {
                     "total": 0,
@@ -459,6 +661,8 @@ def search_artists(
                 }
         if path is None:
             return {"total": 0, "artists": [], "available": False, "downloading": False}
+    elif auto_update and _is_hf_default_selection(emb_selection):
+        start_background_update_check(path, force=False)
     vocab = load_vocab_index(path)
     q_raw = str(query or "").strip().lstrip("@").lower()
     q_norm = _normalize_artist_key(q_raw)
