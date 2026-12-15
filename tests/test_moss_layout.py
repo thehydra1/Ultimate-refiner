@@ -381,8 +381,24 @@ class TestMossLayoutAndEnhancer(unittest.TestCase):
                 # Source must be slot 1 (positive) or slot 10 (hires_positive) on Studio, NEVER slot 2 (negative)
                 self.assertIn(s_slot, (1, 10))
 
+        # Verify Turbo LoRA pre-selected in LoRA Stacker & 8-step CFG 1.0 Turbo defaults on KSampler
+        self.assertEqual(
+            stacker_nodes[0]["widgets_values"][4],
+            "opd-priming-8-steps-dmd-lora_cfg-static_20000.safetensors",
+        )
+        ks_nodes = [n for n in nodes if n["type"] == "KSampler"]
+        self.assertEqual(len(ks_nodes), 1)
+        self.assertEqual(ks_nodes[0]["widgets_values"][2], 8)
+        self.assertEqual(ks_nodes[0]["widgets_values"][3], 1)
+
         # Verify widget counts & dropdown values across all custom nodes
-        dynamic_file_fields = {"unet_name", "clip_name", "vae_name", "embeddings_file"}
+        dynamic_file_fields = {
+            "unet_name",
+            "clip_name",
+            "vae_name",
+            "embeddings_file",
+            *{f"lora_{i}_name" for i in range(1, 11)},
+        }
         for n in nodes:
             ntype = n["type"]
             self.assertTrue(ntype in NODE_CLASS_MAPPINGS or ntype in allowed_core, f"Unexpected node {ntype}")

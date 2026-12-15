@@ -8,28 +8,32 @@
       "id": 1,
       "type": "UltimateRefinerLoraStacker",
       "pos": [
-        40,
-        100
+        -14.846153846153648,
+        100.00000000000007
       ],
       "size": [
-        365,
-        440
+        431.4419921875,
+        370
       ],
       "flags": {},
       "order": 0,
       "mode": 0,
+      "properties": {
+        "Node name for S&R": "UltimateRefinerLoraStacker",
+        "cnr_id": "ultimate-refiner"
+      },
       "inputs": [
         {
           "name": "model",
+          "shape": 7,
           "type": "MODEL",
-          "link": null,
-          "shape": 7
+          "link": null
         },
         {
           "name": "clip",
+          "shape": 7,
           "type": "CLIP",
-          "link": null,
-          "shape": 7
+          "link": null
         }
       ],
       "outputs": [
@@ -54,56 +58,97 @@
           ]
         }
       ],
-      "properties": {
-        "cnr_id": "ultimate-refiner",
-        "Node name for S&R": "UltimateRefinerLoraStacker"
-      },
+      "title": "Ultimate Refiner - LoRA Stacker (DiT) [Turbo / Style LoRAs]",
       "widgets_values": [
         3,
-        1.0,
+        1,
         true,
         true,
-        "None",
-        1.0,
-        1.0,
-        true,
-        "None",
-        1.0,
-        1.0,
+        "opd-priming-8-steps-dmd-lora_cfg-static_20000.safetensors",
+        1,
+        1,
         true,
         "None",
         1.0,
-        1.0,
+        1,
         true,
         "None",
-        1.0,
-        1.0,
+        1,
+        1,
         true,
         "None",
-        1.0,
-        1.0,
+        1,
+        1,
         true,
         "None",
-        1.0,
-        1.0,
+        1,
+        1,
         true,
         "None",
-        1.0,
-        1.0,
+        1,
+        1,
         true,
         "None",
-        1.0,
-        1.0,
+        1,
+        1,
         true,
         "None",
-        1.0,
-        1.0,
+        1,
+        1,
         true,
         "None",
-        1.0,
-        1.0
+        1,
+        1,
+        true,
+        "None",
+        1,
+        1
       ],
-      "title": "Ultimate Refiner - LoRA Stacker (DiT) [Turbo / Style LoRAs]"
+      "widgets_values_named": {
+        "lora_count": 3,
+        "global_strength": 1,
+        "link_clip_strength": true,
+        "lora_1_enabled": true,
+        "lora_1_name": "Google/opd-priming-8-steps-dmd-lora_cfg-static_20000.safetensors",
+        "lora_1_model_strength": 1,
+        "lora_1_clip_strength": 1,
+        "lora_2_enabled": true,
+        "lora_2_name": "None",
+        "lora_2_model_strength": 0.8499999999999999,
+        "lora_2_clip_strength": 1,
+        "lora_3_enabled": true,
+        "lora_3_name": "None",
+        "lora_3_model_strength": 1,
+        "lora_3_clip_strength": 1,
+        "lora_4_enabled": true,
+        "lora_4_name": "None",
+        "lora_4_model_strength": 1,
+        "lora_4_clip_strength": 1,
+        "lora_5_enabled": true,
+        "lora_5_name": "None",
+        "lora_5_model_strength": 1,
+        "lora_5_clip_strength": 1,
+        "lora_6_enabled": true,
+        "lora_6_name": "None",
+        "lora_6_model_strength": 1,
+        "lora_6_clip_strength": 1,
+        "lora_7_enabled": true,
+        "lora_7_name": "None",
+        "lora_7_model_strength": 1,
+        "lora_7_clip_strength": 1,
+        "lora_8_enabled": true,
+        "lora_8_name": "None",
+        "lora_8_model_strength": 1,
+        "lora_8_clip_strength": 1,
+        "lora_9_enabled": true,
+        "lora_9_name": "None",
+        "lora_9_model_strength": 1,
+        "lora_9_clip_strength": 1,
+        "lora_10_enabled": true,
+        "lora_10_name": "None",
+        "lora_10_model_strength": 1,
+        "lora_10_clip_strength": 1
+      }
     },
     {
       "id": 2,
@@ -117,38 +162,42 @@
         340
       ],
       "flags": {},
-      "order": 1,
+      "order": 3,
       "mode": 0,
+      "properties": {
+        "Node name for S&R": "UltimateRefinerSmartLoader",
+        "cnr_id": "ultimate-refiner"
+      },
       "inputs": [
         {
           "name": "lora_stack_opt",
+          "shape": 7,
           "type": "LORA_STACK",
-          "link": 1,
-          "shape": 7
+          "link": 1
         },
         {
           "name": "trigger_words_opt",
+          "shape": 7,
           "type": "STRING",
-          "link": null,
-          "shape": 7
+          "link": null
         },
         {
           "name": "model_opt",
+          "shape": 7,
           "type": "MODEL",
-          "link": null,
-          "shape": 7
+          "link": null
         },
         {
           "name": "clip_opt",
+          "shape": 7,
           "type": "CLIP",
-          "link": null,
-          "shape": 7
+          "link": null
         },
         {
           "name": "vae_opt",
+          "shape": 7,
           "type": "VAE",
-          "link": null,
-          "shape": 7
+          "link": null
         }
       ],
       "outputs": [
@@ -190,10 +239,7 @@
           "links": []
         }
       ],
-      "properties": {
-        "cnr_id": "ultimate-refiner",
-        "Node name for S&R": "UltimateRefinerSmartLoader"
-      },
+      "title": "Ultimate Refiner - Smart Loader (DiT \u2014 Kromoss)",
       "widgets_values": [
         "DiT / Separate Loaders (Anima, Flux, Qwen)",
         "None",
@@ -211,7 +257,23 @@
         "Off",
         true
       ],
-      "title": "Ultimate Refiner - Smart Loader (DiT \u2014 Kromoss)",
+      "widgets_values_named": {
+        "model_mode": "DiT / Separate Loaders (Anima, Flux, Qwen)",
+        "ckpt_name": "None",
+        "sampling_type": "Auto (Checkpoint Default)",
+        "clip_skip": "Auto (-2 SDXL / -1 Other)",
+        "unet_name": "kromoss_bf16_OPD-priming.safetensors",
+        "weight_dtype": "default",
+        "clip_name": "qwen3.5_9b_bf16.safetensors",
+        "clip_name_2": "None",
+        "clip_type": "moss_image",
+        "vae_name": "flux2-vae.safetensors",
+        "trigger_word_mode": "Prepend to Positive (Auto)",
+        "positive": "",
+        "negative": "",
+        "torch_compile": "Off",
+        "hide_prompt_boxes": true
+      },
       "color": "#223344",
       "bgcolor": "#1a2634"
     },
@@ -224,29 +286,37 @@
       ],
       "size": [
         450,
-        785
+        880
       ],
       "flags": {},
-      "order": 2,
+      "order": 4,
       "mode": 0,
+      "properties": {
+        "Node name for S&R": "UltimateRefinerMossPromptEnhancer",
+        "cnr_id": "ultimate-refiner"
+      },
       "inputs": [
         {
           "name": "clip",
+          "shape": 7,
           "type": "CLIP",
           "link": 4
         },
         {
           "name": "reference_image",
+          "shape": 7,
           "type": "IMAGE",
           "link": null
         },
         {
           "name": "studio_json_in",
+          "shape": 7,
           "type": "STRING",
           "link": null
         },
         {
           "name": "raw_llm_output_in",
+          "shape": 7,
           "type": "STRING",
           "link": null
         }
@@ -301,10 +371,7 @@
           ]
         }
       ],
-      "properties": {
-        "cnr_id": "ultimate-refiner",
-        "Node name for S&R": "UltimateRefinerMossPromptEnhancer"
-      },
+      "title": "Upstream LLM Enhancer (Set mode != Off to Drive Studio)",
       "widgets_values": [
         "Off (Bypass \u2014 Use Studio Directly)",
         "Embedded CLIP (Qwen3.5-9B / Zero Extra VRAM)",
@@ -312,7 +379,7 @@
         "3:2 Landscape (1216x832)",
         1216,
         832,
-        42,
+        697990465417756,
         "randomize",
         1536,
         0.65,
@@ -324,7 +391,25 @@
         "",
         "Auto (Full for External / Compact for Embedded)"
       ],
-      "title": "Upstream LLM Enhancer (Set mode != Off to Drive Studio)",
+      "widgets_values_named": {
+        "mode": "Off (Bypass \u2014 Use Studio Directly)",
+        "llm_backend": "Embedded CLIP (Qwen3.5-9B / Zero Extra VRAM)",
+        "prompt": "A warm storybook poster of a clothed anthropomorphic red fox baker holding a braided loaf on the left, a clothed arctic wolf traveler holding a brass lantern on the right, and a gold signboard FOX & LANTERN at the top.",
+        "resolution": "3:2 Landscape (1216x832)",
+        "width": 1216,
+        "height": 832,
+        "seed": 697990465417756,
+        "control_after_generate": "randomize",
+        "max_tokens": 1536,
+        "temperature": 0.65,
+        "thinking": false,
+        "api_provider": "llama.cpp Local (127.0.0.1:8080)",
+        "api_base_url": "http://127.0.0.1:8080/v1",
+        "api_model": "local-model",
+        "api_key": "",
+        "custom_system_prompt": "",
+        "prompt_knowledge": "Auto (Full for External / Compact for Embedded)"
+      },
       "color": "#1f3347",
       "bgcolor": "#284159"
     },
@@ -340,46 +425,58 @@
         880
       ],
       "flags": {},
-      "order": 3,
+      "order": 5,
       "mode": 0,
+      "properties": {
+        "Node name for S&R": "UltimateRefinerDiTRegionalPrompter",
+        "cnr_id": "ultimate-refiner"
+      },
       "inputs": [
         {
           "name": "model",
+          "shape": 7,
           "type": "MODEL",
           "link": 2
         },
         {
           "name": "clip",
+          "shape": 7,
           "type": "CLIP",
           "link": 3
         },
         {
           "name": "vae",
+          "shape": 7,
           "type": "VAE",
           "link": 5
         },
         {
           "name": "reference_image",
+          "shape": 7,
           "type": "IMAGE",
           "link": null
         },
         {
           "name": "extra_regions",
+          "shape": 7,
           "type": "REGIONAL_DATA",
           "link": null
         },
         {
           "name": "layout_json_in",
+          "shape": 7,
           "type": "STRING",
           "link": 30
         },
         {
           "name": "width_opt",
+          "shape": 7,
           "type": "INT",
           "link": 31
         },
         {
           "name": "height_opt",
+          "shape": 7,
           "type": "INT",
           "link": 32
         }
@@ -464,10 +561,7 @@
           "links": []
         }
       ],
-      "properties": {
-        "cnr_id": "ultimate-refiner",
-        "Node name for S&R": "UltimateRefinerDiTRegionalPrompter"
-      },
+      "title": "Kromoss / MOSS Native BBox Regional Studio",
       "widgets_values": [
         "None (Use Wired Model)",
         "default",
@@ -476,11 +570,23 @@
         "moss_image",
         "None (Use Wired VAE)",
         "Auto (Detect From Model)",
-        "{\"version\": 1, \"width\": 1216, \"height\": 832, \"aspect_ratio\": \"3:2 Landscape (1216x832)\", \"global_positive\": \"Warm painterly storybook illustration of a sunlit cozy artisan bakery and timber workshop at golden dusk, warm glowing lanterns, flour jars on wooden shelves, rich amber and teal twilight palette. Strictly PG-13 SFW framing, fully clothed subjects.\", \"global_negative\": \"\", \"base_background_prompt\": \"\", \"inheritance_mode\": \"Global Prefix + Regional Prompts\", \"base_weight\": 0.25, \"anti_bleed_strength\": 0.0, \"anti_bleed_end\": 0.35, \"smooth_release_width\": 0.12, \"global_loras\": [], \"moss_mode\": \"auto\", \"moss_canvas\": \"single\", \"moss_meta\": [\"storybook illustration\", \"anthro\", \"poster layout\"], \"moss_palette\": [], \"regions\": [{\"id\": \"r1\", \"name\": \"Left Fox Baker\", \"color\": \"#ef4444\", \"enabled\": true, \"solo\": false, \"shape\": \"rect\", \"rect\": {\"x\": 0.06, \"y\": 0.22, \"w\": 0.4, \"h\": 0.74}, \"polygon\": [], \"brush_png\": \"\", \"positive\": \"Fully clothed anthropomorphic red fox baker wearing a cream linen apron over a rolled-sleeve forest-green plaid flannel shirt and brown trousers, warmly holding a round wooden breadboard with a fresh golden braided brioche loaf.\", \"negative\": \"\", \"weight\": 1.0, \"feather\": 0.04, \"start_step\": 0.0, \"end_step\": 0.8, \"cutout\": false, \"lora_strength\": 1.0, \"loras\": [], \"moss_label\": \"character\", \"moss_text\": \"\", \"moss_tags\": [], \"moss_palette\": []}, {\"id\": \"r2\", \"name\": \"Right Wolf Explorer\", \"color\": \"#38bdf8\", \"enabled\": true, \"solo\": false, \"shape\": \"rect\", \"rect\": {\"x\": 0.54, \"y\": 0.22, \"w\": 0.4, \"h\": 0.74}, \"polygon\": [], \"brush_png\": \"\", \"positive\": \"Fully clothed anthropomorphic arctic wolf traveler wearing a navy canvas expedition jacket, knit scarf, and leather satchel straps, holding up a glowing brass oil lantern with warm amber light.\", \"negative\": \"\", \"weight\": 1.0, \"feather\": 0.04, \"start_step\": 0.0, \"end_step\": 0.8, \"cutout\": false, \"lora_strength\": 1.0, \"loras\": [], \"moss_label\": \"character\", \"moss_text\": \"\", \"moss_tags\": [], \"moss_palette\": []}, {\"id\": \"r3\", \"name\": \"Title Signboard\", \"color\": \"#facc15\", \"enabled\": true, \"solo\": false, \"shape\": \"rect\", \"rect\": {\"x\": 0.18, \"y\": 0.04, \"w\": 0.64, \"h\": 0.14}, \"polygon\": [], \"brush_png\": \"\", \"positive\": \"Embossed antique gold serif display lettering reading FOX & LANTERN centered on a carved dark walnut signboard.\", \"negative\": \"\", \"weight\": 1.0, \"feather\": 0.04, \"start_step\": 0.0, \"end_step\": 0.8, \"cutout\": false, \"lora_strength\": 1.0, \"loras\": [], \"moss_label\": \"text\", \"moss_text\": \"FOX & LANTERN\", \"moss_tags\": [], \"moss_palette\": []}]}",
+        "{\"version\":1,\"width\":1216,\"height\":832,\"aspect_ratio\":\"3:2 Landscape (1216x832)\",\"global_positive\":\"Warm painterly storybook illustration of a sunlit cozy artisan bakery and timber workshop at golden dusk, warm glowing lanterns, flour jars on wooden shelves, rich amber and teal twilight palette. Strictly PG-13 SFW framing, fully clothed subjects.\",\"global_negative\":\"\",\"base_background_prompt\":\"\",\"inheritance_mode\":\"Global Prefix + Regional Prompts\",\"base_weight\":0.25,\"anti_bleed_strength\":0,\"anti_bleed_end\":0.35,\"smooth_release_width\":0.12,\"global_loras\":[],\"moss_mode\":\"auto\",\"moss_canvas\":\"single\",\"moss_meta\":[\"storybook illustration\",\"anthro\",\"poster layout\"],\"moss_palette\":[],\"regions\":[{\"id\":\"r1\",\"name\":\"Left Fox Baker\",\"color\":\"#ef4444\",\"enabled\":true,\"solo\":false,\"shape\":\"rect\",\"rect\":{\"x\":0.06,\"y\":0.22,\"w\":0.4,\"h\":0.74},\"polygon\":[],\"brush_png\":\"\",\"positive\":\"Fully clothed anthropomorphic red fox baker wearing a cream linen apron over a rolled-sleeve forest-green plaid flannel shirt and brown trousers, warmly holding a round wooden breadboard with a fresh golden braided brioche loaf.\",\"negative\":\"\",\"weight\":1,\"feather\":0.04,\"start_step\":0,\"end_step\":0.8,\"cutout\":false,\"lora_strength\":1,\"loras\":[],\"moss_label\":\"character\",\"moss_text\":\"\",\"moss_tags\":[],\"moss_palette\":[]},{\"id\":\"r2\",\"name\":\"Right Wolf Explorer\",\"color\":\"#38bdf8\",\"enabled\":true,\"solo\":false,\"shape\":\"rect\",\"rect\":{\"x\":0.54,\"y\":0.22,\"w\":0.4,\"h\":0.74},\"polygon\":[],\"brush_png\":\"\",\"positive\":\"Fully clothed anthropomorphic arctic wolf traveler wearing a navy canvas expedition jacket, knit scarf, and leather satchel straps, holding up a glowing brass oil lantern with warm amber light.\",\"negative\":\"\",\"weight\":1,\"feather\":0.04,\"start_step\":0,\"end_step\":0.8,\"cutout\":false,\"lora_strength\":1,\"loras\":[],\"moss_label\":\"character\",\"moss_text\":\"\",\"moss_tags\":[],\"moss_palette\":[]},{\"id\":\"r3\",\"name\":\"Title Signboard\",\"color\":\"#facc15\",\"enabled\":true,\"solo\":false,\"shape\":\"rect\",\"rect\":{\"x\":0.18,\"y\":0.04,\"w\":0.64,\"h\":0.14},\"polygon\":[],\"brush_png\":\"\",\"positive\":\"Embossed antique gold serif display lettering reading FOX & LANTERN centered on a carved dark walnut signboard.\",\"negative\":\"\",\"weight\":1,\"feather\":0.04,\"start_step\":0,\"end_step\":0.8,\"cutout\":false,\"lora_strength\":1,\"loras\":[],\"moss_label\":\"text\",\"moss_text\":\"FOX & LANTERN\",\"moss_tags\":[],\"moss_palette\":[]}]}",
         "",
         1
       ],
-      "title": "Kromoss / MOSS Native BBox Regional Studio",
+      "widgets_values_named": {
+        "unet_name": "None (Use Wired Model)",
+        "weight_dtype": "default",
+        "clip_name": "None (Use Wired CLIP)",
+        "clip_name_2": "None",
+        "clip_type": "moss_image",
+        "vae_name": "None (Use Wired VAE)",
+        "latent_type": "Auto (Detect From Model)",
+        "studio_json": "{\"version\":1,\"width\":1216,\"height\":832,\"aspect_ratio\":\"3:2 Landscape (1216x832)\",\"global_positive\":\"Warm painterly storybook illustration of a sunlit cozy artisan bakery and timber workshop at golden dusk, warm glowing lanterns, flour jars on wooden shelves, rich amber and teal twilight palette. Strictly PG-13 SFW framing, fully clothed subjects.\",\"global_negative\":\"\",\"base_background_prompt\":\"\",\"inheritance_mode\":\"Global Prefix + Regional Prompts\",\"base_weight\":0.25,\"anti_bleed_strength\":0,\"anti_bleed_end\":0.35,\"smooth_release_width\":0.12,\"global_loras\":[],\"moss_mode\":\"auto\",\"moss_canvas\":\"single\",\"moss_meta\":[\"storybook illustration\",\"anthro\",\"poster layout\"],\"moss_palette\":[],\"regions\":[{\"id\":\"r1\",\"name\":\"Left Fox Baker\",\"color\":\"#ef4444\",\"enabled\":true,\"solo\":false,\"shape\":\"rect\",\"rect\":{\"x\":0.06,\"y\":0.22,\"w\":0.4,\"h\":0.74},\"polygon\":[],\"brush_png\":\"\",\"positive\":\"Fully clothed anthropomorphic red fox baker wearing a cream linen apron over a rolled-sleeve forest-green plaid flannel shirt and brown trousers, warmly holding a round wooden breadboard with a fresh golden braided brioche loaf.\",\"negative\":\"\",\"weight\":1,\"feather\":0.04,\"start_step\":0,\"end_step\":0.8,\"cutout\":false,\"lora_strength\":1,\"loras\":[],\"moss_label\":\"character\",\"moss_text\":\"\",\"moss_tags\":[],\"moss_palette\":[]},{\"id\":\"r2\",\"name\":\"Right Wolf Explorer\",\"color\":\"#38bdf8\",\"enabled\":true,\"solo\":false,\"shape\":\"rect\",\"rect\":{\"x\":0.54,\"y\":0.22,\"w\":0.4,\"h\":0.74},\"polygon\":[],\"brush_png\":\"\",\"positive\":\"Fully clothed anthropomorphic arctic wolf traveler wearing a navy canvas expedition jacket, knit scarf, and leather satchel straps, holding up a glowing brass oil lantern with warm amber light.\",\"negative\":\"\",\"weight\":1,\"feather\":0.04,\"start_step\":0,\"end_step\":0.8,\"cutout\":false,\"lora_strength\":1,\"loras\":[],\"moss_label\":\"character\",\"moss_text\":\"\",\"moss_tags\":[],\"moss_palette\":[]},{\"id\":\"r3\",\"name\":\"Title Signboard\",\"color\":\"#facc15\",\"enabled\":true,\"solo\":false,\"shape\":\"rect\",\"rect\":{\"x\":0.18,\"y\":0.04,\"w\":0.64,\"h\":0.14},\"polygon\":[],\"brush_png\":\"\",\"positive\":\"Embossed antique gold serif display lettering reading FOX & LANTERN centered on a carved dark walnut signboard.\",\"negative\":\"\",\"weight\":1,\"feather\":0.04,\"start_step\":0,\"end_step\":0.8,\"cutout\":false,\"lora_strength\":1,\"loras\":[],\"moss_label\":\"text\",\"moss_text\":\"FOX & LANTERN\",\"moss_tags\":[],\"moss_palette\":[]}]}",
+        "split_prompt": "",
+        "batch_size": 1,
+        "ur_regional_studio_ui": ""
+      },
       "color": "#232",
       "bgcolor": "#353"
     },
@@ -496,8 +602,12 @@
         380
       ],
       "flags": {},
-      "order": 4,
+      "order": 7,
       "mode": 0,
+      "properties": {
+        "Node name for S&R": "PreviewImage",
+        "cnr_id": "comfy-core"
+      },
       "inputs": [
         {
           "name": "images",
@@ -505,28 +615,35 @@
           "link": 14
         }
       ],
-      "outputs": [],
-      "properties": {
-        "cnr_id": "comfy-core",
-        "Node name for S&R": "PreviewImage"
-      },
+      "outputs": [
+        {
+          "name": "images",
+          "type": "IMAGE",
+          "links": null
+        }
+      ],
+      "title": "Regional BBox Layout Preview",
       "widgets_values": [],
-      "title": "Regional BBox Layout Preview"
+      "widgets_values_named": {}
     },
     {
       "id": 18,
       "type": "UltimateRefinerKromossArtistEmbeddings",
       "pos": [
         1535,
-        100
+        69.71153846153847
       ],
       "size": [
-        400,
+        460.7681640625,
         445
       ],
       "flags": {},
-      "order": 5,
+      "order": 6,
       "mode": 0,
+      "properties": {
+        "Node name for S&R": "UltimateRefinerKromossArtistEmbeddings",
+        "cnr_id": "ultimate-refiner"
+      },
       "inputs": [
         {
           "name": "positive",
@@ -535,6 +652,7 @@
         },
         {
           "name": "hires_positive_opt",
+          "shape": 7,
           "type": "CONDITIONING",
           "link": null
         }
@@ -561,21 +679,27 @@
           "links": []
         }
       ],
-      "properties": {
-        "cnr_id": "ultimate-refiner",
-        "Node name for S&R": "UltimateRefinerKromossArtistEmbeddings"
-      },
+      "title": "Kromoss Artist Embeddings (@autocomplete \u00b7 Empty = Bypass)",
       "widgets_values": [
         "Auto-Download: artist_embeddings_nolora.safetensors (HF ~16 MB \u2014 No Login)",
         "",
         "concat",
-        1.0,
+        1,
         "warn_and_skip",
         "linear",
-        0.0,
+        0,
         0
       ],
-      "title": "Kromoss Artist Embeddings (@autocomplete \u00b7 Empty = Bypass)",
+      "widgets_values_named": {
+        "embeddings_file": "Auto-Download: artist_embeddings_nolora.safetensors (HF ~16 MB \u2014 No Login)",
+        "artists": "",
+        "mode": "concat",
+        "strength": 1,
+        "unknown_artist": "warn_and_skip",
+        "bias_mapping": "linear",
+        "length_comp": 0,
+        "ref_tokens": 0
+      },
       "color": "#2b3654",
       "bgcolor": "#38466b"
     },
@@ -591,8 +715,12 @@
         520
       ],
       "flags": {},
-      "order": 6,
+      "order": 8,
       "mode": 0,
+      "properties": {
+        "Node name for S&R": "KSampler",
+        "cnr_id": "comfy-core"
+      },
       "inputs": [
         {
           "name": "model",
@@ -625,20 +753,25 @@
           ]
         }
       ],
-      "properties": {
-        "cnr_id": "comfy-core",
-        "Node name for S&R": "KSampler"
-      },
+      "title": "Kromoss Native BBox KSampler",
       "widgets_values": [
-        42,
+        813510499541066,
         "randomize",
-        30,
-        3.0,
+        8,
+        1,
         "euler",
         "simple",
-        1.0
+        1
       ],
-      "title": "Kromoss Native BBox KSampler"
+      "widgets_values_named": {
+        "seed": 813510499541066,
+        "control_after_generate": "randomize",
+        "steps": 8,
+        "cfg": 1,
+        "sampler_name": "euler",
+        "scheduler": "simple",
+        "denoise": 1
+      }
     },
     {
       "id": 8,
@@ -652,8 +785,12 @@
         75
       ],
       "flags": {},
-      "order": 7,
+      "order": 9,
       "mode": 0,
+      "properties": {
+        "Node name for S&R": "VAEDecode",
+        "cnr_id": "comfy-core"
+      },
       "inputs": [
         {
           "name": "samples",
@@ -675,27 +812,26 @@
             17
           ]
         }
-      ],
-      "properties": {
-        "cnr_id": "comfy-core",
-        "Node name for S&R": "VAEDecode"
-      },
-      "widgets_values": []
+      ]
     },
     {
       "id": 12,
       "type": "SaveImage",
       "pos": [
-        1985,
-        100
+        2045.7681640625,
+        69.71153846153847
       ],
       "size": [
         440,
         560
       ],
       "flags": {},
-      "order": 12,
+      "order": 10,
       "mode": 0,
+      "properties": {
+        "Node name for S&R": "SaveImage",
+        "cnr_id": "comfy-core"
+      },
       "inputs": [
         {
           "name": "images",
@@ -703,39 +839,47 @@
           "link": 17
         }
       ],
-      "outputs": [],
-      "properties": {
-        "cnr_id": "comfy-core",
-        "Node name for S&R": "SaveImage"
-      },
+      "outputs": [
+        {
+          "name": "images",
+          "type": "IMAGE",
+          "links": null
+        }
+      ],
       "widgets_values": [
         "Kromoss_MOSS_Regional"
-      ]
+      ],
+      "widgets_values_named": {
+        "filename_prefix": "Kromoss_MOSS_Regional"
+      }
     },
     {
       "id": 16,
       "type": "Note",
       "pos": [
-        40,
-        580
+        -14.00533353365362,
+        550.6293706293706
       ],
       "size": [
-        365,
+        430.601171875,
         440
       ],
       "flags": {},
-      "order": 14,
+      "order": 1,
       "mode": 0,
+      "properties": {
+        "Node name for S&R": "Note",
+        "cnr_id": "comfy-core"
+      },
       "inputs": [],
       "outputs": [],
-      "properties": {
-        "cnr_id": "comfy-core",
-        "Node name for S&R": "Note"
-      },
+      "title": "GUIDE \u2014 Kromoss Native BBox & Embedded Qwen3.5 LLM",
       "widgets_values": [
         "KROMOSS SMART LOADER + LORA STACKER + LLM ENHANCER GUIDE:\n\n1. Optional 8-Step DMD2 Turbo LoRA: pick your Turbo / Style LoRA in Node 1 (LoRA Stacker DiT) behind Smart Loader, then set KSampler to 8 steps & CFG 1.0.\n2. Single Prompt (No Split): click 'Single' on Node 4 (or choose 'Single Prompt (No Split / Caption Only)' in Studio Settings) if you want plain prose instead of regional BBoxes.\n3. Pre-Wired LLM Enhancer (Node 5 -> Node 4 layout_json_in + width_opt/height_opt): leave mode = 'Off' for direct Studio boxes & resolution, or switch mode to 'Auto' / 'Force Layout' / 'Force Caption' using Embedded Qwen3.5-9B or external llama.cpp / Ollama / OpenRouter / OpenAI / Gemini (with Auto prompt_knowledge)."
       ],
-      "title": "GUIDE \u2014 Kromoss Native BBox & Embedded Qwen3.5 LLM",
+      "widgets_values_named": {
+        "text": "KROMOSS SMART LOADER + LORA STACKER + LLM ENHANCER GUIDE:\n\n1. Optional 8-Step DMD2 Turbo LoRA: pick your Turbo / Style LoRA in Node 1 (LoRA Stacker DiT) behind Smart Loader, then set KSampler to 8 steps & CFG 1.0.\n2. Single Prompt (No Split): click 'Single' on Node 4 (or choose 'Single Prompt (No Split / Caption Only)' in Studio Settings) if you want plain prose instead of regional BBoxes.\n3. Pre-Wired LLM Enhancer (Node 5 -> Node 4 layout_json_in + width_opt/height_opt): leave mode = 'Off' for direct Studio boxes & resolution, or switch mode to 'Auto' / 'Force Layout' / 'Force Caption' using Embedded Qwen3.5-9B or external llama.cpp / Ollama / OpenRouter / OpenAI / Gemini (with Auto prompt_knowledge)."
+      },
       "color": "#432",
       "bgcolor": "#653"
     },
@@ -743,71 +887,34 @@
       "id": 17,
       "type": "Note",
       "pos": [
-        1985,
-        700
+        2025.3846153846152,
+        702.5
       ],
       "size": [
         440,
         340
       ],
       "flags": {},
-      "order": 15,
+      "order": 2,
       "mode": 0,
+      "properties": {
+        "Node name for S&R": "Note",
+        "cnr_id": "comfy-core"
+      },
       "inputs": [],
       "outputs": [],
-      "properties": {
-        "cnr_id": "comfy-core",
-        "Node name for S&R": "Note"
-      },
+      "title": "GUIDE \u2014 Kromoss Artist Embeddings & Sampling",
       "widgets_values": [
         "KROMOSS ARTIST EMBEDDINGS & SAMPLING:\n\n\u2022 Node 18 (Kromoss Artist Embeddings) supports lodestones/kromoss-artist-embeddings (artist_embeddings_nolora.safetensors) with live @artist autocomplete (auto-downloads ~16 MB when Auto-Download is selected). Leave artists empty for a bit-exact bypass; never wire negative conditioning through it. For long BBox JSON prompts, try length_comp = 0.30-0.50.\n\u2022 Direct 128ch Flux2 Decode: Kromoss renders crisp detail natively in Pass 1 (VAEDecode -> SaveImage directly for fast generation).\n\u2022 Standard Kromoss: 30-50 steps, CFG 3.0. For an 8-step DMD2 Turbo LoRA, set steps = 8 and CFG = 1.0."
       ],
-      "title": "GUIDE \u2014 Kromoss Artist Embeddings & Sampling",
+      "widgets_values_named": {
+        "text": "KROMOSS ARTIST EMBEDDINGS & SAMPLING:\n\n\u2022 Node 18 (Kromoss Artist Embeddings) supports lodestones/kromoss-artist-embeddings (artist_embeddings_nolora.safetensors) with live @artist autocomplete (auto-downloads ~16 MB when Auto-Download is selected). Leave artists empty for a bit-exact bypass; never wire negative conditioning through it. For long BBox JSON prompts, try length_comp = 0.30-0.50.\n\u2022 Direct 128ch Flux2 Decode: Kromoss renders crisp detail natively in Pass 1 (VAEDecode -> SaveImage directly for fast generation).\n\u2022 Standard Kromoss: 30-50 steps, CFG 3.0. For an 8-step DMD2 Turbo LoRA, set steps = 8 and CFG = 1.0."
+      },
       "color": "#432",
       "bgcolor": "#653"
     }
   ],
   "links": [
-    [
-      1,
-      1,
-      2,
-      2,
-      0,
-      "LORA_STACK"
-    ],
-    [
-      2,
-      2,
-      0,
-      4,
-      0,
-      "MODEL"
-    ],
-    [
-      3,
-      2,
-      1,
-      4,
-      1,
-      "CLIP"
-    ],
-    [
-      4,
-      2,
-      1,
-      5,
-      0,
-      "CLIP"
-    ],
-    [
-      5,
-      2,
-      2,
-      4,
-      2,
-      "VAE"
-    ],
     [
       6,
       4,
@@ -823,30 +930,6 @@
       18,
       0,
       "CONDITIONING"
-    ],
-    [
-      9,
-      18,
-      0,
-      6,
-      1,
-      "CONDITIONING"
-    ],
-    [
-      12,
-      4,
-      2,
-      6,
-      2,
-      "CONDITIONING"
-    ],
-    [
-      13,
-      4,
-      3,
-      6,
-      3,
-      "LATENT"
     ],
     [
       14,
@@ -881,6 +964,46 @@
       "IMAGE"
     ],
     [
+      1,
+      1,
+      2,
+      2,
+      0,
+      "LORA_STACK"
+    ],
+    [
+      4,
+      2,
+      1,
+      5,
+      0,
+      "CLIP"
+    ],
+    [
+      2,
+      2,
+      0,
+      4,
+      0,
+      "MODEL"
+    ],
+    [
+      3,
+      2,
+      1,
+      4,
+      1,
+      "CLIP"
+    ],
+    [
+      5,
+      2,
+      2,
+      4,
+      2,
+      "VAE"
+    ],
+    [
       30,
       5,
       0,
@@ -903,35 +1026,74 @@
       4,
       7,
       "INT"
+    ],
+    [
+      9,
+      18,
+      0,
+      6,
+      1,
+      "CONDITIONING"
+    ],
+    [
+      12,
+      4,
+      2,
+      6,
+      2,
+      "CONDITIONING"
+    ],
+    [
+      13,
+      4,
+      3,
+      6,
+      3,
+      "LATENT"
     ]
   ],
   "groups": [
     {
+      "id": 1,
       "title": "Step 1: LoRA Stacker + Smart Loader + LLM Enhancer",
       "bounding": [
-        14,
+        -82.63461538461547,
         18,
-        906,
-        1280
+        1006.1249999999998,
+        1412.8846153846155
       ],
       "color": "#3f789e",
-      "font_size": 20,
-      "flags": {}
+      "flags": {},
+      "font_size": 20
     },
     {
+      "id": 2,
       "title": "Step 2: Native BBox Regional Studio + Artist Embeddings + Sample & Save",
       "bounding": [
         940,
         18,
-        1510,
-        1410
+        1587.8846153846157,
+        1412.8846153846155
       ],
       "color": "#4b8a5c",
-      "font_size": 20,
-      "flags": {}
+      "flags": {},
+      "font_size": 20
     }
   ],
   "config": {},
-  "extra": {},
-  "version": 0.4
+  "extra": {
+    "ds": {
+      "scale": 0.5209115952917618,
+      "offset": [
+        1776.3595386013997,
+        365.9707913465627
+      ]
+    },
+    "frontendVersion": "1.61.13"
+  },
+  "version": 0.4,
+  "seed_widgets": {
+    "5": 6,
+    "6": 0
+  }
 }
