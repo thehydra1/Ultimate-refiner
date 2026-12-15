@@ -215,8 +215,8 @@ Both **`Regional Prompter (Studio)`** (SDXL) and **`DiT Regional Prompter (Studi
 * **Isolated Per-Region LoRA Stackers:** Assign character, species, or style LoRAs directly inside any region (`Region LoRAs (Isolated)`), scoping both UNet/DiT `HookGroup` weights and CLIP trigger-word encoding strictly to that region's spatial mask while exporting a mask-free **`clean_model`** wire for **`Hybrid Highres Fix`**.
 
 <p align="center">
-  <a href="docs/images/ui_regional_prompter_studio.jpg"><img src="docs/images/ui_regional_prompter_studio.jpg" alt="Pop-Out Regional Prompter Studio Interactive Modal GUI" width="100%" /></a>
-  <br /><sub><em>Click image to open full-resolution UI capture</em></sub>
+  <a href="docs/images/ui_regional_prompter_studio.jpg"><img src="docs/images/ui_regional_prompter_studio.jpg" alt="Pop-Out SDXL Regional Prompter Studio Interactive Modal GUI" width="100%" /></a>
+  <br /><sub><em>SDXL Regional Studio mode (Multi-Shape Masks &amp; Isolated Per-Region LoRAs) — click image to open full-resolution UI capture</em></sub>
 </p>
 
 #### SDXL — Multi-Species Separation & Isolated Per-Region LoRAs
@@ -242,6 +242,11 @@ Applying heavy style and fur enhancer LoRAs globally in a single prompt causes f
 When **`DiT Regional Prompter (Studio)`** detects a **`MOSSImage`** / **Kromoss** checkpoint, it automatically switches into native BBox mode—converting Studio rectangles, polygons, brush masks, literal `"text"` regions, and `single` / `multi_panel` / `collage` canvas layouts into exact OpenMOSS-compatible single-line `abs_centralized / yxyx` JSON with **zero diffusion overhead** and support for nested sub-boxes (e.g., character box + held object box + shoulder companion + literal typography):
 * **`MOSS Prompt & Layout Enhancer`:** Optionally sits upstream of Studio (`Off` bypass by default), using wired **Qwen3.5-9B CLIP** (`clip.generate()`, `0` extra VRAM) or **External OpenAI-compatible APIs** (`llama.cpp`, Ollama, LM Studio, KoboldCpp, vLLM, OpenRouter, OpenAI, Gemini, DeepSeek, Groq) with **`Auto` / `Full` MOSS Skill + Few-Shot Knowledge** to author full spatial layouts and drive Studio's resolution automatically (`width_opt` / `height_opt`).
 * **`Kromoss Artist Embeddings`:** Injects `artist_embeddings_nolora.safetensors` (`~16 MB`, ungated Hugging Face auto-download triggered automatically on `@` typing or queue) with zero-weight-load header search (`@artist:1.2`), `concat` / `blend` modes, and clean bit-exact bypass when left empty.
+
+<p align="center">
+  <a href="docs/images/ui_dit_kromoss_regional_studio.jpg"><img src="docs/images/ui_dit_kromoss_regional_studio.jpg" alt="DiT / Kromoss Native BBox Regional Prompter Studio Modal GUI" width="100%" /></a>
+  <br /><sub><em>DiT / Kromoss Native BBox Studio mode — click image to open full-resolution UI capture</em></sub>
+</p>
 
 <p align="center">
   <img src="docs/images/kromoss_native_bbox_showcase.jpg" alt="Kromoss Native BBox Regional Studio Anthro Showcase XY Grid with BBox Overlays" width="100%" />
@@ -321,7 +326,7 @@ Every SDXL and DiT Refiner node renders a live inline canvas plot plus a `1920×
 Every showcase image in this repository was generated locally in ComfyUI with fixed seeds and zero post-processing outside the documented nodes.
 
 <details>
-<summary><strong>Click to expand: Full Verbatim Model, LoRA, Prompt, Seed &amp; Parameter Table (All 19 Visuals: 11 Generated Showcases, Telemetry &amp; 8 Live UI Captures)</strong></summary>
+<summary><strong>Click to expand: Full Verbatim Model, LoRA, Prompt, Seed &amp; Parameter Table (All 20 Visuals: 11 Generated Showcases, Telemetry &amp; 9 Live UI Captures)</strong></summary>
 
 1. **[`hero_sdxl_before_after.jpg`](docs/images/hero_sdxl_before_after.jpg)** (`3WolfMondAI-SDG v1.0`, SDXL V-Prediction + ZSNR via `Smart Loader` + `LoRA Stacker`: Custom Style LoRA @ `0.85`, Fur Enhancer LoRA @ `0.60`)
    * **Comparison:** Raw Baseline (`Off`) vs. `SDXL (Simple)` (`Anime - High` + `Spectral 3-Band` + `Split-Brain +0.14` + `FreeU Subtle Depth`) vs. `+ Highres Fix (Hybrid) 1.75x` (`2x Double Pass`, `4x-AnimeSharp`, `denoise=0.36/0.26`, `Crisp` detail, `Balanced` protection)
@@ -377,7 +382,7 @@ Every showcase image in this repository was generated locally in ComfyUI with fi
 
 11. **[`kromoss_native_bbox_showcase.jpg`](docs/images/kromoss_native_bbox_showcase.jpg)** (`kromoss_bf16_OPD-priming` + `Custom Style OPD LoRA (0.85)` + `8-Step OPD Turbo (1.0)`, Single-Pass Native `abs_centralized / yxyx` BBox, `8` Steps, `CFG = 1.0`, `euler / simple`, `1216×832`) — 4-scene Anthro Pitchdeck verifying nested held props, `"FOX & HEARTH"` literal text rendering, multi-species duo + center prop, dual nested sub-boxes, and 3-panel comic strips.
 
-12. **UI & Diagnostic Captures (8 files):** [`diagnostic_telemetry_chart.jpg`](docs/images/diagnostic_telemetry_chart.jpg) ([diagnostics.py](core/diagnostics.py)); [`ui_regional_prompter_studio.jpg`](docs/images/ui_regional_prompter_studio.jpg), [`ui_smart_loader_lora_stacker.jpg`](docs/images/ui_smart_loader_lora_stacker.jpg), and [`workflow_1_sdxl_hybrid.jpg`](docs/images/workflow_1_sdxl_hybrid.jpg)–[`workflow_5_kromoss_moss_bbox.jpg`](docs/images/workflow_5_kromoss_moss_bbox.jpg) (captured at full high-DPI resolution directly from live ComfyUI `v0.48.0`).
+12. **UI & Diagnostic Captures (9 files):** [`diagnostic_telemetry_chart.jpg`](docs/images/diagnostic_telemetry_chart.jpg) ([diagnostics.py](core/diagnostics.py)); [`ui_regional_prompter_studio.jpg`](docs/images/ui_regional_prompter_studio.jpg), [`ui_dit_kromoss_regional_studio.jpg`](docs/images/ui_dit_kromoss_regional_studio.jpg), [`ui_smart_loader_lora_stacker.jpg`](docs/images/ui_smart_loader_lora_stacker.jpg), and [`workflow_1_sdxl_hybrid.jpg`](docs/images/workflow_1_sdxl_hybrid.jpg)–[`workflow_5_kromoss_moss_bbox.jpg`](docs/images/workflow_5_kromoss_moss_bbox.jpg) (captured at full high-DPI resolution directly from live ComfyUI `v0.48.0`).
 
 </details>
 
