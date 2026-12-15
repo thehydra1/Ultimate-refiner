@@ -22,7 +22,7 @@ function ensurePopupStyles() {
             z-index: 12000;
             min-width: 260px;
             max-width: 380px;
-            max-height: 240px;
+            max-height: 340px;
             overflow-y: auto;
             background: #131722;
             border: 1px solid #38bdf8;
@@ -168,7 +168,7 @@ function attachKromossArtistAutocomplete(node, attempt = 0) {
 
         const rect = ta.getBoundingClientRect();
         pop.style.left = `${Math.max(8, Math.min(window.innerWidth - 390, rect.left))}px`;
-        pop.style.top = `${Math.min(window.innerHeight - 250, rect.bottom + 4)}px`;
+        pop.style.top = `${Math.min(window.innerHeight - 350, rect.bottom + 4)}px`;
         pop.style.display = "block";
     }
 
@@ -196,7 +196,7 @@ function attachKromossArtistAutocomplete(node, attempt = 0) {
         const autoUpdParam = autoUpdW?.value === false ? "0" : "1";
         try {
             const resp = await api.fetchApi(
-                `/ultimate_refiner/kromoss_artists?file=${encodeURIComponent(embFile)}&q=${encodeURIComponent(span.query)}&limit=25&auto_update=${autoUpdParam}`
+                `/ultimate_refiner/kromoss_artists?file=${encodeURIComponent(embFile)}&q=${encodeURIComponent(span.query)}&limit=80&auto_update=${autoUpdParam}`
             );
             if (seq !== fetchSeq) return;
             const data = await resp.json();

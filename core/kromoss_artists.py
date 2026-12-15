@@ -334,9 +334,9 @@ def _find_existing_default_embeddings() -> Optional[Path]:
 
 _DOWNLOAD_LOCK = threading.Lock()
 _DOWNLOAD_STATE: Dict[str, Any] = {"running": False, "error": ""}
-UPDATE_CHECK_TTL_SEC = 1800.0
 _UPDATE_CHECK_LOCK = threading.Lock()
 _UPDATE_CHECK_STATE: Dict[str, Any] = {
+    "checked_once": False,
     "last_check": 0.0,
     "last_remote_etag": "",
     "last_remote_size": 0,
@@ -436,7 +436,9 @@ def _download_default_embeddings_to(target: Path) -> Path:
             except OSError:
                 pass
         raise
-    _UPDATE_CHECK_STATE["last_check"] = time.monotonic()
+    with _UPDATE_CHECK_LOCK:
+        _UPDATE_CHECK_STATE["checked_once"] = True
+        _UPDATE_CHECK_STATE["last_check"] = time.monotonic()
     return target
 
 
@@ -462,7 +464,7 @@ def check_and_update_default_embeddings(
     timeout: float = 5.0,
 ) -> Dict[str, Any]:
     """
-    Checks Hugging Face (at most once per `UPDATE_CHECK_TTL_SEC` unless `force=True`) for a newer
+    Checks Hugging Face once per ComfyUI session on first use (unless `force=True`) for a newer
     `artist_embeddings_nolora.safetensors` release via lightweight HTTP HEAD ETag/Content-Length.
     Atomically replaces the local file when outdated. Safe offline: network errors fall back to the
     existing local file without raising.
@@ -473,27 +475,28 @@ def check_and_update_default_embeddings(
         cnt = len(load_vocab_index(downloaded).artists)
         return {"checked": True, "updated": True, "path": str(downloaded), "artist_count": cnt, "error": ""}
 
-    now = time.monotonic()
     if not force:
         with _UPDATE_CHECK_LOCK:
-            last_t = float(_UPDATE_CHECK_STATE.get("last_check", 0.0) or 0.0)
-            if last_t > 0.0 and (now - last_t) < UPDATE_CHECK_TTL_SEC:
+            if _UPDATE_CHECK_STATE.get("checked_once"):
                 return {"checked": False, "updated": False, "path": str(resolved_target), "error": ""}
 
     try:
         remote_meta = _fetch_remote_default_meta(timeout=timeout)
     except Exception as exc:
         with _UPDATE_CHECK_LOCK:
+            _UPDATE_CHECK_STATE["checked_once"] = True
             _UPDATE_CHECK_STATE["last_check"] = time.monotonic()
         log.debug("Kromoss artist embedding update check skipped (offline/error): %s", exc)
         return {"checked": False, "updated": False, "path": str(resolved_target), "error": str(exc)}
 
     if not remote_meta:
         with _UPDATE_CHECK_LOCK:
+            _UPDATE_CHECK_STATE["checked_once"] = True
             _UPDATE_CHECK_STATE["last_check"] = time.monotonic()
         return {"checked": False, "updated": False, "path": str(resolved_target), "error": "Empty response"}
 
     with _UPDATE_CHECK_LOCK:
+        _UPDATE_CHECK_STATE["checked_once"] = True
         _UPDATE_CHECK_STATE["last_check"] = time.monotonic()
         _UPDATE_CHECK_STATE["last_remote_etag"] = str(remote_meta.get("etag") or "")
         _UPDATE_CHECK_STATE["last_remote_size"] = int(remote_meta.get("size") or 0)
@@ -528,13 +531,11 @@ def check_and_update_default_embeddings(
 
 
 def start_background_update_check(target_path: Path, force: bool = False) -> bool:
-    """Spawns a single non-blocking daemon thread to refresh `artist_embeddings_nolora.safetensors` if stale."""
-    now = time.monotonic()
+    """Spawns a single non-blocking daemon thread once per session to refresh `artist_embeddings_nolora.safetensors` if stale."""
     with _UPDATE_CHECK_LOCK:
         if _UPDATE_CHECK_STATE.get("checking") or _DOWNLOAD_STATE.get("running"):
             return False
-        last_t = float(_UPDATE_CHECK_STATE.get("last_check", 0.0) or 0.0)
-        if not force and last_t > 0.0 and (now - last_t) < UPDATE_CHECK_TTL_SEC:
+        if not force and _UPDATE_CHECK_STATE.get("checked_once"):
             return False
         _UPDATE_CHECK_STATE["checking"] = True
 
@@ -640,7 +641,7 @@ def resolve_kromoss_embedding_path(
 def search_artists(
     emb_selection: str,
     query: str = "",
-    limit: int = 25,
+    limit: int = 80,
     auto_download: bool = False,
     auto_update: bool = False,
 ) -> Dict[str, Any]:
@@ -666,7 +667,7 @@ def search_artists(
     vocab = load_vocab_index(path)
     q_raw = str(query or "").strip().lstrip("@").lower()
     q_norm = _normalize_artist_key(q_raw)
-    cap = max(1, min(100, int(limit)))
+    cap = max(1, min(200, int(limit)))
 
     if not q_raw:
         top = [{"name": n, "count": c} for n, c in vocab.ranked[:cap]]

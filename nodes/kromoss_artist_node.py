@@ -65,9 +65,9 @@ def _register_kromoss_artist_routes() -> None:
             raw_upd = str(request.rel_url.query.get("auto_update", "1")).strip().lower()
             auto_upd = raw_upd not in ("0", "false", "no", "off")
             try:
-                limit = int(request.rel_url.query.get("limit", "25"))
+                limit = int(request.rel_url.query.get("limit", "80"))
             except Exception:
-                limit = 25
+                limit = 80
             try:
                 payload = search_artists(
                     emb_file,
@@ -207,9 +207,9 @@ class UltimateRefinerKromossArtistEmbeddings:
                     "label_off": "Local Only (Offline)",
                     "advanced": True,
                     "tooltip": (
-                        "Automatically check Hugging Face (at most once every 30 min via lightweight HEAD ETag/SHA256) "
-                        "and atomically pull newer releases of artist_embeddings_nolora.safetensors. Safe offline — falls "
-                        "back silently to the local file if unreachable; never modifies custom embedding files."
+                        "Automatically check Hugging Face once per ComfyUI session on first use (via lightweight HEAD "
+                        "ETag/SHA256) and atomically pull newer releases of artist_embeddings_nolora.safetensors. Safe "
+                        "offline — falls back silently to the local file; right-click the node to check manually anytime."
                     ),
                 }),
             },

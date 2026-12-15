@@ -243,6 +243,7 @@ class TestKromossArtistEmbeddings(unittest.TestCase):
             v2_sha = hashlib.sha256(v2_bytes).hexdigest()
 
             def reset_check_state():
+                ka._UPDATE_CHECK_STATE["checked_once"] = False
                 ka._UPDATE_CHECK_STATE["last_check"] = 0.0
                 ka._UPDATE_CHECK_STATE["checking"] = False
 
@@ -265,7 +266,7 @@ class TestKromossArtistEmbeddings(unittest.TestCase):
                 self.assertFalse(r_same["updated"])
                 self.assertEqual(dl_count, 0)
 
-            # 2. Offline / network error -> silently preserves local file untouched
+            # 2. Offline / network error -> silently preserves local file untouched and marks checked_once
             reset_check_state()
             with patch.object(ka, "_fetch_remote_default_meta", side_effect=OSError("offline")):
                 r_off = ka.check_and_update_default_embeddings(emb_path, force=False)
@@ -273,7 +274,7 @@ class TestKromossArtistEmbeddings(unittest.TestCase):
                 self.assertFalse(r_off["updated"])
                 self.assertEqual(emb_path.read_bytes(), orig_bytes)
 
-            # 3. TTL throttle skips repeat check immediately after an attempt unless force=True
+            # 3. Once-per-session guard skips repeat checks unless force=True
             head_calls = []
 
             def fake_head(timeout=5.0):
@@ -299,7 +300,19 @@ class TestKromossArtistEmbeddings(unittest.TestCase):
                 self.assertEqual(hits["total"], 5)
                 self.assertEqual(hits["artists"][0]["name"], "new_artist_v2")
 
-            # 5. Custom embedding filenames are never treated as HF default
+            # 5. Artist autocomplete default limit is 80 (independently of base tag autocomplete)
+            many_artists = [f"artist_{i:03d}" for i in range(95)]
+            many_counts = {a: 1000 - i for i, a in enumerate(many_artists)}
+            many_path = tmp_dir / "many_artists.safetensors"
+            save_file(
+                {"weight": torch.randn((95, 64), dtype=torch.float32)},
+                str(many_path),
+                metadata={"vocab_json": json.dumps({"version": 1, "artists": many_artists, "counts": many_counts})},
+            )
+            hits_many = ka.search_artists(str(many_path), query="artist_", auto_update=False)
+            self.assertEqual(len(hits_many["artists"]), 80)
+
+            # 6. Custom embedding filenames are never treated as HF default
             self.assertTrue(ka._is_hf_default_selection(ka.AUTO_DOWNLOAD_CHOICE))
             self.assertTrue(ka._is_hf_default_selection(ka.HF_DEFAULT_FILENAME))
             self.assertFalse(ka._is_hf_default_selection("my_custom_artists.safetensors"))
