@@ -904,6 +904,7 @@ function renderRegionalCanvas(canvas, state, opts = {}) {
         showHandles = false,
         inProgressPoly = null,
         brushCursor = null,
+        liveBrush = null,
         compact = false,
         isDitStudio = false,
         onRedraw = null,
@@ -922,10 +923,14 @@ function renderRegionalCanvas(canvas, state, opts = {}) {
 
     const activeSet = new Set(getActiveRegions(state.regions).map((r) => r.id));
 
-    // Offscreen layer for tinted brush masks & cutout preview
-    const layerCanvas = document.createElement("canvas");
-    layerCanvas.width = w;
-    layerCanvas.height = h;
+    // Reused per-canvas offscreen layer for tinted brush masks & cutout preview
+    let layerCanvas = canvas._urLayerCanvas;
+    if (!layerCanvas) {
+        layerCanvas = document.createElement("canvas");
+        canvas._urLayerCanvas = layerCanvas;
+    }
+    if (layerCanvas.width !== w) layerCanvas.width = w;
+    if (layerCanvas.height !== h) layerCanvas.height = h;
     const lctx = layerCanvas.getContext("2d");
 
     // Draw regions bottom-to-top
@@ -935,16 +940,18 @@ function renderRegionalCanvas(canvas, state, opts = {}) {
         const fillAlpha = !isActive ? 0.08 : isSelected ? 0.42 : 0.28;
         const strokeAlpha = !isActive ? 0.25 : isSelected ? 1.0 : 0.78;
         const blurPx = showFeather && reg.feather > 0.002 ? Math.max(1, reg.feather * Math.min(w, h) * 0.35) : 0;
+        const brushSrc = reg.shape === "brush"
+            ? ((liveBrush && liveBrush.id === reg.id && liveBrush.canvas) ? liveBrush.canvas : getBrushImage(reg.brush_png, onRedraw))
+            : null;
 
         // If this region is a Cutout and active, punch out a subtle dark backing before painting
         if (reg.cutout && isActive) {
             ctx.save();
             if (blurPx > 0) ctx.filter = `blur(${blurPx.toFixed(1)}px)`;
-            if (reg.shape === "brush" && reg.brush_png) {
-                const bimg = getBrushImage(reg.brush_png, onRedraw);
-                if (bimg) {
+            if (reg.shape === "brush") {
+                if (brushSrc) {
                     lctx.clearRect(0, 0, w, h);
-                    lctx.drawImage(bimg, 0, 0, w, h);
+                    lctx.drawImage(brushSrc, 0, 0, w, h);
                     lctx.globalCompositeOperation = "source-in";
                     lctx.fillStyle = "rgba(15, 18, 26, 0.55)";
                     lctx.fillRect(0, 0, w, h);
@@ -963,10 +970,9 @@ function renderRegionalCanvas(canvas, state, opts = {}) {
         if (blurPx > 0) ctx.filter = `blur(${blurPx.toFixed(1)}px)`;
 
         if (reg.shape === "brush") {
-            const bimg = getBrushImage(reg.brush_png, onRedraw);
-            if (bimg) {
+            if (brushSrc) {
                 lctx.clearRect(0, 0, w, h);
-                lctx.drawImage(bimg, 0, 0, w, h);
+                lctx.drawImage(brushSrc, 0, 0, w, h);
                 lctx.globalCompositeOperation = "source-in";
                 lctx.fillStyle = hexToRgba(reg.color, Math.min(0.75, fillAlpha + 0.15));
                 lctx.fillRect(0, 0, w, h);
@@ -1385,18 +1391,23 @@ function openRegionalStudioModal(initialState, initialRefUrl, onCommit, isDitStu
         img.src = refUrl;
     }
 
-    // Offscreen persistent brush canvas (256x256) for fast painting
+    // Offscreen persistent brush canvas (256x256) for fast synchronous painting
     const BRUSH_RES = 256;
     const brushBuf = document.createElement("canvas");
     brushBuf.width = BRUSH_RES;
     brushBuf.height = BRUSH_RES;
     const brushCtx = brushBuf.getContext("2d");
+    let brushBufRegionId = null;
 
     function loadRegionBrushIntoBuf(reg) {
+        brushBufRegionId = reg ? reg.id : null;
         brushCtx.clearRect(0, 0, BRUSH_RES, BRUSH_RES);
         if (reg && reg.brush_png) {
+            const targetId = reg.id;
             const img = getBrushImage(reg.brush_png, () => {
-                loadRegionBrushIntoBuf(reg);
+                if (brushBufRegionId !== targetId) return;
+                brushCtx.clearRect(0, 0, BRUSH_RES, BRUSH_RES);
+                brushCtx.drawImage(img, 0, 0, BRUSH_RES, BRUSH_RES);
                 redrawStage();
             });
             if (img) brushCtx.drawImage(img, 0, 0, BRUSH_RES, BRUSH_RES);
@@ -1407,6 +1418,7 @@ function openRegionalStudioModal(initialState, initialRefUrl, onCommit, isDitStu
         if (!reg) return;
         reg.shape = "brush";
         reg.brush_png = brushBuf.toDataURL("image/png");
+        getBrushImage(reg.brush_png, redrawStage);
     }
 
     // Create Modal DOM
@@ -1658,6 +1670,14 @@ function openRegionalStudioModal(initialState, initialRefUrl, onCommit, isDitStu
     }
 
     function redrawStage() {
+        const curSel = getSelectedRegion();
+        const useLiveBrush = Boolean(
+            brushBufRegionId
+            && curSel
+            && curSel.id === brushBufRegionId
+            && curSel.shape === "brush"
+            && (dragMode === "paint" || activeTool === "brush" || activeTool === "eraser")
+        );
         renderRegionalCanvas(stageCanvas, state, {
             selectedId,
             refImage: refImg,
@@ -1666,6 +1686,7 @@ function openRegionalStudioModal(initialState, initialRefUrl, onCommit, isDitStu
             showHandles: activeTool === "select" || activeTool === "rect" || activeTool === "polygon",
             inProgressPoly,
             brushCursor,
+            liveBrush: useLiveBrush ? { id: brushBufRegionId, canvas: brushBuf } : null,
             compact: false,
             isDitStudio,
             onRedraw: redrawStage,
@@ -1800,18 +1821,22 @@ function openRegionalStudioModal(initialState, initialRefUrl, onCommit, isDitStu
         if (!undoStack.length) return;
         redoStack.push(deepClone(state));
         state = undoStack.pop();
+        brushBufRegionId = null;
         if (selectedId !== GLOBAL_LAYER_ID && !state.regions.some((r) => r.id === selectedId)) {
             selectedId = state.regions[0]?.id || GLOBAL_LAYER_ID;
         }
+        if (activeTool === "brush" || activeTool === "eraser") loadRegionBrushIntoBuf(getSelectedRegion());
         syncAllUI();
     }
     function doRedo() {
         if (!redoStack.length) return;
         undoStack.push(deepClone(state));
         state = redoStack.pop();
+        brushBufRegionId = null;
         if (selectedId !== GLOBAL_LAYER_ID && !state.regions.some((r) => r.id === selectedId)) {
             selectedId = state.regions[0]?.id || GLOBAL_LAYER_ID;
         }
+        if (activeTool === "brush" || activeTool === "eraser") loadRegionBrushIntoBuf(getSelectedRegion());
         syncAllUI();
     }
     undoBtn.onclick = doUndo;
@@ -2308,7 +2333,9 @@ function openRegionalStudioModal(initialState, initialRefUrl, onCommit, isDitStu
                 const gpWrap = document.createElement("div"); gpWrap.className = "ur-field";
                 gpWrap.innerHTML = `<span class="ur-label">Global Positive Prompt (Style / Quality / Scene)</span>`;
                 const gpTa = document.createElement("textarea"); gpTa.className = "ur-textarea"; gpTa.style.minHeight = "116px";
-                gpTa.placeholder = "masterpiece, best quality, 2girls, anime style, golden hour lighting...";
+                gpTa.placeholder = isDitStudio
+                    ? "Warm painterly illustration of a cozy sunlit bakery and workshop at golden dusk..."
+                    : "masterpiece, best quality, 2girls, anime style, golden hour lighting...";
                 gpTa.value = state.global_positive || "";
                 gpWrap.appendChild(gpTa);
                 inspectorScroll.appendChild(gpWrap);
@@ -2365,14 +2392,29 @@ function openRegionalStudioModal(initialState, initialRefUrl, onCommit, isDitStu
                     inspectorScroll.appendChild(mossBox);
                 }
 
-                // Global Negative
-                const gnWrap = document.createElement("div"); gnWrap.className = "ur-field";
-                gnWrap.innerHTML = `<span class="ur-label">Global Negative Prompt</span>`;
-                const gnTa = document.createElement("textarea"); gnTa.className = "ur-textarea"; gnTa.style.minHeight = "80px";
-                gnTa.placeholder = "worst quality, lowres, bad anatomy, watermark...";
+                // Global Negative (collapsible optional drawer on DiT/Kromoss since CFG 1.0 Turbo ignores negative)
+                const gnTa = document.createElement("textarea"); gnTa.className = "ur-textarea"; gnTa.style.minHeight = "72px";
+                gnTa.placeholder = isDitStudio
+                    ? "Optional (leave empty for 8-step Turbo @ CFG 1.0; use at CFG >= 2.0)..."
+                    : "worst quality, lowres, bad anatomy, watermark...";
                 gnTa.value = state.global_negative || "";
-                gnWrap.appendChild(gnTa);
-                inspectorScroll.appendChild(gnWrap);
+                if (isDitStudio) {
+                    const gnDet = document.createElement("details");
+                    gnDet.style.cssText = "background:#111827;border:1px solid #263147;border-radius:7px;padding:8px 10px;";
+                    gnDet.open = Boolean((state.global_negative || "").trim());
+                    const gnSum = document.createElement("summary");
+                    gnSum.className = "ur-sublabel";
+                    gnSum.style.cssText = "cursor:pointer;font-weight:600;color:#94a3b8;user-select:none;";
+                    gnSum.textContent = "Global Negative Prompt (Optional — ignored at CFG 1.0 Turbo)";
+                    gnTa.style.marginTop = "7px";
+                    gnDet.append(gnSum, gnTa);
+                    inspectorScroll.appendChild(gnDet);
+                } else {
+                    const gnWrap = document.createElement("div"); gnWrap.className = "ur-field";
+                    gnWrap.innerHTML = `<span class="ur-label">Global Negative Prompt</span>`;
+                    gnWrap.appendChild(gnTa);
+                    inspectorScroll.appendChild(gnWrap);
+                }
                 attachPromptAutocomplete(gnTa, (v) => { state.global_negative = v; });
 
                 const divG = document.createElement("div"); divG.className = "ur-divider";
@@ -2440,7 +2482,9 @@ function openRegionalStudioModal(initialState, initialRefUrl, onCommit, isDitStu
             posWrap.innerHTML = `<span class="ur-label">Region Positive Prompt</span>`;
             const posTa = document.createElement("textarea");
             posTa.className = "ur-textarea"; posTa.style.minHeight = "96px";
-            posTa.placeholder = "1girl, red hair, wizard hat, glowing staff, smiling...";
+            posTa.placeholder = isDitStudio
+                ? "Clothed anthropomorphic red fox baker holding a warm braided brioche loaf..."
+                : "1girl, red hair, wizard hat, glowing staff, smiling...";
             posTa.value = reg.positive || "";
             posWrap.appendChild(posTa);
             inspectorScroll.appendChild(posWrap);
@@ -2448,13 +2492,13 @@ function openRegionalStudioModal(initialState, initialRefUrl, onCommit, isDitStu
 
             if (isDitStudio) {
                 const mossRegBox = document.createElement("div");
-                mossRegBox.style.cssText = "background:#141b2c;padding:8px 10px;border-radius:7px;border:1px solid #2b3855;display:flex;flex-direction:column;gap:7px;min-width:0;";
+                mossRegBox.style.cssText = "background:#141b2c;padding:10px 12px;border-radius:7px;border:1px solid #2b3855;display:flex;flex-direction:column;gap:8px;min-width:0;";
                 const mTop = document.createElement("div"); mTop.className = "ur-grid2";
-                mTop.style.gridTemplateColumns = "minmax(0, 1.25fr) minmax(0, 1fr)";
+                mTop.style.gridTemplateColumns = "minmax(0, 1.15fr) minmax(0, 1fr)";
                 const lblWrap = document.createElement("div"); lblWrap.className = "ur-field";
                 lblWrap.innerHTML = `<span class="ur-sublabel">MOSS / Kromoss Item Label</span>`;
                 const lblSel = document.createElement("select"); lblSel.className = "ur-select";
-                [["object", "object (Default / General / Prop)"], ["character", "character (Person / Creature)"], ["text", "text (Exact Copy)"]].forEach(([v, l]) => {
+                [["object", "object (Default)"], ["character", "character (Subject)"], ["text", "text (Exact Copy)"]].forEach(([v, l]) => {
                     const o = document.createElement("option"); o.value = v; o.textContent = l; lblSel.appendChild(o);
                 });
                 lblSel.value = reg.moss_label || "object";
@@ -2490,16 +2534,31 @@ function openRegionalStudioModal(initialState, initialRefUrl, onCommit, isDitStu
                 inspectorScroll.appendChild(mossRegBox);
             }
 
-            // Negative Prompt
-            const negWrap = document.createElement("div");
-            negWrap.className = "ur-field";
-            negWrap.innerHTML = `<div class="ur-field-row"><span class="ur-label">Region Negative Prompt</span><span class="ur-sublabel">Optional · merged w/ global</span></div>`;
+            // Negative Prompt (collapsible optional drawer on DiT/Kromoss since CFG 1.0 Turbo ignores negative)
             const negTa = document.createElement("textarea");
             negTa.className = "ur-textarea"; negTa.style.minHeight = "54px";
-            negTa.placeholder = "Optional exclusions for this region only (e.g. blue hair, armor)...";
+            negTa.placeholder = isDitStudio
+                ? "Optional (leave empty for 8-step Turbo @ CFG 1.0)..."
+                : "Optional exclusions for this region only (e.g. blue hair, armor)...";
             negTa.value = reg.negative || "";
-            negWrap.appendChild(negTa);
-            inspectorScroll.appendChild(negWrap);
+            if (isDitStudio) {
+                const negDet = document.createElement("details");
+                negDet.style.cssText = "background:#111827;border:1px solid #263147;border-radius:7px;padding:8px 10px;";
+                negDet.open = Boolean((reg.negative || "").trim());
+                const negSum = document.createElement("summary");
+                negSum.className = "ur-sublabel";
+                negSum.style.cssText = "cursor:pointer;font-weight:600;color:#94a3b8;user-select:none;";
+                negSum.textContent = "Region Negative Prompt (Optional — ignored at CFG 1.0 Turbo)";
+                negTa.style.marginTop = "7px";
+                negDet.append(negSum, negTa);
+                inspectorScroll.appendChild(negDet);
+            } else {
+                const negWrap = document.createElement("div");
+                negWrap.className = "ur-field";
+                negWrap.innerHTML = `<div class="ur-field-row"><span class="ur-label">Region Negative Prompt</span><span class="ur-sublabel">Optional · merged w/ global</span></div>`;
+                negWrap.appendChild(negTa);
+                inspectorScroll.appendChild(negWrap);
+            }
             attachPromptAutocomplete(negTa, (v) => { reg.negative = v; });
 
             // Weight & Feather
@@ -2888,13 +2947,13 @@ function openRegionalStudioModal(initialState, initialRefUrl, onCommit, isDitStu
             if (sel.shape !== "brush") {
                 brushCtx.clearRect(0, 0, BRUSH_RES, BRUSH_RES);
                 sel.shape = "brush";
-            } else {
+                brushBufRegionId = sel.id;
+            } else if (brushBufRegionId !== sel.id) {
                 loadRegionBrushIntoBuf(sel);
             }
             dragMode = "paint";
             lastBrushPt = [nx, ny];
             paintBrushStroke(nx, ny, nx, ny, activeTool === "eraser");
-            flushBrushBufToRegion(sel);
             stageCanvas.setPointerCapture(e.pointerId);
             redrawStage();
             return;
@@ -3016,7 +3075,6 @@ function openRegionalStudioModal(initialState, initialRefUrl, onCommit, isDitStu
         if (dragMode === "paint") {
             paintBrushStroke(lastBrushPt[0], lastBrushPt[1], nx, ny, activeTool === "eraser");
             lastBrushPt = [nx, ny];
-            flushBrushBufToRegion(sel);
             redrawStage();
             return;
         }
@@ -3061,13 +3119,18 @@ function openRegionalStudioModal(initialState, initialRefUrl, onCommit, isDitStu
         }
     });
 
-    stageCanvas.addEventListener("pointerup", () => {
+    const finishDrag = () => {
         if (dragMode) {
+            if (dragMode === "paint") {
+                flushBrushBufToRegion(getSelectedRegion());
+            }
             dragMode = null;
             renderInspector();
             redrawStage();
         }
-    });
+    };
+    stageCanvas.addEventListener("pointerup", finishDrag);
+    stageCanvas.addEventListener("pointercancel", finishDrag);
     stageCanvas.addEventListener("pointerleave", () => {
         if (brushCursor) { brushCursor = null; redrawStage(); }
     });
