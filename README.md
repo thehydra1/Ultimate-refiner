@@ -1,7 +1,7 @@
 # Hydra's Refiner Nodes (`Ultimate Refiner`)
 
 **Unified model steering, whole-canvas Hybrid Highres Fix, Interactive Regional Prompter Studio, Smart Loader, LoRA Stacker, GPU Color & Lighting, and XY benchmarking for ComfyUI.**  
-Supports **SDXL / Illustrious / NoobAI / Pony / Photoreal** (EPS & V-Prediction + ZSNR) and **Flow-Matching DiTs** (**Krea 2 RAW / Turbo**, **Flux 1 / Flux 2**, **Qwen-Image**, **Anima**, **Lumina 2**, **SD3.5**, **Wan**).
+Supports **SDXL / Illustrious / NoobAI / Pony / Photoreal** (EPS & V-Prediction + ZSNR) and **Flow-Matching DiTs** (**Kromoss / MOSS-Image (Native BBox)**, **Krea 2 RAW / Turbo**, **Flux 1 / Flux 2**, **Qwen-Image**, **Anima**, **Lumina 2**, **SD3.5**, **Wan**).
 
 <p align="center">
   <img src="docs/images/hero_sdxl_before_after.jpg" alt="Ultimate Refiner SDXL Seed-Locked Style Steering + 1.75x Hybrid Highres Fix" width="100%" />
@@ -33,7 +33,7 @@ Instead of chaining half a dozen competing nodes (Detail Daemon, FreeU, PAG, CAD
    ```bash
    git clone https://github.com/thehydra1/Ultimate-refiner.git "Ultimate Refiner"
    ```
-3. **Restart ComfyUI** and hard-refresh your browser (`Ctrl + F5`). No extra `pip install` packages are required—all **18 nodes** appear under **`Hydra's Refiner Nodes`**, and all **5 starter workflows** appear under **Workflow → Browse Templates → Ultimate Refiner**.
+3. **Restart ComfyUI** and hard-refresh your browser (`Ctrl + F5`). No extra `pip install` packages are required—all **20 nodes** appear under **`Hydra's Refiner Nodes`**, and all **6 starter workflows** appear under **Workflow → Browse Templates → Ultimate Refiner**.
 
 ### Option 2 — Manual ZIP Download
 
@@ -45,7 +45,7 @@ Instead of chaining half a dozen competing nodes (Detail Daemon, FreeU, PAG, CAD
 
 ## Included Workflows (`example_workflows/`)
 
-All **5 templates** use only **Ultimate Refiner + built-in ComfyUI nodes** (zero extra custom-node packs required), include built-in canvas guide notes, and run out of the box with optional pixel upscalers bypassed by default (`Ctrl + B` to enable). Open them via **Workflow → Browse Templates → Ultimate Refiner** or drag any `.json` directly onto the ComfyUI canvas.
+All **6 templates** use only **Ultimate Refiner + built-in ComfyUI nodes** (except optional `.gguf` support when `ComfyUI-GGUF` is installed), include built-in canvas guide notes, and run cleanly out of the box. Open them via **Workflow → Browse Templates → Ultimate Refiner** or drag any `.json` directly onto the ComfyUI canvas.
 
 > [!TIP]
 > Configure **steps, CFG, sampler, and scheduler** in each workflow's KSampler according to your checkpoint or DiT model author's recommended parameters.
@@ -85,9 +85,16 @@ All-in-one Flow-Matching DiT multi-subject spatial prompting workflow: **`DiT Re
   <img src="docs/images/workflow_5_dit_regional.jpg" alt="Workflow 5: DiT Regional Prompter Studio + DiT Highres Fix" width="100%" />
 </p>
 
+### 6. Kromoss / MOSS-Image Native BBox Regional Studio ([Download JSON](example_workflows/6_Kromoss_MOSS_Native_BBox_Regional_Studio.json))
+Streamlined 2-group Kromoss / MOSS-Image pipeline with **8-Step OPD Turbo LoRA defaults pre-configured**: **`LoRA Stacker`** (`opd-priming-8-steps-dmd-lora_cfg-static_20000.safetensors` pre-selected) → **`Smart Loader`** in DiT **`Hide Prompts (Loader Only)`** mode (supports `.safetensors`, INT8/NVFP4, and `.gguf` auto-scanning via `ComfyUI-GGUF`) → optional pre-wired **`MOSS Prompt & Layout Enhancer`** (`Off` bypass default, or `Embedded Qwen3.5-9B` / external LLMs with automatic prompt/resolution override) → **`DiT Regional Prompter (Studio)`** (compiles Studio boxes to single-pass `abs_centralized / yxyx` JSON) → **`Kromoss Artist Embeddings`** (`@artist` autocomplete + ~16 MB ungated HF auto-download) → **`KSampler`** (`8 steps`, `CFG 1.0`, `euler / simple`) → **`VAEDecode`** → **`SaveImage`**.
+
+<p align="center">
+  <img src="example_workflows/6_Kromoss_MOSS_Native_BBox_Regional_Studio.jpg" alt="Workflow 6: Kromoss / MOSS-Image Native BBox Regional Studio" width="100%" />
+</p>
+
 ---
 
-## All 18 Nodes at a Glance
+## All 20 Nodes at a Glance
 
 All nodes register under **`Hydra's Refiner Nodes`**:
 
@@ -100,11 +107,13 @@ All nodes register under **`Hydra's Refiner Nodes`**:
 | **Hybrid Highres Fix** | **Ultimate Refiner - Highres Fix (Hybrid)** | Whole-canvas SDXL Highres Fix (`1x` / `2x` progressive pyramid up to `2.1x`, Step-Synchronized Latent MultiDiffusion above `2.1x`, built-in wavelet color lock). |
 | | **Ultimate Refiner - DiT Highres Fix (Hybrid)** | Native 4D & 5D Flow-Matching DiT Highres Fix with shift-compensated denoise, distilled `CFG=1.0` support, and automatic MultiDiffusion above `2.1x`. |
 | **Smart Detailer (SAM3)** | **Ultimate Refiner - Smart Detailer (SAM3)** | Lightweight single-pass SAM 3.1 open-vocabulary detailer for Human, Anime, and Anthro/Furry Faces, Paired Eyes, Hands/Paws, Feet/Paws/Hooves, or Custom Hints with 1-click ungated Hugging Face auto-download (`Comfy-Org/sam3.1`, no login required), fixed 1:1 square crop buckets (`768` / `896` / `1024`), pixel-mask tail exclusion, and Wavelet Color Lock paste-back. |
-| **Loaders & Utilities** | **Ultimate Refiner - Smart Loader** | Unified SDXL (EPS / V-Pred ZSNR / Auto CLIP Skip / Baked or External VAE) & DiT (UNET + Single/Dual CLIP + VAE) loader with `LORA_STACK` patching, automatic trigger-word merging, and Positive/Negative encoding. |
+| **Loaders & Utilities** | **Ultimate Refiner - Smart Loader** | Unified SDXL (EPS / V-Pred ZSNR / Auto CLIP Skip / Baked or External VAE) & DiT (UNET + Single/Dual CLIP + VAE) loader with `LORA_STACK` patching, automatic `.gguf` discovery (`ComfyUI-GGUF`), **`Hide Prompts (Loader Only)`** mode, and Positive/Negative encoding. |
 | | **Ultimate Refiner - LoRA Stacker** | Dynamic 1–10 slot LoRA stacker (`LORA_STACK` 1-wire or standalone `MODEL/CLIP`), per-slot mute toggles, linked CLIP weights, master `global_strength`, and `.safetensors` trigger-word extraction. |
 | | **Ultimate Refiner - Resolution Selector** | Aspect-ratio bucket selector (`1024×1024` & `1536×1536` grids + custom dimensions), `batch_size`, and `4ch` / `16ch` / `32ch Flux2` empty latent creation. |
 | **Regional Prompting** | **Ultimate Refiner - Regional Prompter (Studio)** | Interactive SDXL canvas editor (Rectangles, Polygons, Brush/Eraser, Cutouts, Reference Backdrop), isolated per-region LoRAs, anti-bleed `attn1` isolation, and `clean_model` output. |
-| | **Ultimate Refiner - DiT Regional Prompter (Studio)** | Interactive Flow-Matching DiT Studio with cached DiT loaders, auto 1-Pass Joint-Attention (Krea 2 / Flux / Flux 2 / Qwen-Image / Lumina 2) & Cross-Attention (Anima / Cosmos / Wan) routing, 4D/5D latent auto-detection, and `clean_model` output. |
+| | **Ultimate Refiner - DiT Regional Prompter (Studio)** | Interactive Flow-Matching DiT Studio with cached DiT / GGUF loaders, native **Kromoss / MOSS-Image** single-pass `abs_centralized/yxyx` BBox JSON compilation (plus Single-Prompt mode and upstream `layout_json_in` / `width_opt` / `height_opt` overrides), auto 1-Pass Joint-Attention & Cross-Attention routing, and `clean_model` output. |
+| | **Ultimate Refiner - MOSS Prompt & Layout Enhancer** | Upstream MOSS-Image / Kromoss prompt & BBox layout designer running zero-extra-VRAM on wired `Qwen3.5-9B` CLIP (`clip.generate()`) or external OpenAI-compatible APIs (`llama.cpp`, Ollama, LM Studio, OpenRouter, OpenAI, Gemini, DeepSeek, Groq) with built-in full MOSS/Kromoss skill knowledge + few-shot examples and canvas resolution presets. |
+| | **Ultimate Refiner - Kromoss Artist Embeddings** | Pure no-LoRA prefix embedding injector (`artist_embeddings_nolora.safetensors` ~16 MB ungated auto-download) for Kromoss / MOSS-Image with live `@artist` autocomplete, `concat` / `blend` mixing, dual `positive` + `hires_positive` injection, and long-prompt `length_comp`. |
 | | **Ultimate Refiner - Regional Binder (LoRA / Mask)** | Chainable companion binding external ComfyUI LoRA Hooks, SAM2/custom `MASK`s, or external `CONDITIONING` to any SDXL or DiT region. |
 | **Color & Lighting** | **Ultimate Refiner - Color & Lighting (Simple)** | ~10 ms GPU Retinex grading (14 presets) + optional `image_ref_opt` reference color match (`hm-mvgd-hm`, `mkl`, `reinhard`). |
 | | **Ultimate Refiner - Color & Lighting (Advanced)** | Full 25-parameter manual control over exposure, shadows, `tanh` clarity, emissive bloom, smart vibrance, and RGB split-toning. |
@@ -227,6 +236,15 @@ Applying heavy style and fur enhancer LoRAs globally in a single prompt causes f
 
 <p align="center">
   <img src="docs/images/dit_regional_prompter_showcase.jpg" alt="DiT Regional Prompter Studio 1-Pass Joint-Attention Showcase on Krea 2 Turbo" width="100%" />
+</p>
+
+#### Kromoss / MOSS-Image — Native BBox Layout, Upstream LLM Enhancer & `@artist` Embeddings
+When **`DiT Regional Prompter (Studio)`** detects a **`MOSSImage`** / **Kromoss** checkpoint, it automatically switches into native BBox mode—converting Studio rectangles, polygons, brush masks, literal `"text"` regions, and `single` / `multi_panel` / `collage` canvas layouts into exact OpenMOSS-compatible single-line `abs_centralized / yxyx` JSON with **zero diffusion overhead** and support for nested sub-boxes (e.g., character box + held object box + shoulder companion + literal typography):
+* **`MOSS Prompt & Layout Enhancer`:** Optionally sits upstream of Studio (`Off` bypass by default), using wired **Qwen3.5-9B CLIP** (`clip.generate()`, `0` extra VRAM) or **External OpenAI-compatible APIs** (`llama.cpp`, Ollama, LM Studio, KoboldCpp, vLLM, OpenRouter, OpenAI, Gemini, DeepSeek, Groq) with **`Auto` / `Full` MOSS Skill + Few-Shot Knowledge** to author full spatial layouts and drive Studio's resolution automatically (`width_opt` / `height_opt`).
+* **`Kromoss Artist Embeddings`:** Injects `artist_embeddings_nolora.safetensors` (`~16 MB`, ungated Hugging Face auto-download triggered automatically on `@` typing or queue) with zero-weight-load header search (`@artist:1.2`), `concat` / `blend` modes, and clean bit-exact bypass when left empty.
+
+<p align="center">
+  <img src="docs/images/kromoss_native_bbox_showcase.jpg" alt="Kromoss Native BBox Regional Studio Anthro Showcase XY Grid with BBox Overlays" width="100%" />
 </p>
 
 ---
