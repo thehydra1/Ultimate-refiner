@@ -37,6 +37,16 @@ function migrateLegacyClipSkip(node) {
     }
 }
 
+function sanitizeTorchCompileWidget(node) {
+    if (!node || !node.widgets) return;
+    const w = node.widgets.find((item) => item.name === "torch_compile");
+    if (!w) return;
+    const allowed = Array.isArray(w.options?.values) ? w.options.values : null;
+    if (allowed && allowed.length > 0 && !allowed.includes(w.value)) {
+        w.value = allowed[0];
+    }
+}
+
 function setWidgetVisibility(widget, visible) {
     if (!widget) return;
     if (widget._urOrigType === undefined) {
@@ -78,6 +88,7 @@ function setWidgetVisibility(widget, visible) {
 function syncSmartLoaderWidgets(node, resizeNode = false) {
     if (!node || !node.widgets) return;
     migrateLegacyClipSkip(node);
+    sanitizeTorchCompileWidget(node);
     const modeWidget = node.widgets.find((w) => w.name === "model_mode");
     const isDit = String(modeWidget?.value || "").startsWith("DiT");
     const hidePromptsWidget = node.widgets.find((w) => w.name === "hide_prompt_boxes");

@@ -123,7 +123,7 @@ All nodes register under **`Hydra's Refiner Nodes`**:
 ### 1. Smart Loader & LoRA Stacker
 
 **`Ultimate Refiner - Smart Loader`** consolidates checkpoint/DiT loading, LoRA patching, trigger-word merging, and prompt encoding into a single memory-cached node (`1-slot` cache reuses the loaded base model in `0.00s` across prompt or LoRA tweaks and releases automatically on ComfyUI **Unload Models / Free Memory**). Its dynamic UI adapts cleanly to your workflow:
-* **SDXL Checkpoint Mode:** Loads unified checkpoints with EPS or **V-Prediction + ZSNR**, automatic CLIP Skip (`-2` on SDXL / Illustrious / NoobAI / Pony, `-1` on SD 1.5), Baked/External VAE, and optional hook-safe **`torch_compile`** (`Inductor` UNet / UNet+VAE).
+* **SDXL Checkpoint Mode:** Loads unified checkpoints with EPS or **V-Prediction + ZSNR**, automatic CLIP Skip (`-2` on SDXL / Illustrious / NoobAI / Pony, `-1` on SD 1.5), Baked/External VAE, and optional hook-safe **`torch_compile`** (`Inductor` UNet / UNet+VAE; defaults to **`Off`** — recommended for Linux / WSL2 systems with PyTorch Inductor & Triton, not suited for low-VRAM cards).
 * **DiT / Separate Loaders Mode:** Loads Diffusion Models (`.safetensors`, INT8/NVFP4, FP8 runtime downcasting via `weight_dtype`, plus automatic `.gguf` discovery in `models/unet_gguf/` when `ComfyUI-GGUF` is installed), Single/Dual Text Encoders (`moss_image` for Kromoss / MOSS-Image, `qwen_image`, `flux`, `sd3`, `lumina2`, `wan`), and External VAEs.
 * **`Hide Prompts (Loader Only)` Toggle (`hide_prompt_boxes`):** Collapses the Positive/Negative text boxes and skips redundant CLIP encoding when feeding downstream studios like **Regional Prompter (Studio)** or **Kromoss / MOSS Native BBox**.
 

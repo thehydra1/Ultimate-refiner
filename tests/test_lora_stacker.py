@@ -24,6 +24,7 @@ from nodes.smart_loader_node import (
     TRIGGER_WORD_MODES,
     UltimateRefinerSmartLoader,
     _get_cached_checkpoint,
+    _resolve_torch_compile_plan,
     apply_cached_torch_compile,
     clear_smart_loader_caches,
     merge_prompt_with_triggers,
@@ -396,6 +397,12 @@ class TestLoraStackerAndSmartLoader(unittest.TestCase):
         m3, v3 = apply_cached_torch_compile(m2, vae=v2, compile_mode=TORCH_COMPILE_MODES[0], _compile_fn=fake_compile)
         self.assertIs(v3.first_stage_model.decoder, orig_decoder)
         self.assertEqual(len(compile_calls), 2)
+
+        # Verify _resolve_torch_compile_plan enforces explicit opt-in & ignores legacy/invalid values
+        for bad_val in ("", "Off", "off", "False", False, "None", None, "unexpected_legacy_value"):
+            self.assertIsNone(_resolve_torch_compile_plan(bad_val))
+        self.assertEqual(_resolve_torch_compile_plan(TORCH_COMPILE_MODES[1]), {"unet_mode": "default", "compile_vae": False})
+        self.assertEqual(_resolve_torch_compile_plan(TORCH_COMPILE_MODES[2]), {"unet_mode": "default", "compile_vae": True})
 
         # 3. Verify SmartLoader applies tuple LoRAs end-to-end with torch_compile & hide_prompt_boxes at end of optional schema
         sl_spec = UltimateRefinerSmartLoader.INPUT_TYPES()

@@ -235,9 +235,10 @@ def _skip_transformer_options_guards(guard_entries):
 
 def _resolve_torch_compile_plan(compile_mode: str) -> Optional[Dict[str, Any]]:
     s = str(compile_mode or "Off").strip()
-    if not s or s.lower() == "off":
+    low = s.lower()
+    if not low or "inductor" not in low:
         return None
-    if "UNet + VAE" in s:
+    if "unet + vae" in low:
         return {"unet_mode": "default", "compile_vae": True}
     return {"unet_mode": "default", "compile_vae": False}
 
@@ -949,7 +950,12 @@ class UltimateRefinerSmartLoader:
                     TORCH_COMPILE_MODES,
                     {
                         "default": TORCH_COMPILE_MODES[0],
-                        "tooltip": "Optional LoRA-safe cached torch.compile (Inductor/Triton, Linux/WSL2 recommended). SDXL-only — automatically hidden and disabled for DiT models to protect VRAM & per-block offloading.",
+                        "tooltip": (
+                            "Optional LoRA-safe cached torch.compile (SDXL-only, defaults to Off). "
+                            "DISCLAIMER: Recommended for Linux / WSL2 systems with PyTorch Inductor & Triton installed; "
+                            "NOT suited for low-VRAM GPUs (adds extra VRAM/RAM compile overhead). "
+                            "Automatically hidden and disabled for DiT models."
+                        ),
                     },
                 ),
                 "hide_prompt_boxes": (

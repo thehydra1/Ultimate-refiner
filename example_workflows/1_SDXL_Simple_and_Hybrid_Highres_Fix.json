@@ -307,7 +307,7 @@
         "Node name for S&R": "Note"
       },
       "widgets_values": [
-        "• Select your SDXL checkpoint in Smart Loader. For V-Prediction checkpoints, set sampling_type = 'V-Prediction + ZSNR' (EPS models can stay on 'Auto').\n• clip_skip defaults to Auto (-2 for SDXL/Illustrious/NoobAI/Pony, -1 for SD 1.5).\n• LoRA Stacker connects via one LORA_STACK wire so LoRA weights and trigger words apply before encoding.\n• Use Resolution Selector to pick an aspect bucket and batch_size.\n• Optional torch_compile (SDXL-only, defaults to Off): enable Inductor on Linux/WSL2 for extra batch speed."
+        "• Select your SDXL checkpoint in Smart Loader. For V-Prediction checkpoints, set sampling_type = 'V-Prediction + ZSNR' (EPS models can stay on 'Auto').\n• clip_skip defaults to Auto (-2 for SDXL/Illustrious/NoobAI/Pony, -1 for SD 1.5).\n• LoRA Stacker connects via one LORA_STACK wire so LoRA weights and trigger words apply before encoding.\n• Use Resolution Selector to pick an aspect bucket and batch_size.\n• Optional torch_compile (SDXL-only, defaults to Off): recommended for Linux/WSL2 with PyTorch Inductor/Triton; not suited for low-VRAM GPUs."
       ],
       "title": "GUIDE — Step 1: Loader, LoRAs & Resolution",
       "color": "#432",
