@@ -122,12 +122,16 @@ All nodes register under **`Hydra's Refiner Nodes`**:
 
 ### 1. Smart Loader & LoRA Stacker
 
-**`Ultimate Refiner - Smart Loader`** consolidates model loading, V-Prediction ZSNR configuration, automatic CLIP Skip (`-2` on SDXL / Illustrious / NoobAI / Pony, `-1` on SD 1.5), Baked/External VAE selection, DiT UNET + Single/Dual CLIP loading, LoRA application, trigger-word merging, and Positive/Negative prompt encoding into a single node. Its UI dynamically hides irrelevant widgets when switching between **SDXL Checkpoint** and **DiT / Separate Loaders** modes.
+**`Ultimate Refiner - Smart Loader`** consolidates checkpoint/DiT loading, LoRA patching, trigger-word merging, and prompt encoding into a single memory-cached node (`1-slot` cache reuses the loaded base model in `0.00s` across prompt or LoRA tweaks and releases automatically on ComfyUI **Unload Models / Free Memory**). Its dynamic UI adapts cleanly to your workflow:
+* **SDXL Checkpoint Mode:** Loads unified checkpoints with EPS or **V-Prediction + ZSNR**, automatic CLIP Skip (`-2` on SDXL / Illustrious / NoobAI / Pony, `-1` on SD 1.5), Baked/External VAE, and optional hook-safe **`torch_compile`** (`Inductor` UNet / UNet+VAE).
+* **DiT / Separate Loaders Mode:** Loads Diffusion Models (`.safetensors`, INT8/NVFP4, FP8 runtime downcasting via `weight_dtype`, plus automatic `.gguf` discovery in `models/unet_gguf/` when `ComfyUI-GGUF` is installed), Single/Dual Text Encoders (`moss_image` for Kromoss / MOSS-Image, `qwen_image`, `flux`, `sd3`, `lumina2`, `wan`), and External VAEs.
+* **`Hide Prompts (Loader Only)` Toggle (`hide_prompt_boxes`):** Collapses the Positive/Negative text boxes and skips redundant CLIP encoding when feeding downstream studios like **Regional Prompter (Studio)** or **Kromoss / MOSS Native BBox**.
 
-**`Ultimate Refiner - LoRA Stacker`** provides 1–10 dynamically shown slots with per-slot mute toggles, linked CLIP strength (hiding duplicate CLIP sliders unless unlinked), a master `global_strength` multiplier, and lightweight `.safetensors` header trigger-word extraction passed into `Smart Loader` over a single `LORA_STACK` wire.
+**`Ultimate Refiner - LoRA Stacker`** supports both **1-wire `LORA_STACK`** wiring into `Smart Loader` (applying LoRAs to `MODEL` and `CLIP` *before* encoding) and **standalone `MODEL` / optional `CLIP`** pass-through (including model-only DiT & Turbo LoRAs). It provides 1–10 dynamically hidden slots, per-slot mute toggles, linked CLIP weights, a master `global_strength` bypass/scaler (`0.0` instant A/B disable), and `.safetensors` header trigger-word extraction.
 
 <p align="center">
-  <img src="docs/images/ui_smart_loader_lora_stacker.jpg" alt="Smart Loader and LoRA Stacker Dynamic SDXL and DiT UI Modes" width="100%" />
+  <a href="docs/images/ui_smart_loader_lora_stacker.jpg"><img src="docs/images/ui_smart_loader_lora_stacker.jpg" alt="Smart Loader and LoRA Stacker Dynamic SDXL, DiT GGUF, and Loader-Only UI Modes" width="100%" /></a>
+  <br /><sub><em>Click image to open full-resolution UI capture</em></sub>
 </p>
 
 ---

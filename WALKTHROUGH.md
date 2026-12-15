@@ -46,7 +46,8 @@ You do **not** need to build graphs from scratch. After installing `Ultimate Ref
 Instead of wiring separate Checkpoint, UNET, DualCLIP, VAE, CLIP Skip, V-Prediction, LoRA, and Positive/Negative CLIP Text Encode nodes, **`Smart Loader`**, **`LoRA Stacker`**, and **`Resolution Selector`** handle the entire front end cleanly.
 
 <p align="center">
-  <img src="docs/images/ui_smart_loader_lora_stacker.jpg" alt="Smart Loader and LoRA Stacker SDXL vs DiT Modes" width="100%" />
+  <a href="docs/images/ui_smart_loader_lora_stacker.jpg"><img src="docs/images/ui_smart_loader_lora_stacker.jpg" alt="Smart Loader and LoRA Stacker Dynamic SDXL, DiT GGUF, and Loader-Only UI Modes" width="100%" /></a>
+  <br /><sub><em>Click image to open full-resolution UI capture</em></sub>
 </p>
 
 ### Step-by-Step Setup
@@ -55,11 +56,12 @@ Instead of wiring separate Checkpoint, UNET, DualCLIP, VAE, CLIP Skip, V-Predict
    * **`SDXL Checkpoint (All-in-One)`:** Hides DiT fields automatically. Pick your `.safetensors` file in `ckpt_name`.
      * **Standard EPS Checkpoints** *(Illustrious, Pony, RealVisXL, NoobAI-EPS)*: Leave `sampling_type` on **`Auto (Checkpoint Default)`**.
      * **V-Prediction Checkpoints** *(NoobAI-VPred, 3WolfMondAI, Illustrious V-Pred merges)*: Set `sampling_type` to **`V-Prediction + ZSNR`**. *(Leaving a V-Pred model on EPS produces flat, grey, washed-out images!)*
-     * Leave `clip_skip` on **`Auto (-2 SDXL / -1 Other)`** and `vae_name` on **`Baked VAE`** unless you prefer an external VAE.
+     * Leave `clip_skip` on **`Auto (-2 SDXL / -1 Other)`** and `vae_name` on **`Baked VAE`** unless you prefer an external VAE; optionally enable **`torch_compile`** (`Inductor`) on Linux/WSL2 for faster repeated batches.
    * **`DiT / Separate Loaders (Anima, Flux, Qwen)`:** Hides SDXL fields and reveals separate loaders:
-     * `unet_name` + `weight_dtype`: Pick your DiT model inside `models/diffusion_models/` (`default` for FP16/BF16/INT8, or `fp8_e4m3fn` for FP8 weights).
-     * `clip_name` (+ optional `clip_name_2`) + `clip_type`: Pick your text encoder(s) inside `models/text_encoders/`. Leave `clip_name_2` on **`None`** for single-encoder DiTs (`Qwen-Image`, `Krea 2`, `Anima`, `Lumina 2`), or select the second encoder (`T5-XXL` / `CLIP-L`) for dual-encoder models (`Flux 1`, `SD3.5`).
-     * `vae_name`: Select the matching external DiT VAE (e.g. `ae.safetensors` for Flux, `wan_2.1_vae.safetensors` for Krea 2 / Qwen / Wan).
+     * `unet_name` + `weight_dtype`: Pick your DiT model inside `models/diffusion_models/` or `models/unet_gguf/` (automatic `.gguf` discovery when `ComfyUI-GGUF` is installed). Leave `weight_dtype` on `default` for native BF16/FP16/INT8/NVFP4/GGUF, or choose `fp8_e4m3fn` / `fp8_e4m3fn_fast` to downcast BF16 weights to FP8 at load time.
+     * `clip_name` (+ optional `clip_name_2`) + `clip_type`: Pick your text encoder(s) inside `models/text_encoders/`. Leave `clip_name_2` on **`None`** for single-encoder DiTs (`moss_image` for Kromoss / MOSS-Image, `qwen_image`, `Krea 2`, `Anima`, `Lumina 2`), or select the second encoder (`T5-XXL` / `CLIP-L`) for dual-encoder models (`Flux 1`, `SD3.5`).
+     * `vae_name`: Select the matching external DiT VAE (e.g. `ae.safetensors` for Flux, `flux2-vae.safetensors` for Kromoss, `wan_2.1_vae.safetensors` for Krea 2 / Qwen / Wan).
+   * **`hide_prompt_boxes` (`Hide Prompts (Loader Only)`):** Enable this when passing `MODEL` / `CLIP` / `VAE` into **Regional Prompter (Studio)** or **Kromoss / MOSS Native BBox** so Smart Loader hides its Positive/Negative boxes and skips redundant prompt encoding.
 2. **Stack LoRAs over 1 Wire (`Ultimate Refiner - LoRA Stacker`):**
    * Set `lora_count` (`1–10`)—unused slots hide automatically.
    * Connect **`LORA_STACK`** → **`Smart Loader.lora_stack_opt`**.
