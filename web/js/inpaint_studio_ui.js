@@ -6,19 +6,63 @@ import { api } from "/scripts/api.js";
  *
  * Zero-node-clutter, zero-folder-bloat interactive inpainting & touch-up overlay:
  * - Right-click ANY image node in ComfyUI -> "Open in Inpaint Studio (Ultimate Refiner)"
- * - Auto-harvests clean base checkpoint, V-Pred/EPS mode, Clip Skip, VAE, sampler, and optional
- *   prompts from Smart Loader / graph — intentionally NEVER inheriting upstream concept LoRAs.
- * - Independent Studio LoRA Stack (with 1-click safetensors trigger-word extraction).
- * - Fast Krita-inspired tools: Mask Brush/Eraser, Freehand/Polygonal Lasso, Magic Wand, Paint Brush,
- *   Paint Eraser, Eyedropper, Clone Stamp, Instant Zero-VRAM OpenCV Spot Healing, Smudge/Blend,
- *   Crop & Stitch Box, Before/After Split Compare, and Dirty-Rect Undo/Redo.
+ * - Krita AI-style Style Presets (auto-prepends quality/style tags + negative prompt while keeping
+ *   your local fix prompt clean instead of copying the whole scene prompt).
+ * - Independent searchable LoRA Autocomplete stack (zero upstream concept-LoRA bleed).
+ * - True step-based Inpaint Strength (e.g. 35% of 24 steps runs 8 actual steps, not 24!).
+ * - Automatic Smart Region Resolution (matches native pixel density instead of blowing up tiny eyes to 1024x1024).
+ * - Auto-hides mask overlay during live previews & candidate review so you see results cleanly.
+ * - Photopea/Krita-style Right-Click Brush HUD Wheel for instant brush size, hardness, opacity & tool switching.
  * - All trial variations stay strictly in memory until you click "Save to Output" or "Download PNG".
  */
 
-const LS_STUDIO_SETTINGS_KEY = "UltimateRefiner.InpaintStudio.Prefs.v1";
+const LS_STUDIO_SETTINGS_KEY = "UltimateRefiner.InpaintStudio.Prefs.v2";
+
+const BUILTIN_STYLES = [
+    {
+        id: "noobai_e621",
+        name: "NoobAI / e621 (Quality + Clean Neg)",
+        prefix: "masterpiece, best quality, newest, safe",
+        suffix: "",
+        negative: "worst quality, bad quality, blurry, watermark, text, extra fingers, bad anatomy",
+        builtin: true,
+    },
+    {
+        id: "3wolf_vpred",
+        name: "3wolf / Furry V-Pred",
+        prefix: "masterpiece, best quality, newest, safe, fluffy, sharp focus",
+        suffix: "",
+        negative: "worst quality, bad quality, blurry, flat shading, watermark, text, bad anatomy",
+        builtin: true,
+    },
+    {
+        id: "illustrious_anime",
+        name: "Illustrious / Anime",
+        prefix: "masterpiece, best quality, newest, absurdres",
+        suffix: "",
+        negative: "worst quality, low quality, bad anatomy, bad hands, blurry, watermark",
+        builtin: true,
+    },
+    {
+        id: "photoreal",
+        name: "Photoreal / Natural",
+        prefix: "high resolution, sharp focus, natural lighting, realistic texture",
+        suffix: "",
+        negative: "blurry, plastic, oversaturated, artifacts, watermark, text",
+        builtin: true,
+    },
+    {
+        id: "none",
+        name: "None (Raw Prompt Only)",
+        prefix: "",
+        suffix: "",
+        negative: "",
+        builtin: true,
+    },
+];
 
 const TOOLS = [
-    { id: "mask_brush", label: "Mask Brush", key: "M", icon: "🖌", group: "mask", tip: "Mask Brush (M) — Paint AI inpaint mask. Hold Shift or Right-Click to erase." },
+    { id: "mask_brush", label: "Mask Brush", key: "M", icon: "🖌", group: "mask", tip: "Mask Brush (M) — Paint AI inpaint mask. Hold Shift to erase; Right-Click for Brush Wheel." },
     { id: "mask_eraser", label: "Mask Eraser", key: "E", icon: "⌫", group: "mask", tip: "Mask Eraser (E) — Erase from AI inpaint mask." },
     { id: "lasso", label: "Lasso Mask", key: "L", icon: "〰", group: "mask", tip: "Lasso Mask (L) — Drag freehand or click polygon points (Double-click/Enter to fill, Alt to subtract)." },
     { id: "wand", label: "Magic Wand", key: "W", icon: "🪄", group: "mask", tip: "Magic Wand (W) — Click to select similar color region into mask (Alt to subtract)." },
@@ -26,11 +70,14 @@ const TOOLS = [
     { id: "paint_eraser", label: "Touch-Up Eraser", key: "R", icon: "🩹", group: "paint", tip: "Eraser (R) — Erase from Touch-Up Layer (or Candidate Layer when Soft-Erase Candidate is on)." },
     { id: "eyedropper", label: "Eyedropper", key: "I", icon: "💧", group: "paint", tip: "Eyedropper (I) — Pick color from image (also Alt-click while painting)." },
     { id: "clone", label: "Clone Stamp", key: "S", icon: "⧉", group: "retouch", tip: "Clone Stamp (S) — Alt-click to set source anchor, then paint cloned pixels onto Touch-Up Layer." },
-    { id: "spot_heal", label: "Spot Heal", key: "J", icon: "✦", group: "retouch", tip: "Spot Healing Brush (J) — Instant <25ms zero-VRAM OpenCV blemish & artifact removal." },
+    { id: "spot_heal", label: "Spot Heal", key: "J", icon: "✦", group: "retouch", tip: "Spot Healing Brush (J) — Instant zero-VRAM OpenCV blemish & artifact removal." },
     { id: "smudge", label: "Smudge / Blend", key: "U", icon: "💨", group: "retouch", tip: "Smudge / Blend (U) — Smoothly smear & blend transitions on Touch-Up Layer." },
     { id: "crop_box", label: "Crop & Stitch Box", key: "C", icon: "⬚", group: "view", tip: "Crop & Stitch Box (C) — Drag or resize the AI generation region manually." },
     { id: "pan", label: "Pan / Hand", key: "H", icon: "✋", group: "view", tip: "Pan Canvas (H) — Drag to pan (or hold Space with any tool; wheel to zoom)." },
 ];
+
+const HUD_QUICK_TOOLS = ["mask_brush", "mask_eraser", "lasso", "paint_brush", "paint_eraser", "clone", "spot_heal", "smudge"];
+const HUD_QUICK_SIZES = [8, 16, 28, 48, 80, 130, 220];
 
 const QUICK_SWATCHES = [
     "#ffffff", "#000000", "#f4d0b5", "#d9a07c", "#8c583a", "#3d271c",
@@ -59,16 +106,57 @@ function savePrefs(partial) {
 function hexToRgb(hex) {
     const clean = String(hex || "#ffffff").replace("#", "");
     const num = parseInt(clean.length === 3 ? clean.split("").map((c) => c + c).join("") : clean, 16);
-    return {
-        r: (num >> 16) & 255,
-        g: (num >> 8) & 255,
-        b: num & 255,
-    };
+    return { r: (num >> 16) & 255, g: (num >> 8) & 255, b: num & 255 };
 }
 
 function rgbToHex(r, g, b) {
     const h = (n) => clamp(Math.round(n), 0, 255).toString(16).padStart(2, "0");
     return `#${h(r)}${h(g)}${h(b)}`;
+}
+
+function mergeTagSegments(...segments) {
+    const out = [];
+    const seen = new Set();
+    for (const seg of segments) {
+        const raw = String(seg || "").trim();
+        if (!raw) continue;
+        for (const part of raw.split(",")) {
+            const clean = part.trim();
+            if (!clean) continue;
+            const key = clean.toLowerCase();
+            if (!seen.has(key)) {
+                seen.add(key);
+                out.push(clean);
+            }
+        }
+    }
+    return out.join(", ");
+}
+
+function computeAutoWorkDims(cw, ch, targetMode) {
+    const align = 64;
+    const mode = String(targetMode || "auto").toLowerCase();
+    const nativeLong = Math.max(cw, ch);
+    let targetAligned;
+    if (mode === "auto") {
+        const desired = clamp(nativeLong * 1.12, 512, 1024);
+        targetAligned = clamp(Math.round(desired / align) * align, 512, 1024);
+    } else if (mode === "native") {
+        const desired = clamp(nativeLong, 256, 1280);
+        targetAligned = Math.max(align * 4, Math.round(desired / align) * align);
+    } else {
+        const fixed = Number(mode) || 1024;
+        targetAligned = Math.max(align * 4, Math.round(fixed / align) * align);
+    }
+    const aspect = Math.max(cw, ch) / Math.max(1, Math.min(cw, ch));
+    if (aspect <= 1.08) {
+        return [targetAligned, targetAligned];
+    }
+    const scale = targetAligned / Math.max(cw, ch);
+    return [
+        Math.max(align * 4, Math.round((cw * scale) / align) * align),
+        Math.max(align * 4, Math.round((ch * scale) / align) * align),
+    ];
 }
 
 // ---------------------------------------------------------------------------
@@ -98,7 +186,6 @@ function harvestGraphSettings() {
     const nodes = app?.graph?._nodes || [];
     if (!nodes.length) return out;
 
-    // 1. Prefer Ultimate Refiner - Smart Loader (cleanest single source of truth!)
     const smartLoader = nodes.find((n) => (n.comfyClass || n.type) === "UltimateRefinerSmartLoader" && n.mode !== 2 && n.mode !== 4);
     if (smartLoader) {
         const mode = String(getNodeWidgetVal(smartLoader, "model_mode") || "");
@@ -118,7 +205,6 @@ function harvestGraphSettings() {
         if (neg) out.negative = neg;
     }
 
-    // 2. Fallback: CheckpointLoaderSimple / ModelSamplingDiscrete / CLIPSetLastLayer / VAELoader
     if (!out.ckpt_name) {
         const ckptNode = nodes.find((n) => {
             const c = n.comfyClass || n.type || "";
@@ -158,7 +244,6 @@ function harvestGraphSettings() {
         }
     }
 
-    // 3. Sampler defaults from active KSampler
     const samplerNode = nodes.find((n) => {
         const c = n.comfyClass || n.type || "";
         return (c === "KSampler" || c === "KSamplerAdvanced") && n.mode !== 2 && n.mode !== 4;
@@ -171,10 +256,9 @@ function harvestGraphSettings() {
         if (sn) out.sampler_name = String(sn);
         if (sc) out.scheduler = String(sc);
         if (Number.isFinite(cfg) && cfg >= 1 && cfg <= 20) out.cfg = cfg;
-        if (Number.isFinite(steps) && steps >= 6 && steps <= 80) out.steps = Math.min(36, Math.max(12, Math.round(steps)));
+        if (Number.isFinite(steps) && steps >= 8 && steps <= 60) out.steps = Math.min(32, Math.max(16, Math.round(steps)));
     }
 
-    // 4. Fallback prompt text from CLIPTextEncode if Smart Loader didn't supply them
     if (!out.positive || !out.negative) {
         const textNodes = nodes.filter((n) => (n.comfyClass || n.type) === "CLIPTextEncode" && n.mode !== 2 && n.mode !== 4);
         for (const tn of textNodes) {
@@ -236,11 +320,135 @@ function loadImageFromUrl(url) {
 }
 
 // ---------------------------------------------------------------------------
+// Searchable Autocomplete LoRA Input Widget (Matching Pack Autocomplete UX)
+// ---------------------------------------------------------------------------
+
+function createSearchableLoraInput(availableLoras, initialValue, onSelect) {
+    const wrap = document.createElement("div");
+    wrap.className = "ur-is-ac-wrap";
+
+    const inp = document.createElement("input");
+    inp.type = "text";
+    inp.className = "ur-is-input ur-is-ac-input";
+    inp.placeholder = "Type to search LoRAs...";
+    inp.value = initialValue || "";
+    inp.spellcheck = false;
+    inp.autocomplete = "off";
+
+    const drop = document.createElement("div");
+    drop.className = "ur-is-ac-drop";
+    drop.style.display = "none";
+
+    let filtered = [];
+    let hiIdx = 0;
+
+    const closeDrop = () => {
+        drop.style.display = "none";
+    };
+
+    const pickItem = (name) => {
+        inp.value = name;
+        closeDrop();
+        onSelect(name);
+    };
+
+    const renderDrop = () => {
+        const q = inp.value.trim().toLowerCase();
+        const parts = q ? q.split(/\s+/).filter(Boolean) : [];
+        const scored = [];
+        for (const item of availableLoras) {
+            const low = item.toLowerCase();
+            if (parts.length && !parts.every((p) => low.includes(p))) continue;
+            const base = low.split(/[\\/]/).pop() || low;
+            let score = 0;
+            if (!q) score = 0;
+            else if (base.startsWith(q)) score = 3;
+            else if (base.includes(q)) score = 2;
+            else score = 1;
+            scored.push({ item, score });
+        }
+        scored.sort((a, b) => b.score - a.score || a.item.localeCompare(b.item));
+        filtered = scored.slice(0, 30).map((s) => s.item);
+        hiIdx = clamp(hiIdx, 0, Math.max(0, filtered.length - 1));
+
+        drop.innerHTML = "";
+        if (!filtered.length) {
+            const empty = document.createElement("div");
+            empty.className = "ur-is-ac-empty";
+            empty.textContent = "No matching LoRAs";
+            drop.appendChild(empty);
+        } else {
+            filtered.forEach((name, i) => {
+                const row = document.createElement("div");
+                row.className = "ur-is-ac-item" + (i === hiIdx ? " active" : "");
+                const slash = Math.max(name.lastIndexOf("/"), name.lastIndexOf("\\"));
+                if (slash >= 0) {
+                    const folder = name.slice(0, slash + 1);
+                    const file = name.slice(slash + 1);
+                    row.innerHTML = `<span class="ur-is-ac-dir">${folder}</span><span class="ur-is-ac-file">${file}</span>`;
+                } else {
+                    row.innerHTML = `<span class="ur-is-ac-file">${name}</span>`;
+                }
+                row.onmousedown = (e) => {
+                    e.preventDefault();
+                    pickItem(name);
+                };
+                row.onmouseenter = () => {
+                    hiIdx = i;
+                    for (let j = 0; j < drop.children.length; j++) {
+                        drop.children[j].classList.toggle("active", j === hiIdx);
+                    }
+                };
+                drop.appendChild(row);
+            });
+        }
+        drop.style.display = "block";
+    };
+
+    inp.addEventListener("focus", () => {
+        inp.select();
+        hiIdx = 0;
+        renderDrop();
+    });
+    inp.addEventListener("input", () => {
+        hiIdx = 0;
+        renderDrop();
+    });
+    inp.addEventListener("blur", () => {
+        setTimeout(closeDrop, 140);
+    });
+    inp.addEventListener("keydown", (e) => {
+        if (drop.style.display === "none") return;
+        if (e.key === "ArrowDown") {
+            e.preventDefault();
+            hiIdx = (hiIdx + 1) % Math.max(1, filtered.length);
+            renderDrop();
+        } else if (e.key === "ArrowUp") {
+            e.preventDefault();
+            hiIdx = (hiIdx - 1 + Math.max(1, filtered.length)) % Math.max(1, filtered.length);
+            renderDrop();
+        } else if ((e.key === "Enter" || e.key === "Tab") && filtered.length > 0) {
+            e.preventDefault();
+            e.stopPropagation();
+            pickItem(filtered[hiIdx] || filtered[0]);
+        } else if (e.key === "Escape") {
+            e.preventDefault();
+            e.stopPropagation();
+            closeDrop();
+        }
+    });
+
+    wrap.append(inp, drop);
+    return { wrap, inp };
+}
+
+// ---------------------------------------------------------------------------
 // Stylesheet Injection (Single Idempotent Style Tag)
 // ---------------------------------------------------------------------------
 
 function injectStudioStyles() {
-    if (document.getElementById("ur-inpaint-studio-styles")) return;
+    const existing = document.getElementById("ur-inpaint-studio-styles");
+    if (existing) existing.remove();
     const style = document.createElement("style");
     style.id = "ur-inpaint-studio-styles";
     style.textContent = `
@@ -336,7 +544,7 @@ function injectStudioStyles() {
 
 .ur-is-candbar {
     position: absolute; bottom: 14px; left: 50%; transform: translateX(-50%);
-    background: rgba(15, 23, 42, 0.95); border: 1px solid #4f46e5;
+    background: rgba(15, 23, 42, 0.96); border: 1px solid #4f46e5;
     border-radius: 10px; padding: 8px 12px;
     display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
     box-shadow: 0 10px 30px rgba(0,0,0,0.55); z-index: 20;
@@ -358,8 +566,51 @@ function injectStudioStyles() {
 }
 .ur-is-toast.error { background: rgba(220, 38, 38, 0.95); color: #fff; }
 
+/* Photopea / Krita Style Right-Click Brush Wheel HUD */
+.ur-is-brush-hud {
+    position: absolute; z-index: 35; width: 268px;
+    background: rgba(15, 23, 42, 0.96); border: 1px solid #6366f1;
+    border-radius: 12px; padding: 10px 12px;
+    box-shadow: 0 14px 36px rgba(0, 0, 0, 0.68);
+    backdrop-filter: blur(10px);
+    display: flex; flex-direction: column; gap: 8px; font-size: 11.5px;
+}
+.ur-is-hud-preview {
+    height: 62px; background: #090d16; border: 1px solid #1e293b; border-radius: 8px;
+    display: flex; align-items: center; justify-content: center; position: relative;
+    overflow: hidden;
+}
+.ur-is-hud-pills {
+    display: flex; flex-wrap: wrap; gap: 4px; justify-content: center;
+}
+.ur-is-hud-pill {
+    padding: 3px 6px; border-radius: 5px; font-size: 10.5px; font-weight: 600;
+    background: #1e293b; color: #cbd5e1; border: 1px solid #334155; cursor: pointer;
+}
+.ur-is-hud-pill:hover { background: #334155; color: #fff; }
+.ur-is-hud-pill.active { background: #4f46e5; border-color: #818cf8; color: #fff; }
+
+/* Searchable Autocomplete LoRA Dropdown */
+.ur-is-ac-wrap { position: relative; flex: 1; min-width: 0; }
+.ur-is-ac-input { font-size: 11px !important; padding: 4px 6px !important; }
+.ur-is-ac-drop {
+    position: absolute; left: 0; right: 0; top: calc(100% + 2px);
+    max-height: 220px; overflow-y: auto; z-index: 60;
+    background: #0f172a; border: 1px solid #6366f1; border-radius: 6px;
+    box-shadow: 0 10px 26px rgba(0, 0, 0, 0.7);
+}
+.ur-is-ac-item {
+    padding: 5px 8px; font-size: 11px; cursor: pointer;
+    display: flex; flex-wrap: wrap; gap: 2px; border-bottom: 1px solid #1e293b;
+    word-break: break-all;
+}
+.ur-is-ac-item.active, .ur-is-ac-item:hover { background: #312e81; color: #fff; }
+.ur-is-ac-dir { color: #94a3b8; font-size: 10px; }
+.ur-is-ac-file { color: #e2e8f0; font-weight: 600; }
+.ur-is-ac-empty { padding: 8px; font-size: 11px; color: #64748b; text-align: center; }
+
 .ur-is-right {
-    width: 348px; min-width: 320px; max-width: 390px;
+    width: 356px; min-width: 326px; max-width: 400px;
     background: #111827; border-left: 1px solid #1f2937;
     display: flex; flex-direction: column; overflow: hidden;
 }
@@ -374,10 +625,10 @@ function injectStudioStyles() {
 .ur-is-card-title {
     font-size: 11px; font-weight: 700; text-transform: uppercase;
     letter-spacing: 0.06em; color: #94a3b8;
-    display: flex; align-items: center; justify-content: space-between;
+    display: flex; align-items: center; justify-content: space-between; gap: 6px;
 }
 .ur-is-field { display: flex; flex-direction: column; gap: 3px; font-size: 11.5px; }
-.ur-is-field label { color: #94a3b8; display: flex; justify-content: space-between; }
+.ur-is-field label { color: #94a3b8; display: flex; justify-content: space-between; align-items: center; }
 .ur-is-row { display: flex; gap: 6px; align-items: center; }
 .ur-is-row > * { flex: 1; min-width: 0; }
 .ur-is-input, .ur-is-select, .ur-is-textarea {
@@ -386,7 +637,7 @@ function injectStudioStyles() {
     padding: 5px 7px; font-size: 12px; font-family: inherit;
     user-select: text; -webkit-user-select: text;
 }
-.ur-is-textarea { min-height: 62px; resize: vertical; line-height: 1.35; }
+.ur-is-textarea { min-height: 58px; resize: vertical; line-height: 1.35; }
 .ur-is-input:focus, .ur-is-select:focus, .ur-is-textarea:focus {
     outline: none; border-color: #6366f1;
 }
@@ -398,6 +649,10 @@ function injectStudioStyles() {
 .ur-is-lora-row {
     background: #162033; border: 1px solid #1e293b; border-radius: 6px;
     padding: 6px; display: flex; flex-direction: column; gap: 5px;
+}
+.ur-is-style-editor {
+    background: #162033; border: 1px solid #263449; border-radius: 6px;
+    padding: 7px; display: flex; flex-direction: column; gap: 6px;
 }
 .ur-is-gen-footer {
     padding: 10px; border-top: 1px solid #1f2937; background: #0f172a;
@@ -571,11 +826,18 @@ class UltimateRefinerInpaintStudioModal {
             candOpacity: 1.0,
             candSoftErase: false,
         };
+        this._maskVisBeforePreview = null;
+
+        // Krita AI-style Style Presets (built-in + user custom styles)
+        this.customStyles = Array.isArray(this.prefs.customStyles) ? JSON.parse(JSON.stringify(this.prefs.customStyles)) : [];
+        const defaultStyleId = this.graphHints.sampling_type?.startsWith("V-Pred") ? "3wolf_vpred" : "noobai_e621";
+        this.activeStyleId = this.prefs.activeStyleId || defaultStyleId;
+        this.styleEditorOpen = false;
 
         // Tool state
         this.activeTool = "mask_brush";
         this.brushSize = Number(this.prefs.brushSize) || 44;
-        this.brushHardness = this.prefs.brushHardness !== undefined ? Number(this.prefs.brushHardness) : 0.65;
+        this.brushHardness = this.prefs.brushHardness !== undefined ? Number(this.prefs.brushHardness) : 0.70;
         this.brushOpacity = this.prefs.brushOpacity !== undefined ? Number(this.prefs.brushOpacity) : 1.0;
         this.paintColor = this.prefs.paintColor || "#f4d0b5";
         this.wandTolerance = 26;
@@ -584,8 +846,8 @@ class UltimateRefinerInpaintStudioModal {
         this.smudgeStrength = 0.65;
 
         // Clone stamp state
-        this.cloneSource = null; // { x, y }
-        this.cloneOffset = null; // { dx, dy }
+        this.cloneSource = null;
+        this.cloneOffset = null;
         this.cloneSnapshot = null;
 
         // Lasso state
@@ -595,8 +857,8 @@ class UltimateRefinerInpaintStudioModal {
 
         // Crop & Stitch box state
         this.autoFitCrop = true;
-        this.cropBox = null; // [x1, y1, x2, y2] in image pixels
-        this.cropDragMode = null; // 'move' | 'nw' | 'ne' | 'sw' | 'se' | 'new'
+        this.cropBox = null;
+        this.cropDragMode = null;
         this.cropDragStart = null;
 
         // View transform
@@ -605,9 +867,10 @@ class UltimateRefinerInpaintStudioModal {
         this.panY = 0;
         this.spaceHeld = false;
         this.compareSplit = false;
-        this.compareX = 0.5; // normalized [0, 1] across viewport
+        this.compareX = 0.5;
         this.draggingCompare = false;
         this.cursorImgPos = null;
+        this.brushHudEl = null;
 
         // Dirty-rect undo/redo stack
         this.undoStack = [];
@@ -621,14 +884,14 @@ class UltimateRefinerInpaintStudioModal {
         this.currentJobId = "";
         this.livePreviewImg = null;
         this.livePreviewBox = null;
-        this.candidates = []; // [{ index, seed, crop_box, img, elapsed_s }]
+        this.candidates = [];
         this.activeCandIdx = -1;
         this.autoClearMaskOnAccept = true;
 
         // Studio independent LoRA stack (persisted in localStorage, NEVER inherited from graph)
         this.studioLoras = Array.isArray(this.prefs.studioLoras) ? JSON.parse(JSON.stringify(this.prefs.studioLoras)) : [];
 
-        // Bound listeners for clean teardown
+        // Bound listeners
         this._onKeyDown = this._handleKeyDown.bind(this);
         this._onKeyUp = this._handleKeyUp.bind(this);
         this._onWsProgress = this._handleWsProgress.bind(this);
@@ -650,6 +913,15 @@ class UltimateRefinerInpaintStudioModal {
         c.width = this.imgW;
         c.height = this.imgH;
         return c;
+    }
+
+    _getAllStyles() {
+        return [...BUILTIN_STYLES, ...this.customStyles];
+    }
+
+    _getActiveStyle() {
+        const all = this._getAllStyles();
+        return all.find((s) => s.id === this.activeStyleId) || BUILTIN_STYLES[0];
     }
 
     // -----------------------------------------------------------------------
@@ -689,10 +961,7 @@ class UltimateRefinerInpaintStudioModal {
             this.render();
         });
         this.btnMaskVis = mkBtn("Mask Overlay", "sm active", "Toggle mask tint overlay (Tab)", () => {
-            this.layers.maskVisible = !this.layers.maskVisible;
-            this.btnMaskVis.classList.toggle("active", this.layers.maskVisible);
-            if (this.chkMaskVis) this.chkMaskVis.checked = this.layers.maskVisible;
-            this.render();
+            this._setMaskVisible(!this.layers.maskVisible);
         });
 
         const sep1 = document.createElement("div"); sep1.className = "ur-is-sep";
@@ -759,7 +1028,6 @@ class UltimateRefinerInpaintStudioModal {
         this.viewCtx = this.viewCanvas.getContext("2d");
         this.viewportWrap.appendChild(this.viewCanvas);
 
-        // Progress overlay pill (hidden until generating)
         this.progressPill = document.createElement("div");
         this.progressPill.className = "ur-is-progress-pill";
         this.progressPill.style.display = "none";
@@ -768,7 +1036,6 @@ class UltimateRefinerInpaintStudioModal {
         this.progressPill.append(this.progressText, this.btnCancelGen);
         this.viewportWrap.appendChild(this.progressPill);
 
-        // Floating Candidate Variation Dock (hidden until results arrive)
         this.candBar = document.createElement("div");
         this.candBar.className = "ur-is-candbar";
         this.candBar.style.display = "none";
@@ -777,7 +1044,7 @@ class UltimateRefinerInpaintStudioModal {
         center.appendChild(this.viewportWrap);
         main.appendChild(center);
 
-        // 3. Right Dockable AI Inpaint + Layers + Clean LoRA Stack Panel
+        // 3. Right Dockable Panel
         const right = document.createElement("div");
         right.className = "ur-is-right";
         const scroll = document.createElement("div");
@@ -785,11 +1052,10 @@ class UltimateRefinerInpaintStudioModal {
 
         scroll.appendChild(this._buildLayersCard());
         scroll.appendChild(this._buildModelLoraCard());
-        scroll.appendChild(this._buildPromptCard());
+        scroll.appendChild(this._buildStyleAndPromptCard());
         scroll.appendChild(this._buildInpaintSettingsCard());
         right.appendChild(scroll);
 
-        // Primary Generate Footer
         const footer = document.createElement("div");
         footer.className = "ur-is-gen-footer";
         this.btnGenerate = document.createElement("button");
@@ -802,15 +1068,22 @@ class UltimateRefinerInpaintStudioModal {
         main.appendChild(right);
         this.root.appendChild(main);
 
-        // --- BOTTOM STATUS BAR ---
         this.statusBar = document.createElement("div");
         this.statusBar.className = "ur-is-statusbar";
         this.root.appendChild(this.statusBar);
 
         this._rebuildToolOptionsBar();
+        this._updateStrengthLabel();
         this._updateStatusBar();
         document.body.appendChild(this.root);
         this.root.focus();
+    }
+
+    _setMaskVisible(vis) {
+        this.layers.maskVisible = !!vis;
+        this.btnMaskVis.classList.toggle("active", this.layers.maskVisible);
+        if (this.chkMaskVis) this.chkMaskVis.checked = this.layers.maskVisible;
+        this.render();
     }
 
     _buildLayersCard() {
@@ -818,17 +1091,12 @@ class UltimateRefinerInpaintStudioModal {
         card.className = "ur-is-card";
         card.innerHTML = `<div class="ur-is-card-title"><span>Layers</span><span style="font-weight:500;color:#64748b;">${this.imgW}×${this.imgH}</span></div>`;
 
-        // Mask layer row
         const maskRow = document.createElement("div");
         maskRow.className = "ur-is-layer-row";
         this.chkMaskVis = document.createElement("input");
         this.chkMaskVis.type = "checkbox";
         this.chkMaskVis.checked = true;
-        this.chkMaskVis.onchange = () => {
-            this.layers.maskVisible = this.chkMaskVis.checked;
-            this.btnMaskVis.classList.toggle("active", this.layers.maskVisible);
-            this.render();
-        };
+        this.chkMaskVis.onchange = () => this._setMaskVisible(this.chkMaskVis.checked);
         const maskLbl = document.createElement("span");
         maskLbl.style.flex = "1";
         maskLbl.textContent = "Inpaint Mask";
@@ -838,7 +1106,6 @@ class UltimateRefinerInpaintStudioModal {
         btnClearMask.onclick = () => this.clearMask();
         maskRow.append(this.chkMaskVis, maskLbl, btnClearMask);
 
-        // Touch-Up / Paint-Over layer row
         const paintRow = document.createElement("div");
         paintRow.className = "ur-is-layer-row";
         this.chkPaintVis = document.createElement("input");
@@ -862,7 +1129,6 @@ class UltimateRefinerInpaintStudioModal {
         btnClearPaint.onclick = () => this.clearPaintLayer();
         paintRow.append(this.chkPaintVis, paintLbl, btnFlattenPaint, btnClearPaint);
 
-        // Base layer row
         const baseRow = document.createElement("div");
         baseRow.className = "ur-is-layer-row";
         baseRow.style.opacity = "0.85";
@@ -884,10 +1150,9 @@ class UltimateRefinerInpaintStudioModal {
 
         const title = document.createElement("div");
         title.className = "ur-is-card-title";
-        title.innerHTML = `<span>Base Model & Clean LoRAs</span><span style="color:#4ade80;font-size:10px;">No Concept LoRA Bleed</span>`;
+        title.innerHTML = `<span>Base Model & Clean LoRAs</span><span style="color:#4ade80;font-size:10px;">Zero Concept Bleed</span>`;
         card.appendChild(title);
 
-        // Checkpoint selector
         const ckField = document.createElement("div");
         ckField.className = "ur-is-field";
         ckField.innerHTML = `<label><span>Base Checkpoint (Pre-LoRA Cache)</span></label>`;
@@ -897,7 +1162,6 @@ class UltimateRefinerInpaintStudioModal {
         ckField.appendChild(this.selCkpt);
         card.appendChild(ckField);
 
-        // Sampling Type + Clip Skip
         const row1 = document.createElement("div");
         row1.className = "ur-is-row";
 
@@ -920,7 +1184,6 @@ class UltimateRefinerInpaintStudioModal {
         row1.append(stField, csField);
         card.appendChild(row1);
 
-        // VAE selector
         const vaeField = document.createElement("div");
         vaeField.className = "ur-is-field";
         vaeField.innerHTML = `<label><span>VAE</span></label>`;
@@ -930,22 +1193,21 @@ class UltimateRefinerInpaintStudioModal {
         vaeField.appendChild(this.selVae);
         card.appendChild(vaeField);
 
-        // Independent Studio LoRA Stack
+        // Searchable Studio LoRA Stack
         const loraHdr = document.createElement("div");
         loraHdr.className = "ur-is-row";
         loraHdr.style.marginTop = "2px";
         const loraLbl = document.createElement("span");
         loraLbl.style.cssText = "font-size:11px;font-weight:700;color:#c7d2fe;";
-        loraLbl.textContent = "Studio LoRAs (Independent)";
+        loraLbl.textContent = "Studio LoRAs (Autocomplete)";
         const btnAddLora = document.createElement("button");
         btnAddLora.className = "ur-is-btn sm primary";
         btnAddLora.style.flex = "0 0 auto";
         btnAddLora.textContent = "+ Add LoRA";
         btnAddLora.onclick = () => {
-            const firstLora = (this.catalog?.loras || [])[0] || "";
-            this.studioLoras.push({ name: firstLora, strength_model: 0.85, strength_clip: 0.85, enabled: true });
+            this.studioLoras.push({ name: "", strength_model: 0.85, strength_clip: 0.85, enabled: true });
             savePrefs({ studioLoras: this.studioLoras });
-            this._renderStudioLoras();
+            this._renderStudioLoras(true);
         };
         loraHdr.append(loraLbl, btnAddLora);
         card.appendChild(loraHdr);
@@ -957,51 +1219,155 @@ class UltimateRefinerInpaintStudioModal {
         return card;
     }
 
-    _buildPromptCard() {
+    _buildStyleAndPromptCard() {
         const card = document.createElement("div");
         card.className = "ur-is-card";
 
         const title = document.createElement("div");
         title.className = "ur-is-card-title";
         const span = document.createElement("span");
-        span.textContent = "Inpaint Prompt";
+        span.textContent = "Style & Local Inpaint Prompt";
+        const btnEditStyle = document.createElement("button");
+        btnEditStyle.className = "ur-is-btn sm";
+        btnEditStyle.textContent = "⚙ Edit Style";
+        btnEditStyle.onclick = () => {
+            this.styleEditorOpen = !this.styleEditorOpen;
+            this.styleEditorWrap.style.display = this.styleEditorOpen ? "flex" : "none";
+            btnEditStyle.classList.toggle("active", this.styleEditorOpen);
+        };
+        title.append(span, btnEditStyle);
+        card.appendChild(title);
+
+        // Style selector dropdown (Krita AI-style quality/negative wrapper!)
+        const styleField = document.createElement("div");
+        styleField.className = "ur-is-field";
+        this.selStyle = document.createElement("select");
+        this.selStyle.className = "ur-is-select";
+        this.selStyle.onchange = () => {
+            this.activeStyleId = this.selStyle.value;
+            savePrefs({ activeStyleId: this.activeStyleId });
+            this._syncStyleEditorFields();
+        };
+        styleField.appendChild(this.selStyle);
+        card.appendChild(styleField);
+
+        this.styleSummaryEl = document.createElement("div");
+        this.styleSummaryEl.style.cssText = "font-size:10.5px;color:#94a3b8;line-height:1.3;";
+        card.appendChild(this.styleSummaryEl);
+
+        // Collapsible Style Editor (Prefix / Suffix / Negative + Save Custom Style)
+        this.styleEditorWrap = document.createElement("div");
+        this.styleEditorWrap.className = "ur-is-style-editor";
+        this.styleEditorWrap.style.display = "none";
+
+        const mkSField = (lbl, ph) => {
+            const f = document.createElement("div"); f.className = "ur-is-field";
+            f.innerHTML = `<label><span>${lbl}</span></label>`;
+            const inp = document.createElement("input");
+            inp.className = "ur-is-input"; inp.placeholder = ph;
+            inp.dataset.urOwnNode = "1";
+            f.appendChild(inp);
+            return { f, inp };
+        };
+        this.stPref = mkSField("Style Prefix (prepended automatically)", "masterpiece, best quality, newest, safe");
+        this.stSuff = mkSField("Style Suffix (optional)", "");
+        this.stNeg = mkSField("Style Negative (merged automatically)", "worst quality, bad quality, blurry...");
+
+        const onStyleEdit = () => {
+            const cur = this._getActiveStyle();
+            if (!cur.builtin) {
+                cur.prefix = this.stPref.inp.value;
+                cur.suffix = this.stSuff.inp.value;
+                cur.negative = this.stNeg.inp.value;
+                savePrefs({ customStyles: this.customStyles });
+            } else {
+                this._styleOverrides = {
+                    prefix: this.stPref.inp.value,
+                    suffix: this.stSuff.inp.value,
+                    negative: this.stNeg.inp.value,
+                };
+            }
+            this._updateStyleSummary();
+        };
+        this.stPref.inp.oninput = onStyleEdit;
+        this.stSuff.inp.oninput = onStyleEdit;
+        this.stNeg.inp.oninput = onStyleEdit;
+
+        const stActRow = document.createElement("div");
+        stActRow.className = "ur-is-row";
+        const btnSaveStyle = document.createElement("button");
+        btnSaveStyle.className = "ur-is-btn sm primary";
+        btnSaveStyle.textContent = "+ Save Custom Style";
+        btnSaveStyle.onclick = () => {
+            const name = prompt("Name for custom Inpaint Style:", "My Style");
+            if (!name || !name.trim()) return;
+            const id = `custom_${Date.now().toString(36)}`;
+            this.customStyles.push({
+                id,
+                name: name.trim(),
+                prefix: this.stPref.inp.value.trim(),
+                suffix: this.stSuff.inp.value.trim(),
+                negative: this.stNeg.inp.value.trim(),
+                builtin: false,
+            });
+            this.activeStyleId = id;
+            savePrefs({ customStyles: this.customStyles, activeStyleId: id });
+            this._populateStyleDropdown();
+            this._toast(`Saved style "${name.trim()}"`);
+        };
+        this.btnDelStyle = document.createElement("button");
+        this.btnDelStyle.className = "ur-is-btn sm danger";
+        this.btnDelStyle.textContent = "Delete Style";
+        this.btnDelStyle.onclick = () => {
+            const idx = this.customStyles.findIndex((s) => s.id === this.activeStyleId);
+            if (idx < 0) return;
+            const removed = this.customStyles.splice(idx, 1)[0];
+            this.activeStyleId = BUILTIN_STYLES[0].id;
+            savePrefs({ customStyles: this.customStyles, activeStyleId: this.activeStyleId });
+            this._populateStyleDropdown();
+            this._toast(`Deleted style "${removed.name}"`);
+        };
+        stActRow.append(btnSaveStyle, this.btnDelStyle);
+        this.styleEditorWrap.append(this.stPref.f, this.stSuff.f, this.stNeg.f, stActRow);
+        card.appendChild(this.styleEditorWrap);
+
+        // Local Fix Prompt (starts CLEAN — never polluted by full scene prompt unless clicked!)
+        const posField = document.createElement("div");
+        posField.className = "ur-is-field";
+        const posLbl = document.createElement("label");
+        posLbl.innerHTML = `<span>What to fix/draw here (Style auto-prepends)</span>`;
         const btnPull = document.createElement("button");
         btnPull.className = "ur-is-btn sm";
-        btnPull.textContent = "Pull Graph Prompt";
-        btnPull.title = "Copy Positive & Negative prompts from your active Smart Loader / CLIPTextEncode";
+        btnPull.style.padding = "1px 6px";
+        btnPull.textContent = "Pull Graph";
+        btnPull.title = "Optionally copy the main graph prompt";
         btnPull.onclick = () => {
             const h = harvestGraphSettings();
             if (h.positive) this.txtPos.value = h.positive;
             if (h.negative) this.txtNeg.value = h.negative;
-            this._toast("Pulled prompts from active workflow");
+            this._toast("Pulled prompts from graph");
         };
-        title.append(span, btnPull);
-        card.appendChild(title);
-
-        const posField = document.createElement("div");
-        posField.className = "ur-is-field";
-        posField.innerHTML = `<label><span>Positive (describe the masked region + style)</span></label>`;
+        posLbl.appendChild(btnPull);
         this.txtPos = document.createElement("textarea");
         this.txtPos.className = "ur-is-textarea";
-        this.txtPos.placeholder = "masterpiece, best quality, newest, safe, ...";
-        this.txtPos.value = this.graphHints.positive || this.prefs.positive || "masterpiece, best quality, newest, safe";
+        this.txtPos.placeholder = "Describe ONLY the fix (e.g. detailed amber eye, glossy iris, clean fur)... or leave blank to blend paint-over";
+        this.txtPos.value = this.prefs.local_positive || "";
         this.txtPos.dataset.urOwnNode = "1";
-        this.txtPos.onchange = () => savePrefs({ positive: this.txtPos.value });
-        posField.appendChild(this.txtPos);
+        this.txtPos.onchange = () => savePrefs({ local_positive: this.txtPos.value });
+        posField.append(posLbl, this.txtPos);
 
         const negField = document.createElement("div");
         negField.className = "ur-is-field";
-        negField.innerHTML = `<label><span>Negative</span></label>`;
+        negField.innerHTML = `<label><span>Extra Negative (optional — Style negative already included)</span></label>`;
         this.txtNeg = document.createElement("textarea");
         this.txtNeg.className = "ur-is-textarea";
-        this.txtNeg.style.minHeight = "48px";
-        this.txtNeg.placeholder = "worst quality, bad quality, blurry, watermark...";
-        this.txtNeg.value = this.graphHints.negative || this.prefs.negative || "worst quality, bad quality, blurry, watermark, text, extra fingers, bad anatomy";
+        this.txtNeg.style.minHeight = "38px";
+        this.txtNeg.placeholder = "Optional extra negative tags for this fix...";
+        this.txtNeg.value = this.prefs.local_negative || "";
         this.txtNeg.dataset.urOwnNode = "1";
-        this.txtNeg.onchange = () => savePrefs({ negative: this.txtNeg.value });
+        this.txtNeg.onchange = () => savePrefs({ local_negative: this.txtNeg.value });
         negField.appendChild(this.txtNeg);
 
-        // Hook Ultimate Refiner's built-in Danbooru/e621 Tag Autocomplete if loaded!
         try {
             if (window.__urTagAutocomplete?.attach) {
                 window.__urTagAutocomplete.attach(this.txtPos, null, true);
@@ -1010,49 +1376,83 @@ class UltimateRefinerInpaintStudioModal {
         } catch {}
 
         card.append(posField, negField);
+        this._populateStyleDropdown();
         return card;
+    }
+
+    _populateStyleDropdown() {
+        this.selStyle.innerHTML = "";
+        for (const st of this._getAllStyles()) {
+            const o = document.createElement("option");
+            o.value = st.id;
+            o.textContent = st.builtin ? st.name : `★ ${st.name}`;
+            if (st.id === this.activeStyleId) o.selected = true;
+            this.selStyle.appendChild(o);
+        }
+        this._syncStyleEditorFields();
+    }
+
+    _syncStyleEditorFields() {
+        const st = this._getActiveStyle();
+        this._styleOverrides = null;
+        this.stPref.inp.value = st.prefix || "";
+        this.stSuff.inp.value = st.suffix || "";
+        this.stNeg.inp.value = st.negative || "";
+        this.btnDelStyle.style.display = st.builtin ? "none" : "inline-flex";
+        this._updateStyleSummary();
+    }
+
+    _getEffectiveStyleStrings() {
+        const st = this._getActiveStyle();
+        return {
+            prefix: this._styleOverrides ? this._styleOverrides.prefix : (st.prefix || ""),
+            suffix: this._styleOverrides ? this._styleOverrides.suffix : (st.suffix || ""),
+            negative: this._styleOverrides ? this._styleOverrides.negative : (st.negative || ""),
+        };
+    }
+
+    _updateStyleSummary() {
+        const { prefix, negative } = this._getEffectiveStyleStrings();
+        if (!prefix && !negative) {
+            this.styleSummaryEl.textContent = "Raw prompt mode (no auto-prepended style tags).";
+        } else {
+            const pShort = prefix.length > 52 ? prefix.slice(0, 52) + "…" : (prefix || "none");
+            this.styleSummaryEl.innerHTML = `<span style="color:#a5b4fc;">Auto-prepend:</span> ${pShort}`;
+        }
     }
 
     _buildInpaintSettingsCard() {
         const card = document.createElement("div");
         card.className = "ur-is-card";
-        card.innerHTML = `<div class="ur-is-card-title"><span>Crop & Stitch + Differential Diffusion</span></div>`;
+        card.innerHTML = `<div class="ur-is-card-title"><span>Krita-Style Inpaint Engine</span><span style="color:#38bdf8;font-size:10px;">Step-Based</span></div>`;
 
-        // Inpaint Method
-        const modeField = document.createElement("div");
-        modeField.className = "ur-is-field";
-        modeField.innerHTML = `<label><span>Inpaint Engine</span></label>`;
-        this.selInpaintMode = document.createElement("select");
-        this.selInpaintMode.className = "ur-is-select";
-        modeField.appendChild(this.selInpaintMode);
-        card.appendChild(modeField);
-
-        // Denoise slider + quick buttons
+        // Step-based Strength slider + live step readout
         const denField = document.createElement("div");
         denField.className = "ur-is-field";
         const denLbl = document.createElement("label");
         this.denValEl = document.createElement("strong");
-        this.denValEl.textContent = "0.65";
-        denLbl.innerHTML = `<span>Denoise Strength</span>`;
+        this.denValEl.style.color = "#c7d2fe";
+        denLbl.innerHTML = `<span>Strength (Step-Based)</span>`;
         denLbl.appendChild(this.denValEl);
+
         this.rngDenoise = document.createElement("input");
         this.rngDenoise.type = "range"; this.rngDenoise.min = "0.10"; this.rngDenoise.max = "1.00"; this.rngDenoise.step = "0.02";
-        this.rngDenoise.value = String(this.prefs.denoise ?? 0.65);
-        this.denValEl.textContent = Number(this.rngDenoise.value).toFixed(2);
+        this.rngDenoise.value = String(this.prefs.denoise ?? 0.60);
         this.rngDenoise.oninput = () => {
-            this.denValEl.textContent = Number(this.rngDenoise.value).toFixed(2);
+            this._updateStrengthLabel();
             savePrefs({ denoise: Number(this.rngDenoise.value) });
         };
+
         const denPresets = document.createElement("div");
         denPresets.className = "ur-is-row";
-        for (const [lbl, val] of [["Polish 0.35", 0.35], ["Fix 0.60", 0.60], ["Redraw 0.85", 0.85], ["Full 1.0", 1.0]]) {
+        for (const [lbl, val] of [["Clean 35%", 0.35], ["Paint 60%", 0.60], ["Heavy 80%", 0.80], ["Full 100%", 1.0]]) {
             const b = document.createElement("button");
             b.className = "ur-is-btn sm";
             b.style.justifyContent = "center";
             b.textContent = lbl;
             b.onclick = () => {
                 this.rngDenoise.value = String(val);
-                this.denValEl.textContent = val.toFixed(2);
+                this._updateStrengthLabel();
                 savePrefs({ denoise: val });
             };
             denPresets.appendChild(b);
@@ -1060,7 +1460,38 @@ class UltimateRefinerInpaintStudioModal {
         denField.append(denLbl, this.rngDenoise, denPresets);
         card.appendChild(denField);
 
-        // Auto-Fit Crop Box + Context Padding + Target Res
+        // Initial Content Fill Mode + Inpaint Mode
+        const modeRow = document.createElement("div");
+        modeRow.className = "ur-is-row";
+
+        const fillField = document.createElement("div");
+        fillField.className = "ur-is-field";
+        fillField.innerHTML = `<label><span>Masked Content</span></label>`;
+        this.selFillMode = document.createElement("select");
+        this.selFillMode.className = "ur-is-select";
+        for (const [val, txt] of [
+            ["keep", "Keep Paint-Over (Refine)"],
+            ["fill", "Context Fill (Remove/Replace)"],
+        ]) {
+            const o = document.createElement("option");
+            o.value = val; o.textContent = txt;
+            if (val === (this.prefs.fill_mode || "keep")) o.selected = true;
+            this.selFillMode.appendChild(o);
+        }
+        this.selFillMode.onchange = () => savePrefs({ fill_mode: this.selFillMode.value });
+        fillField.appendChild(this.selFillMode);
+
+        const modeField = document.createElement("div");
+        modeField.className = "ur-is-field";
+        modeField.innerHTML = `<label><span>Inpaint Blending</span></label>`;
+        this.selInpaintMode = document.createElement("select");
+        this.selInpaintMode.className = "ur-is-select";
+        modeField.appendChild(this.selInpaintMode);
+
+        modeRow.append(fillField, modeField);
+        card.appendChild(modeRow);
+
+        // Auto-Fit Crop Box + Smart Region Resolution selector (Default: Auto Smart Match!)
         const cropRow = document.createElement("div");
         cropRow.className = "ur-is-row";
         const autoLbl = document.createElement("label");
@@ -1073,18 +1504,31 @@ class UltimateRefinerInpaintStudioModal {
             if (this.autoFitCrop) this._recomputeAutoCropBox();
             this.render();
         };
-        autoLbl.append(this.chkAutoCrop, document.createTextNode("Auto-Fit Crop Box"));
+        autoLbl.append(this.chkAutoCrop, document.createTextNode("Auto Region Box"));
 
         this.selTargetRes = document.createElement("select");
         this.selTargetRes.className = "ur-is-select";
-        for (const sz of [768, 896, 1024, 1152, 1280]) {
+        const savedRes = String(this.prefs.target_size || "auto");
+        for (const [val, txt] of [
+            ["auto", "Res: Auto (Smart Match)"],
+            ["native", "Res: Native 1:1"],
+            ["512", "Res: Force 512px"],
+            ["768", "Res: Force 768px"],
+            ["896", "Res: Force 896px"],
+            ["1024", "Res: Force 1024px"],
+            ["1152", "Res: Force 1152px"],
+        ]) {
             const opt = document.createElement("option");
-            opt.value = String(sz);
-            opt.textContent = `Work ${sz}px`;
-            if (sz === (Number(this.prefs.target_size) || 1024)) opt.selected = true;
+            opt.value = val;
+            opt.textContent = txt;
+            if (val === savedRes) opt.selected = true;
             this.selTargetRes.appendChild(opt);
         }
-        this.selTargetRes.onchange = () => savePrefs({ target_size: Number(this.selTargetRes.value) });
+        this.selTargetRes.onchange = () => {
+            savePrefs({ target_size: this.selTargetRes.value });
+            if (this.autoFitCrop) this._recomputeAutoCropBox();
+            this.render();
+        };
         cropRow.append(autoLbl, this.selTargetRes);
         card.appendChild(cropRow);
 
@@ -1113,7 +1557,7 @@ class UltimateRefinerInpaintStudioModal {
             savePrefs({ context_padding: val });
             if (this.autoFitCrop) { this._recomputeAutoCropBox(); this.render(); }
         });
-        this.sColor = mkSlider("Color Lock", 0.0, 1.0, 0.05, this.prefs.color_match_strength ?? 0.30, "", (val) => {
+        this.sColor = mkSlider("Color Lock", 0.0, 0.8, 0.05, this.prefs.color_match_strength ?? 0.0, "", (val) => {
             savePrefs({ color_match_strength: val });
         });
         rowPad.append(this.sPad.el, this.sColor.el);
@@ -1122,7 +1566,7 @@ class UltimateRefinerInpaintStudioModal {
         const rowMask = document.createElement("div");
         rowMask.className = "ur-is-row";
         this.sGrow = mkSlider("Mask Grow", -16, 32, 1, this.prefs.mask_grow_px ?? 4, "px", (val) => savePrefs({ mask_grow_px: val }));
-        this.sFeather = mkSlider("Mask Feather", 0, 48, 1, this.prefs.mask_feather_px ?? 14, "px", (val) => savePrefs({ mask_feather_px: val }));
+        this.sFeather = mkSlider("Outward Feather", 0, 48, 1, this.prefs.mask_feather_px ?? 12, "px", (val) => savePrefs({ mask_feather_px: val }));
         rowMask.append(this.sGrow.el, this.sFeather.el);
         card.appendChild(rowMask);
 
@@ -1138,7 +1582,7 @@ class UltimateRefinerInpaintStudioModal {
         rowSamp.append(fS, fSc);
         card.appendChild(rowSamp);
 
-        // Steps, CFG, Variations, Seed
+        // Base Steps, CFG, Variations, Seed
         const rowNum = document.createElement("div");
         rowNum.className = "ur-is-row";
         const mkNum = (lbl, val, min, max, step) => {
@@ -1150,7 +1594,11 @@ class UltimateRefinerInpaintStudioModal {
             f.appendChild(inp);
             return { el: f, inp };
         };
-        this.nSteps = mkNum("Steps", this.graphHints.steps || this.prefs.steps || 24, 4, 80, 1);
+        this.nSteps = mkNum("Base Steps", this.graphHints.steps || this.prefs.steps || 24, 6, 60, 1);
+        this.nSteps.inp.oninput = () => {
+            this._updateStrengthLabel();
+            savePrefs({ steps: Number(this.nSteps.inp.value) });
+        };
         this.nCfg = mkNum("CFG", this.graphHints.cfg || this.prefs.cfg || 5.5, 1, 20, 0.5);
         this.nBatch = mkNum("Vars", this.prefs.batch_count || 2, 1, 4, 1);
         this.nSeed = mkNum("Seed (-1)", -1, -1, 2147483647, 1);
@@ -1158,6 +1606,14 @@ class UltimateRefinerInpaintStudioModal {
         card.appendChild(rowNum);
 
         return card;
+    }
+
+    _updateStrengthLabel() {
+        if (!this.denValEl || !this.rngDenoise || !this.nSteps) return;
+        const strength = Number(this.rngDenoise.value);
+        const baseSteps = Math.max(1, Number(this.nSteps.inp.value) || 24);
+        const actualSteps = strength >= 0.999 ? baseSteps : Math.max(1, Math.round(baseSteps * strength));
+        this.denValEl.textContent = `${Math.round(strength * 100)}% (${actualSteps}/${baseSteps} steps)`;
     }
 
     _rebuildToolOptionsBar() {
@@ -1286,7 +1742,6 @@ class UltimateRefinerInpaintStudioModal {
             bar.appendChild(hint);
         }
 
-        // Mask Quick Actions always reachable on the right side of the bar
         const sp = document.createElement("div"); sp.style.flex = "1";
         bar.appendChild(sp);
 
@@ -1307,11 +1762,154 @@ class UltimateRefinerInpaintStudioModal {
         }
     }
 
+    // -----------------------------------------------------------------------
+    // Photopea / Krita Style Right-Click Brush Wheel HUD
+    // -----------------------------------------------------------------------
+
+    _closeBrushHud() {
+        if (this.brushHudEl) {
+            this.brushHudEl.remove();
+            this.brushHudEl = null;
+        }
+    }
+
+    _openBrushHud(screenX, screenY) {
+        this._closeBrushHud();
+        const hud = document.createElement("div");
+        hud.className = "ur-is-brush-hud";
+        hud.addEventListener("pointerdown", (e) => e.stopPropagation());
+        hud.addEventListener("contextmenu", (e) => e.preventDefault());
+
+        // True-scale preview circle
+        const prevWrap = document.createElement("div");
+        prevWrap.className = "ur-is-hud-preview";
+        const prevCircle = document.createElement("div");
+        const prevLabel = document.createElement("span");
+        prevLabel.style.cssText = "position:absolute;right:7px;bottom:4px;font-size:10px;color:#94a3b8;font-weight:600;";
+        prevWrap.append(prevCircle, prevLabel);
+
+        const updatePreview = () => {
+            const visDiam = clamp(Math.round(this.brushSize * this.zoom), 4, 54);
+            const softPct = Math.round(this.brushHardness * 100);
+            prevCircle.style.cssText = `
+                width:${visDiam}px; height:${visDiam}px; border-radius:50%;
+                border:1px solid rgba(255,255,255,0.85);
+                background: radial-gradient(circle, rgba(129,140,248,${this.brushOpacity}) ${softPct}%, rgba(129,140,248,0) 100%);
+            `;
+            prevLabel.textContent = `${this.brushSize}px · ${softPct}% hard`;
+        };
+
+        // Size wheel quick pills
+        const sizePills = document.createElement("div");
+        sizePills.className = "ur-is-hud-pills";
+        const sizePillBtns = [];
+        for (const sz of HUD_QUICK_SIZES) {
+            const p = document.createElement("button");
+            p.className = "ur-is-hud-pill" + (Math.abs(this.brushSize - sz) <= 3 ? " active" : "");
+            p.textContent = `${sz}`;
+            p.onclick = () => {
+                this.brushSize = sz;
+                rngSize.value = String(sz);
+                valSize.textContent = `${sz}px`;
+                savePrefs({ brushSize: sz });
+                sizePillBtns.forEach((b, idx) => b.classList.toggle("active", HUD_QUICK_SIZES[idx] === sz));
+                updatePreview();
+                this._rebuildToolOptionsBar();
+                this.render();
+            };
+            sizePills.appendChild(p);
+            sizePillBtns.push(p);
+        }
+
+        // Size / Hardness / Opacity sliders
+        const mkHudSlider = (lblTxt, min, max, step, cur, unit, onVal) => {
+            const wrap = document.createElement("div");
+            wrap.className = "ur-is-field";
+            const l = document.createElement("label");
+            const valEl = document.createElement("strong");
+            valEl.textContent = `${cur}${unit}`;
+            l.innerHTML = `<span>${lblTxt}</span>`;
+            l.appendChild(valEl);
+            const rng = document.createElement("input");
+            rng.type = "range"; rng.min = String(min); rng.max = String(max); rng.step = String(step); rng.value = String(cur);
+            rng.style.accentColor = "#6366f1";
+            rng.oninput = () => {
+                const n = Number(rng.value);
+                valEl.textContent = `${n}${unit}`;
+                onVal(n);
+                updatePreview();
+                this._rebuildToolOptionsBar();
+                this.render();
+            };
+            wrap.append(l, rng);
+            return { wrap, rng, valEl };
+        };
+
+        const { wrap: wSize, rng: rngSize, valEl: valSize } = mkHudSlider("Size", 2, 300, 1, this.brushSize, "px", (v) => {
+            this.brushSize = v;
+            savePrefs({ brushSize: v });
+        });
+        const { wrap: wHard } = mkHudSlider("Hardness", 0, 100, 5, Math.round(this.brushHardness * 100), "%", (v) => {
+            this.brushHardness = v / 100;
+            savePrefs({ brushHardness: this.brushHardness });
+        });
+        const { wrap: wOp } = mkHudSlider("Opacity", 5, 100, 5, Math.round(this.brushOpacity * 100), "%", (v) => {
+            this.brushOpacity = v / 100;
+            savePrefs({ brushOpacity: this.brushOpacity });
+        });
+
+        // Quick tool switcher row
+        const toolPills = document.createElement("div");
+        toolPills.className = "ur-is-hud-pills";
+        toolPills.style.borderTop = "1px solid #1e293b";
+        toolPills.style.paddingTop = "6px";
+        for (const tid of HUD_QUICK_TOOLS) {
+            const t = TOOLS.find((x) => x.id === tid);
+            if (!t) continue;
+            const p = document.createElement("button");
+            p.className = "ur-is-hud-pill" + (this.activeTool === tid ? " active" : "");
+            p.title = t.tip;
+            p.textContent = `${t.icon} ${t.key}`;
+            p.onclick = () => {
+                this.setTool(tid);
+                this._closeBrushHud();
+            };
+            toolPills.appendChild(p);
+        }
+
+        // Scroll wheel on HUD smoothly scales brush size!
+        hud.addEventListener("wheel", (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            const next = clamp(Math.round(this.brushSize * (e.deltaY < 0 ? 1.15 : 0.87)), 2, 300);
+            this.brushSize = next;
+            rngSize.value = String(next);
+            valSize.textContent = `${next}px`;
+            savePrefs({ brushSize: next });
+            updatePreview();
+            this._rebuildToolOptionsBar();
+            this.render();
+        }, { passive: false });
+
+        hud.append(prevWrap, sizePills, wSize, wHard, wOp, toolPills);
+        this.viewportWrap.appendChild(hud);
+        this.brushHudEl = hud;
+        updatePreview();
+
+        // Clamp HUD nicely inside viewport bounds near cursor
+        const hudW = 268;
+        const hudH = hud.offsetHeight || 280;
+        const left = clamp(screenX - hudW * 0.5, 10, Math.max(10, this.viewW - hudW - 10));
+        const top = clamp(screenY - 36, 10, Math.max(10, this.viewH - hudH - 10));
+        hud.style.left = `${left}px`;
+        hud.style.top = `${top}px`;
+    }
+
     async _loadCatalog() {
         try {
             const res = await api.fetchApi("/ultimate_refiner/inpaint_studio/catalog");
             this.catalog = await res.json();
-        } catch (err) {
+        } catch {
             this.catalog = {
                 checkpoints: [], loras: [], vaes: ["Baked VAE"],
                 samplers: ["euler_ancestral", "euler", "dpmpp_2m", "dpmpp_2m_sde"],
@@ -1346,10 +1944,10 @@ class UltimateRefinerInpaintStudioModal {
         this.selSampler.onchange = () => savePrefs({ sampler_name: this.selSampler.value });
         this.selScheduler.onchange = () => savePrefs({ scheduler: this.selScheduler.value });
 
-        this._renderStudioLoras();
+        this._renderStudioLoras(false);
     }
 
-    _renderStudioLoras() {
+    _renderStudioLoras(focusLast = false) {
         const list = this.loraListEl;
         list.innerHTML = "";
         const available = this.catalog?.loras || [];
@@ -1357,11 +1955,12 @@ class UltimateRefinerInpaintStudioModal {
         if (!this.studioLoras.length) {
             const empty = document.createElement("div");
             empty.style.cssText = "font-size:11px;color:#64748b;padding:2px 0;";
-            empty.textContent = "Clean base checkpoint (0 LoRAs). Click '+ Add LoRA' to load style/detail LoRAs only for inpainting.";
+            empty.textContent = "Clean base checkpoint (0 LoRAs). Click '+ Add LoRA' to search & load style/detail LoRAs independently.";
             list.appendChild(empty);
             return;
         }
 
+        let lastInput = null;
         this.studioLoras.forEach((entry, idx) => {
             const row = document.createElement("div");
             row.className = "ur-is-lora-row";
@@ -1375,27 +1974,17 @@ class UltimateRefinerInpaintStudioModal {
             chk.checked = entry.enabled !== false;
             chk.onchange = () => { entry.enabled = chk.checked; savePrefs({ studioLoras: this.studioLoras }); };
 
-            const sel = document.createElement("select");
-            sel.className = "ur-is-select";
-            sel.style.fontSize = "11px";
-            for (const name of available) {
-                const o = document.createElement("option");
-                o.value = name; o.textContent = name;
-                if (name === entry.name) o.selected = true;
-                sel.appendChild(o);
-            }
-            if (entry.name && !available.includes(entry.name)) {
-                const o = document.createElement("option");
-                o.value = entry.name; o.textContent = entry.name; o.selected = true;
-                sel.prepend(o);
-            }
-            sel.onchange = () => { entry.name = sel.value; savePrefs({ studioLoras: this.studioLoras }); };
+            const ac = createSearchableLoraInput(available, entry.name, (pickedName) => {
+                entry.name = pickedName;
+                savePrefs({ studioLoras: this.studioLoras });
+            });
+            lastInput = ac.inp;
 
             const btnTrig = document.createElement("button");
             btnTrig.className = "ur-is-btn sm";
             btnTrig.style.flex = "0 0 auto";
             btnTrig.textContent = "+Trig";
-            btnTrig.title = "Extract trigger words from this LoRA header and add to Positive prompt";
+            btnTrig.title = "Extract trigger words from this LoRA header and add to Local Prompt";
             btnTrig.onclick = async () => {
                 if (!entry.name) return;
                 try {
@@ -1406,10 +1995,8 @@ class UltimateRefinerInpaintStudioModal {
                     });
                     const d = await r.json();
                     if (d.triggers && d.triggers.length) {
-                        const cur = this.txtPos.value.trim();
-                        const add = d.triggers.join(", ");
-                        this.txtPos.value = cur ? `${cur}, ${add}` : add;
-                        this._toast(`Added triggers: ${add}`);
+                        this.txtPos.value = mergeTagSegments(this.txtPos.value, d.triggers.join(", "));
+                        this._toast(`Added triggers: ${d.triggers.join(", ")}`);
                     } else {
                         this._toast("No trigger words found in LoRA metadata");
                     }
@@ -1423,10 +2010,10 @@ class UltimateRefinerInpaintStudioModal {
             btnDel.onclick = () => {
                 this.studioLoras.splice(idx, 1);
                 savePrefs({ studioLoras: this.studioLoras });
-                this._renderStudioLoras();
+                this._renderStudioLoras(false);
             };
 
-            top.append(chk, sel, btnTrig, btnDel);
+            top.append(chk, ac.wrap, btnTrig, btnDel);
 
             const bot = document.createElement("div");
             bot.className = "ur-is-row";
@@ -1449,6 +2036,10 @@ class UltimateRefinerInpaintStudioModal {
             row.append(top, bot);
             list.appendChild(row);
         });
+
+        if (focusLast && lastInput) {
+            requestAnimationFrame(() => lastInput.focus());
+        }
     }
 
     // -----------------------------------------------------------------------
@@ -1488,17 +2079,11 @@ class UltimateRefinerInpaintStudioModal {
     }
 
     _screenToImg(sx, sy) {
-        return {
-            x: (sx - this.panX) / this.zoom,
-            y: (sy - this.panY) / this.zoom,
-        };
+        return { x: (sx - this.panX) / this.zoom, y: (sy - this.panY) / this.zoom };
     }
 
     _imgToScreen(ix, iy) {
-        return {
-            x: ix * this.zoom + this.panX,
-            y: iy * this.zoom + this.panY,
-        };
+        return { x: ix * this.zoom + this.panX, y: iy * this.zoom + this.panY };
     }
 
     // -----------------------------------------------------------------------
@@ -1541,7 +2126,6 @@ class UltimateRefinerInpaintStudioModal {
         if (w <= 0 || h <= 0) return;
 
         const ctx = this._getLayerCtx(rec.layer);
-        // Slice ONLY the touched dirty rectangle from snapshotBefore so undo memory stays tiny!
         const beforePatch = new ImageData(w, h);
         const src = rec.snapshotBefore.data;
         const dst = beforePatch.data;
@@ -1551,25 +2135,15 @@ class UltimateRefinerInpaintStudioModal {
             dst.set(src.subarray(sOff, sOff + w * 4), row * w * 4);
         }
         const afterPatch = ctx.getImageData(rec.minX, rec.minY, w, h);
-        this._pushUndoEntry({
-            type: "rect",
-            layer: rec.layer,
-            x: rec.minX, y: rec.minY, w, h,
-            before: beforePatch,
-            after: afterPatch,
-        });
+        this._pushUndoEntry({ type: "rect", layer: rec.layer, x: rec.minX, y: rec.minY, w, h, before: beforePatch, after: afterPatch });
     }
 
     _pushFullUndo(layersList, actionFn) {
         const before = {};
-        for (const ln of layersList) {
-            before[ln] = this._getLayerCtx(ln).getImageData(0, 0, this.imgW, this.imgH);
-        }
+        for (const ln of layersList) before[ln] = this._getLayerCtx(ln).getImageData(0, 0, this.imgW, this.imgH);
         actionFn();
         const after = {};
-        for (const ln of layersList) {
-            after[ln] = this._getLayerCtx(ln).getImageData(0, 0, this.imgW, this.imgH);
-        }
+        for (const ln of layersList) after[ln] = this._getLayerCtx(ln).getImageData(0, 0, this.imgW, this.imgH);
         this._pushUndoEntry({ type: "multi", layers: layersList, before, after });
     }
 
@@ -1583,11 +2157,8 @@ class UltimateRefinerInpaintStudioModal {
     undo() {
         const e = this.undoStack.pop();
         if (!e) return;
-        if (e.type === "rect") {
-            this._getLayerCtx(e.layer).putImageData(e.before, e.x, e.y);
-        } else if (e.type === "multi") {
-            for (const ln of e.layers) this._getLayerCtx(ln).putImageData(e.before[ln], 0, 0);
-        }
+        if (e.type === "rect") this._getLayerCtx(e.layer).putImageData(e.before, e.x, e.y);
+        else if (e.type === "multi") for (const ln of e.layers) this._getLayerCtx(ln).putImageData(e.before[ln], 0, 0);
         this.redoStack.push(e);
         if (this.autoFitCrop) this._recomputeAutoCropBox();
         this._updateStatusBar();
@@ -1597,11 +2168,8 @@ class UltimateRefinerInpaintStudioModal {
     redo() {
         const e = this.redoStack.pop();
         if (!e) return;
-        if (e.type === "rect") {
-            this._getLayerCtx(e.layer).putImageData(e.after, e.x, e.y);
-        } else if (e.type === "multi") {
-            for (const ln of e.layers) this._getLayerCtx(ln).putImageData(e.after[ln], 0, 0);
-        }
+        if (e.type === "rect") this._getLayerCtx(e.layer).putImageData(e.after, e.x, e.y);
+        else if (e.type === "multi") for (const ln of e.layers) this._getLayerCtx(ln).putImageData(e.after[ln], 0, 0);
         this.undoStack.push(e);
         if (this.autoFitCrop) this._recomputeAutoCropBox();
         this._updateStatusBar();
@@ -1624,9 +2192,7 @@ class UltimateRefinerInpaintStudioModal {
     }
 
     clearMask() {
-        this._pushFullUndo(["mask"], () => {
-            this.maskCtx.clearRect(0, 0, this.imgW, this.imgH);
-        });
+        this._pushFullUndo(["mask"], () => this.maskCtx.clearRect(0, 0, this.imgW, this.imgH));
         if (this.autoFitCrop) this.cropBox = null;
         this.render();
     }
@@ -1649,7 +2215,6 @@ class UltimateRefinerInpaintStudioModal {
         const rad = Math.abs(Math.round(deltaPx));
         if (rad < 1) return;
         this._pushFullUndo(["mask"], () => {
-            // Fast 2D canvas separable blur + threshold morph
             const tmp = this._makeLayerCanvas();
             const tctx = tmp.getContext("2d");
             tctx.filter = `blur(${Math.max(1, rad * 0.7)}px)`;
@@ -1668,9 +2233,7 @@ class UltimateRefinerInpaintStudioModal {
     }
 
     clearPaintLayer() {
-        this._pushFullUndo(["paint"], () => {
-            this.paintCtx.clearRect(0, 0, this.imgW, this.imgH);
-        });
+        this._pushFullUndo(["paint"], () => this.paintCtx.clearRect(0, 0, this.imgW, this.imgH));
         this.render();
     }
 
@@ -1696,6 +2259,7 @@ class UltimateRefinerInpaintStudioModal {
         this.candidates = [];
         this.activeCandIdx = -1;
         this.candBar.style.display = "none";
+        this._restoreMaskVisibilityAfterPreview();
         this._toast("Restored original image");
         this.render();
     }
@@ -1703,7 +2267,6 @@ class UltimateRefinerInpaintStudioModal {
     _recomputeAutoCropBox() {
         const d = this.maskCtx.getImageData(0, 0, this.imgW, this.imgH).data;
         let minX = this.imgW, minY = this.imgH, maxX = -1, maxY = -1;
-        // Stride by 2px for ultra-fast bounding box scan
         for (let y = 0; y < this.imgH; y += 2) {
             const rowOff = y * this.imgW * 4;
             for (let x = 0; x < this.imgW; x += 2) {
@@ -1724,8 +2287,11 @@ class UltimateRefinerInpaintStudioModal {
         const cx = (minX + maxX) * 0.5;
         const cy = (minY + maxY) * 0.5;
         const pad = Number(this.sPad?.inp?.value || 1.65);
-        let rw = Math.max(128, mw * pad);
-        let rh = Math.max(128, mh * pad);
+        const isAutoRes = String(this.selTargetRes?.value || "auto") === "auto";
+        const minCrop = isAutoRes ? Math.min(448, Math.min(this.imgW, this.imgH)) : 128;
+
+        let rw = Math.max(minCrop, mw * pad);
+        let rh = Math.max(minCrop, mh * pad);
         if (Math.max(rw, rh) / Math.max(1, Math.min(rw, rh)) <= 1.65) {
             const sq = Math.max(rw, rh);
             rw = Math.min(this.imgW, sq);
@@ -1742,10 +2308,6 @@ class UltimateRefinerInpaintStudioModal {
         if (y2 > this.imgH) { y1 = Math.max(0, y1 - (y2 - this.imgH)); y2 = this.imgH; }
         this.cropBox = [Math.floor(x1), Math.floor(y1), Math.ceil(x2), Math.ceil(y2)];
     }
-
-    // -----------------------------------------------------------------------
-    // Composited Image Builder (Base + Touch-Up [+ Candidate])
-    // -----------------------------------------------------------------------
 
     _buildCompositedCanvas(includeCandidate = true) {
         const c = this._makeLayerCanvas();
@@ -1788,7 +2350,6 @@ class UltimateRefinerInpaintStudioModal {
         tmp.width = size; tmp.height = size;
         const tctx = tmp.getContext("2d");
         tctx.drawImage(this.cloneSnapshot, sx - half, sy - half, size, size, 0, 0, size, size);
-        // Apply soft radial alpha mask
         tctx.globalCompositeOperation = "destination-in";
         const mask = makeRadialBrushStamp(size, hardness, 255, 255, 255, opacity);
         tctx.drawImage(mask, 0, 0);
@@ -1805,7 +2366,6 @@ class UltimateRefinerInpaintStudioModal {
             this.smudgeStamp.getContext("2d").drawImage(comp, x - half, y - half, size, size, 0, 0, size, size);
             return;
         }
-        // Deposit carried pigment softly
         const tmp = document.createElement("canvas");
         tmp.width = size; tmp.height = size;
         const tctx = tmp.getContext("2d");
@@ -1815,7 +2375,6 @@ class UltimateRefinerInpaintStudioModal {
         tctx.drawImage(soft, 0, 0);
         this.paintCtx.drawImage(tmp, x - half, y - half);
 
-        // Refresh carried sample from blended result
         const cur = document.createElement("canvas");
         cur.width = size; cur.height = size;
         const cctx = cur.getContext("2d");
@@ -1865,9 +2424,7 @@ class UltimateRefinerInpaintStudioModal {
                 }),
             });
             const data = await res.json();
-            if (!data.ok || !data.healed_rgba_b64) {
-                throw new Error(data.error || "Spot heal failed");
-            }
+            if (!data.ok || !data.healed_rgba_b64) throw new Error(data.error || "Spot heal failed");
             const healedImg = await loadImageFromUrl(data.healed_rgba_b64);
             const rec = this._beginUndoRect("paint");
             this.paintCtx.drawImage(healedImg, x1, y1, cw, ch);
@@ -1892,9 +2449,14 @@ class UltimateRefinerInpaintStudioModal {
         api.addEventListener("ur_inpaint_progress", this._onWsProgress);
 
         const vc = this.viewCanvas;
-        vc.addEventListener("contextmenu", (e) => e.preventDefault());
+        vc.addEventListener("contextmenu", (e) => {
+            e.preventDefault();
+            const rect = vc.getBoundingClientRect();
+            this._openBrushHud(e.clientX - rect.left, e.clientY - rect.top);
+        });
         vc.addEventListener("wheel", (e) => {
             e.preventDefault();
+            this._closeBrushHud();
             const rect = vc.getBoundingClientRect();
             const sx = e.clientX - rect.left;
             const sy = e.clientY - rect.top;
@@ -1914,27 +2476,30 @@ class UltimateRefinerInpaintStudioModal {
     }
 
     _onPointerDown(e) {
+        if (e.button === 2) {
+            // Right-click opens Photopea-style Brush Wheel HUD via contextmenu handler
+            return;
+        }
+        this._closeBrushHud();
+
         const rect = this.viewCanvas.getBoundingClientRect();
         const sx = e.clientX - rect.left;
         const sy = e.clientY - rect.top;
         const pt = this._screenToImg(sx, sy);
         this.cursorImgPos = pt;
 
-        // Before/After split divider grab
         if (this.compareSplit && Math.abs(sx - this.compareX * this.viewW) < 12) {
             this.draggingCompare = true;
             this.viewCanvas.setPointerCapture(e.pointerId);
             return;
         }
 
-        // Middle mouse, Space+Drag, or Pan tool
         if (e.button === 1 || this.spaceHeld || this.activeTool === "pan") {
             this.panDrag = { sx, sy, panX: this.panX, panY: this.panY };
             this.viewCanvas.setPointerCapture(e.pointerId);
             return;
         }
 
-        // Alt-click shortcuts: Eyedropper on Paint Brush, Set Source on Clone Stamp
         if (e.altKey && (this.activeTool === "paint_brush" || this.activeTool === "eyedropper")) {
             this._pickColorAt(pt.x, pt.y);
             return;
@@ -1951,7 +2516,6 @@ class UltimateRefinerInpaintStudioModal {
             return;
         }
 
-        // Magic Wand
         if (this.activeTool === "wand") {
             const comp = this._buildCompositedCanvas(false);
             const imgData = comp.getContext("2d").getImageData(0, 0, this.imgW, this.imgH);
@@ -1966,14 +2530,10 @@ class UltimateRefinerInpaintStudioModal {
             return;
         }
 
-        // Lasso Mask (freehand drag OR polygonal click-click)
         if (this.activeTool === "lasso") {
-            this.lassoSubtract = e.altKey || e.button === 2;
-            if (this.lassoPoints.length === 0) {
-                this.lassoPoints = [pt];
-            } else {
-                this.lassoPoints.push(pt);
-            }
+            this.lassoSubtract = e.altKey;
+            if (this.lassoPoints.length === 0) this.lassoPoints = [pt];
+            else this.lassoPoints.push(pt);
             this.lassoDragging = true;
             this.lassoMovedDist = 0;
             this.viewCanvas.setPointerCapture(e.pointerId);
@@ -1981,7 +2541,6 @@ class UltimateRefinerInpaintStudioModal {
             return;
         }
 
-        // Crop & Stitch Box Tool
         if (this.activeTool === "crop_box") {
             this.autoFitCrop = false;
             this.chkAutoCrop.checked = false;
@@ -1998,8 +2557,7 @@ class UltimateRefinerInpaintStudioModal {
             return;
         }
 
-        // Brush-based tools (Mask, Paint, Eraser, Clone, Spot Heal, Smudge)
-        const eraseMod = e.button === 2 || e.shiftKey;
+        const eraseMod = e.shiftKey;
         const pressure = e.pointerType === "pen" && e.pressure > 0 ? clamp(e.pressure, 0.15, 1.0) : 1.0;
 
         let targetLayer = "mask";
@@ -2009,6 +2567,10 @@ class UltimateRefinerInpaintStudioModal {
             targetLayer = (this.layers.candSoftErase && this.activeCandIdx >= 0) ? "cand" : "paint";
         } else if (this.activeTool === "spot_heal") {
             targetLayer = "heal_temp";
+        }
+
+        if (targetLayer === "mask" && !this.layers.maskVisible) {
+            this._setMaskVisible(true);
         }
 
         if (this.activeTool === "clone") {
@@ -2088,18 +2650,11 @@ class UltimateRefinerInpaintStudioModal {
         this.render();
     }
 
-    _onPointerUp(e) {
-        if (this.draggingCompare) {
-            this.draggingCompare = false;
-            return;
-        }
-        if (this.panDrag) {
-            this.panDrag = null;
-            return;
-        }
+    _onPointerUp() {
+        if (this.draggingCompare) { this.draggingCompare = false; return; }
+        if (this.panDrag) { this.panDrag = null; return; }
         if (this.lassoDragging) {
             this.lassoDragging = false;
-            // If user dragged freehand > 20px, auto-close lasso on mouse-up like Krita!
             if (this.lassoMovedDist > 20 && this.lassoPoints.length >= 3) {
                 this._closeLassoPolygon();
             }
@@ -2207,9 +2762,7 @@ class UltimateRefinerInpaintStudioModal {
             if (p.y > maxY) maxY = p.y;
         });
         this.maskCtx.closePath();
-        if (this.lassoSubtract) {
-            this.maskCtx.globalCompositeOperation = "destination-out";
-        }
+        if (this.lassoSubtract) this.maskCtx.globalCompositeOperation = "destination-out";
         this.maskCtx.fillStyle = "rgba(255,255,255,1)";
         this.maskCtx.fill();
         this.maskCtx.restore();
@@ -2324,10 +2877,7 @@ class UltimateRefinerInpaintStudioModal {
         }
         if (e.key === "Tab") {
             e.preventDefault();
-            this.layers.maskVisible = !this.layers.maskVisible;
-            this.btnMaskVis.classList.toggle("active", this.layers.maskVisible);
-            if (this.chkMaskVis) this.chkMaskVis.checked = this.layers.maskVisible;
-            this.render();
+            this._setMaskVisible(!this.layers.maskVisible);
             return;
         }
         if (e.key === "0") {
@@ -2348,7 +2898,9 @@ class UltimateRefinerInpaintStudioModal {
         }
         if (e.key === "Escape") {
             e.preventDefault();
-            if (this.lassoPoints.length > 0) {
+            if (this.brushHudEl) {
+                this._closeBrushHud();
+            } else if (this.lassoPoints.length > 0) {
                 this.lassoPoints = [];
                 this.render();
             } else if (this.activeCandIdx >= 0) {
@@ -2435,8 +2987,28 @@ class UltimateRefinerInpaintStudioModal {
         this.activeCandIdx = -1;
         this.cropBox = null;
         this.candBar.style.display = "none";
+        this._restoreMaskVisibilityAfterPreview();
         this._fitToViewport();
         this.render();
+    }
+
+    // -----------------------------------------------------------------------
+    // Mask Visibility Auto-Hide During Preview / Variation Review
+    // -----------------------------------------------------------------------
+
+    _hideMaskForPreview() {
+        if (this._maskVisBeforePreview === null) {
+            this._maskVisBeforePreview = this.layers.maskVisible;
+        }
+        this._setMaskVisible(false);
+    }
+
+    _restoreMaskVisibilityAfterPreview() {
+        if (this._maskVisBeforePreview !== null) {
+            const prev = this._maskVisBeforePreview;
+            this._maskVisBeforePreview = null;
+            this._setMaskVisible(prev);
+        }
     }
 
     // -----------------------------------------------------------------------
@@ -2445,19 +3017,23 @@ class UltimateRefinerInpaintStudioModal {
 
     async runInpaint() {
         if (this.generating) return;
+        this._closeBrushHud();
         const ckpt = this.selCkpt.value;
         if (!ckpt || ckpt === "None") {
             this._toast("Select a Base Checkpoint first!", true);
             return;
         }
 
-        // Auto-compute crop box if Auto-Fit is enabled
         if (this.autoFitCrop) this._recomputeAutoCropBox();
 
-        // Prepare composited image (Base + Touch-Up Paint-Over!) + Mask PNG
         const compCanvas = this._buildCompositedCanvas(false);
         const imageB64 = compCanvas.toDataURL("image/png");
         const maskB64 = this.maskCanvas.toDataURL("image/png");
+
+        // Wrap local prompt cleanly with Active Style Preset (prefix + local + suffix, style neg + extra neg)
+        const st = this._getEffectiveStyleStrings();
+        const finalPos = mergeTagSegments(st.prefix, this.txtPos.value, st.suffix);
+        const finalNeg = mergeTagSegments(st.negative, this.txtNeg.value);
 
         this.generating = true;
         this.currentJobId = `uris_${Date.now().toString(36)}`;
@@ -2475,13 +3051,14 @@ class UltimateRefinerInpaintStudioModal {
             sampling_type: this.selSamplingType.value,
             clip_skip: this.selClipSkip.value,
             vae_name: this.selVae.value,
-            loras: this.studioLoras.filter((l) => l.enabled !== false && l.name),
-            positive_prompt: this.txtPos.value,
-            negative_prompt: this.txtNeg.value,
+            loras: this.studioLoras.filter((l) => l.enabled !== false && l.name && l.name.trim()),
+            positive_prompt: finalPos,
+            negative_prompt: finalNeg,
             inpaint_mode: this.selInpaintMode.value,
+            fill_mode: this.selFillMode.value,
             crop_box: (!this.autoFitCrop && this.cropBox) ? this.cropBox : null,
             context_padding: Number(this.sPad.inp.value),
-            target_size: Number(this.selTargetRes.value),
+            target_size: this.selTargetRes.value,
             mask_grow_px: Number(this.sGrow.inp.value),
             mask_feather_px: Number(this.sFeather.inp.value),
             denoise: Number(this.rngDenoise.value),
@@ -2492,6 +3069,7 @@ class UltimateRefinerInpaintStudioModal {
             seed: Number(this.nSeed.inp.value),
             batch_count: clamp(Number(this.nBatch.inp.value) || 1, 1, 4),
             color_match_strength: Number(this.sColor.inp.value),
+            step_based_strength: true,
         };
 
         try {
@@ -2502,8 +3080,10 @@ class UltimateRefinerInpaintStudioModal {
             });
             const data = await res.json();
             if (data.interrupted) {
+                this._restoreMaskVisibilityAfterPreview();
                 this._toast("Generation cancelled");
             } else if (!data.ok) {
+                this._restoreMaskVisibilityAfterPreview();
                 throw new Error(data.error || "Inpaint generation failed");
             } else {
                 const loadedCands = [];
@@ -2524,11 +3104,16 @@ class UltimateRefinerInpaintStudioModal {
                     this.layers.candVisible = true;
                     this.layers.candOpacity = 1.0;
                     this.layers.candSoftErase = false;
+                    // Auto-hide red mask tint so the user sees the clean inpaint preview clearly!
+                    this._hideMaskForPreview();
                     this.selectCandidate(0);
-                    this._toast(`Generated ${loadedCands.length} variation(s) in ${data.total_elapsed_s}s`);
+                    const ws = data.work_size ? `${data.work_size[0]}×${data.work_size[1]}` : "";
+                    const stInfo = data.actual_steps ? `${data.actual_steps} steps` : "";
+                    this._toast(`Done in ${data.total_elapsed_s}s (${ws}, ${stInfo}) · Mask auto-hidden for review`);
                 }
             }
         } catch (err) {
+            this._restoreMaskVisibilityAfterPreview();
             this._toast(err.message || "Inpaint failed", true);
         } finally {
             this.generating = false;
@@ -2557,6 +3142,7 @@ class UltimateRefinerInpaintStudioModal {
                 loadImageFromUrl(d.preview_b64).then((img) => {
                     if (this.generating) {
                         this.livePreviewImg = img;
+                        this._hideMaskForPreview();
                         this.render();
                     }
                 }).catch(() => {});
@@ -2604,7 +3190,6 @@ class UltimateRefinerInpaintStudioModal {
         seedSpan.textContent = `seed ${cur.seed}`;
         bar.appendChild(seedSpan);
 
-        // Opacity slider
         const opRng = document.createElement("input");
         opRng.type = "range"; opRng.min = "0.1"; opRng.max = "1.0"; opRng.step = "0.05";
         opRng.style.width = "64px";
@@ -2616,7 +3201,6 @@ class UltimateRefinerInpaintStudioModal {
         };
         bar.appendChild(opRng);
 
-        // Soft-erase parts of candidate
         const btnErasePart = document.createElement("button");
         btnErasePart.className = "ur-is-btn sm" + (this.layers.candSoftErase ? " active" : "");
         btnErasePart.textContent = "🩹 Erase Parts";
@@ -2644,7 +3228,6 @@ class UltimateRefinerInpaintStudioModal {
     acceptCandidate() {
         if (this.activeCandIdx < 0) return;
         this._pushFullUndo(["base", "paint", "mask", "cand"], () => {
-            // Merge Touch-Up Layer first (since AI generated on top of it), then Candidate Layer
             if (this.layers.paintVisible) {
                 this.baseCtx.save();
                 this.baseCtx.globalAlpha = this.layers.paintOpacity;
@@ -2666,8 +3249,9 @@ class UltimateRefinerInpaintStudioModal {
         this.layers.candSoftErase = false;
         this.cropBox = null;
         this.candBar.style.display = "none";
+        this._restoreMaskVisibilityAfterPreview();
         if (this.activeTool === "paint_eraser") this.setTool("mask_brush");
-        this._toast("Accepted variation into Base Image — ready for next touch-up!");
+        this._toast("Accepted into Base Image — ready for next touch-up!");
         this.render();
     }
 
@@ -2677,6 +3261,7 @@ class UltimateRefinerInpaintStudioModal {
         this.layers.candSoftErase = false;
         this.candCtx.clearRect(0, 0, this.imgW, this.imgH);
         this.candBar.style.display = "none";
+        this._restoreMaskVisibilityAfterPreview();
         this.render();
     }
 
@@ -2723,7 +3308,7 @@ class UltimateRefinerInpaintStudioModal {
             const blob = await new Promise((res) => comp.toBlob(res, "image/png"));
             await navigator.clipboard.write([new ClipboardItem({ "image/png": blob })]);
             this._toast("Copied composited image to clipboard");
-        } catch (err) {
+        } catch {
             this._toast("Clipboard copy blocked by browser — use Download PNG", true);
         }
     }
@@ -2739,11 +3324,9 @@ class UltimateRefinerInpaintStudioModal {
         ctx.save();
         ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
-        // Dark workspace background
         ctx.fillStyle = "#090d16";
         ctx.fillRect(0, 0, this.viewW, this.viewH);
 
-        // Subtle checkerboard behind image
         const ix = this.panX;
         const iy = this.panY;
         const iw = this.imgW * this.zoom;
@@ -2754,7 +3337,6 @@ class UltimateRefinerInpaintStudioModal {
 
         ctx.imageSmoothingEnabled = this.zoom < 2.5;
 
-        // 1. Draw current composite (Base + Touch-Up + Candidate)
         ctx.drawImage(this.baseCanvas, ix, iy, iw, ih);
         if (this.layers.paintVisible) {
             ctx.save();
@@ -2769,17 +3351,15 @@ class UltimateRefinerInpaintStudioModal {
             ctx.restore();
         }
 
-        // Live streaming latent preview inside crop box during generation
         if (this.generating && this.livePreviewImg && this.livePreviewBox) {
             const [bx1, by1, bx2, by2] = this.livePreviewBox;
             const tl = this._imgToScreen(bx1, by1);
             ctx.save();
-            ctx.globalAlpha = 0.85;
+            ctx.globalAlpha = 0.90;
             ctx.drawImage(this.livePreviewImg, tl.x, tl.y, (bx2 - bx1) * this.zoom, (by2 - by1) * this.zoom);
             ctx.restore();
         }
 
-        // Before / After split wipe (shows original image on the left of compareX)
         if (this.compareSplit) {
             const splitPx = this.compareX * this.viewW;
             ctx.save();
@@ -2806,7 +3386,7 @@ class UltimateRefinerInpaintStudioModal {
             ctx.fillText("AFTER", splitPx + 17, 24);
         }
 
-        // 2. Mask Overlay Tint (crisp translucent crimson-amber)
+        // Mask overlay tint (automatically hidden when reviewing preview/candidate unless user toggles Tab!)
         if (this.layers.maskVisible && !this.compareSplit) {
             if (!this._tintedMaskC || this._tintedMaskC.width !== this.imgW || this._tintedMaskC.height !== this.imgH) {
                 this._tintedMaskC = this._makeLayerCanvas();
@@ -2827,7 +3407,6 @@ class UltimateRefinerInpaintStudioModal {
             ctx.restore();
         }
 
-        // 3. Temporary Spot-Heal Stroke Highlight
         if (this.activeStroke?.tool === "spot_heal") {
             ctx.save();
             ctx.globalAlpha = 0.55;
@@ -2835,16 +3414,18 @@ class UltimateRefinerInpaintStudioModal {
             ctx.restore();
         }
 
-        // Image border
         ctx.strokeStyle = "#334155";
         ctx.lineWidth = 1;
         ctx.strokeRect(ix - 0.5, iy - 0.5, iw + 1, ih + 1);
 
-        // 4. Crop & Stitch Box Overlay
-        if (this.cropBox) {
+        // Crop & Stitch Box Overlay (also hidden cleanly while inspecting candidate unless Crop tool active!)
+        if (this.cropBox && (this.activeCandIdx < 0 || this.activeTool === "crop_box")) {
             let [x1, y1, x2, y2] = this.cropBox;
             if (x2 < x1) [x1, x2] = [x2, x1];
             if (y2 < y1) [y1, y2] = [y2, y1];
+            const cw = Math.max(16, Math.round(x2 - x1));
+            const ch = Math.max(16, Math.round(y2 - y1));
+            const [ww, wh] = computeAutoWorkDims(cw, ch, this.selTargetRes?.value || "auto");
             const tl = this._imgToScreen(x1, y1);
             const br = this._imgToScreen(x2, y2);
             ctx.save();
@@ -2854,14 +3435,13 @@ class UltimateRefinerInpaintStudioModal {
             ctx.strokeRect(tl.x, tl.y, br.x - tl.x, br.y - tl.y);
             ctx.setLineDash([]);
 
-            // Corner handles when Crop Box tool is active
             if (this.activeTool === "crop_box") {
                 ctx.fillStyle = "#facc15";
                 for (const [hx, hy] of [[tl.x, tl.y], [br.x, tl.y], [tl.x, br.y], [br.x, br.y]]) {
                     ctx.fillRect(hx - 4, hy - 4, 8, 8);
                 }
             }
-            const tag = `Crop ${Math.round(x2 - x1)}×${Math.round(y2 - y1)}px${this.autoFitCrop ? " (Auto)" : ""}`;
+            const tag = `Crop ${cw}×${ch} → Work ${ww}×${wh}${this.autoFitCrop ? " (Auto)" : ""}`;
             ctx.font = "600 11px Inter, sans-serif";
             const tw = ctx.measureText(tag).width + 10;
             ctx.fillStyle = "rgba(15, 23, 42, 0.88)";
@@ -2871,7 +3451,6 @@ class UltimateRefinerInpaintStudioModal {
             ctx.restore();
         }
 
-        // 5. Active Lasso Path
         if (this.lassoPoints.length > 0) {
             ctx.save();
             ctx.beginPath();
@@ -2891,7 +3470,6 @@ class UltimateRefinerInpaintStudioModal {
             ctx.restore();
         }
 
-        // 6. Clone Stamp Source Crosshair
         if (this.activeTool === "clone" && this.cloneSource) {
             let sx = this.cloneSource.x;
             let sy = this.cloneSource.y;
@@ -2911,10 +3489,10 @@ class UltimateRefinerInpaintStudioModal {
             ctx.restore();
         }
 
-        // 7. Dynamic Brush Ring Cursor
         if (
             this.cursorImgPos &&
             !this.spaceHeld &&
+            !this.brushHudEl &&
             ["mask_brush", "mask_eraser", "paint_brush", "paint_eraser", "clone", "spot_heal", "smudge"].includes(this.activeTool)
         ) {
             const cp = this._imgToScreen(this.cursorImgPos.x, this.cursorImgPos.y);
@@ -2943,7 +3521,7 @@ class UltimateRefinerInpaintStudioModal {
             <span>Zoom: <strong>${Math.round(this.zoom * 100)}%</strong></span>
             <span>${pos}</span>
             <span>Undo: ${this.undoStack.length} / Redo: ${this.redoStack.length}</span>
-            <span style="margin-left:auto;color:#64748b;">Space+Drag: Pan · Wheel: Zoom · [ ]: Size · Ctrl+Enter: Inpaint · \\: Compare</span>
+            <span style="margin-left:auto;color:#64748b;">Right-Click: Brush Wheel · Space+Drag: Pan · [ ]: Size · Tab: Mask · Ctrl+Enter: Inpaint · \\: Compare</span>
         `;
     }
 
@@ -2958,10 +3536,11 @@ class UltimateRefinerInpaintStudioModal {
         this._toastTimer = setTimeout(() => {
             if (el.parentNode) el.style.opacity = "0";
             setTimeout(() => el.remove(), 260);
-        }, isError ? 4200 : 2600);
+        }, isError ? 4200 : 2800);
     }
 
     close() {
+        this._closeBrushHud();
         window.removeEventListener("keydown", this._onKeyDown, true);
         window.removeEventListener("keyup", this._onKeyUp, true);
         window.removeEventListener("resize", this._onResize);
@@ -2975,9 +3554,7 @@ class UltimateRefinerInpaintStudioModal {
 let activeStudioInstance = null;
 
 async function openInpaintStudioFromNode(node) {
-    if (activeStudioInstance) {
-        activeStudioInstance.close();
-    }
+    if (activeStudioInstance) activeStudioInstance.close();
     const imgEl = getNodeActiveImageElement(node);
     if (imgEl) {
         activeStudioInstance = new UltimateRefinerInpaintStudioModal(imgEl, { node });

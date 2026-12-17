@@ -9,8 +9,10 @@ import torch
 from core.inpaint_studio import (
     _STUDIO_PATCHED_CACHE,
     apply_differential_diffusion_patch,
+    build_step_based_inpaint_sigmas,
     build_stitch_alpha_mask,
     clear_inpaint_studio_caches,
+    compute_effective_inpaint_steps,
     compute_inpaint_crop_box,
     decode_base64_image_to_tensor,
     decode_base64_mask_to_tensor,
@@ -72,19 +74,51 @@ def test_base64_rgb_and_alpha_mask_roundtrip():
     assert float(m[0, 0]) < 0.01
 
 
-def test_process_inpaint_mask_grow_shrink_feather():
+def test_process_inpaint_mask_solid_core_and_outward_feather():
+    # Thin 16px stroke: outward-feathered solid-core mask must preserve 1.0 in core while tapering smoothly outside!
     mask = torch.zeros((128, 128), dtype=torch.float32)
-    mask[48:80, 48:80] = 1.0
+    mask[56:72, 56:72] = 1.0
 
     grown = process_inpaint_mask(mask, grow_px=6, feather_px=0.0)
-    shrunk = process_inpaint_mask(mask, grow_px=-6, feather_px=0.0)
-    feathered = process_inpaint_mask(mask, grow_px=0, feather_px=12.0)
+    shrunk = process_inpaint_mask(mask, grow_px=-4, feather_px=0.0)
+    feathered = process_inpaint_mask(mask, grow_px=0, feather_px=14.0)
 
     assert float(grown.sum()) > float(mask.sum())
     assert float(shrunk.sum()) < float(mask.sum())
-    # Feather creates smooth intermediate values strictly between 0 and 1
+    # Painted interior stays strictly 1.0 (never crushed below 1.0 by Gaussian blur!)
+    assert float(feathered[56:72, 56:72].min()) == pytest.approx(1.0, abs=1e-5)
+    # Outward feathered ramp creates smooth intermediate values strictly outside the core
     mid = ((feathered > 0.05) & (feathered < 0.95)).sum().item()
     assert mid > 50
+
+
+def test_step_based_inpaint_strength_and_sigma_slicing():
+    assert compute_effective_inpaint_steps(24, 0.35) == 8
+    assert compute_effective_inpaint_steps(24, 0.60) == 14
+    assert compute_effective_inpaint_steps(24, 1.00) == 24
+    assert compute_effective_inpaint_steps(28, 0.30) == 8
+
+    ms = _DummyModelSampling()
+    full_24 = torch.linspace(14.0, 0.0, steps=25)
+    sigs_35 = build_step_based_inpaint_sigmas(ms, "normal", 24, 0.35, _calc_sigmas_fn=lambda *_: full_24)
+    assert sigs_35 is not None
+    assert len(sigs_35) == 9  # 8 actual steps + terminal 0
+    assert torch.allclose(sigs_35, full_24[-9:])
+
+
+def test_auto_smart_region_resolution_avoids_blowing_up_small_eye():
+    # 60x60 eye mask on 1024x1024 image should NOT be blown up to 1024x1024!
+    mask = torch.zeros((1024, 1024), dtype=torch.float32)
+    mask[300:360, 420:480] = 1.0
+    x1, y1, x2, y2, ww, wh = compute_inpaint_crop_box(mask, context_padding=1.65, target_size="auto")
+    assert (x2 - x1) >= 440 and (y2 - y1) >= 440
+    assert ww == 512 and wh == 512
+
+    # Large 800x800 region on 1024x1024 image smoothly scales up to 1024x1024
+    big_mask = torch.zeros((1024, 1024), dtype=torch.float32)
+    big_mask[100:900, 100:900] = 1.0
+    _, _, _, _, bww, bwh = compute_inpaint_crop_box(big_mask, context_padding=1.65, target_size="auto")
+    assert bww == 1024 and bwh == 1024
 
 
 @pytest.mark.parametrize("H,W", [(1024, 1024), (1152, 896), (896, 1152)])
@@ -233,6 +267,7 @@ def test_run_inpaint_generation_clean_loras_vpred_and_batch():
     )
 
     assert res["ok"] is True
+    assert res["actual_steps"] == 13  # 65% of 20 base steps -> 13 actual steps!
     assert len(res["candidates"]) == 2
     assert calls["ckpt"] == ["3wolfmondaiSDG_v10.safetensors"]
     assert calls["sampling"] == [("v_prediction", True)]

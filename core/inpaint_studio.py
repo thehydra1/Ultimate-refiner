@@ -221,12 +221,15 @@ def encode_tensor_to_png_b64(
 
 def process_inpaint_mask(
     mask_hw: torch.Tensor,
-    grow_px: int = 0,
+    grow_px: int = 4,
     feather_px: float = 12.0,
 ) -> torch.Tensor:
     """
-    Applies morphological grow/shrink (`grow_px > 0` dilates, `< 0` erodes) followed by smooth
-    separable Gaussian feathering (`feather_px`). Preserves `[H, W]` float32 in `[0, 1]`.
+    Krita AI-style outward-feathered solid-core mask:
+    1. Applies optional morphological grow/shrink (`grow_px > 0` dilates, `< 0` erodes).
+    2. Preserves the painted interior core at full `1.0` strength while feathering *outward*
+       by `feather_px`, so Differential Diffusion NEVER starves thin/medium strokes of early
+       high-noise steps and final stitch-back NEVER leaves ghosted paint-over strokes behind.
     """
     m = mask_hw.detach().float().cpu().clamp(0.0, 1.0)
     if m.ndim == 3:
@@ -242,36 +245,108 @@ def process_inpaint_mask(
         else:
             m4 = 1.0 - F.max_pool2d(1.0 - m4, kernel_size=k, stride=1, padding=rad)
 
+    # Preserve solid core from every pixel the user actually painted (alpha >= 0.45 -> 1.0)
+    solid_core = ((m4 - 0.10) / 0.40).clamp(0.0, 1.0)
+
     f_px = float(feather_px)
     if f_px > 0.25:
-        sigma = max(0.5, min(64.0, f_px * 0.45))
-        m4 = _gaussian_blur_2d(m4, sigma=sigma).clamp(0.0, 1.0)
+        # Expand outward by half the feather width BEFORE blurring so the blurred ramp
+        # sits outside the user's painted core instead of eroding the core below 1.0!
+        out_rad = max(1, min(48, int(round(f_px * 0.60))))
+        k_out = 2 * out_rad + 1
+        expanded = F.max_pool2d(solid_core, kernel_size=k_out, stride=1, padding=out_rad)
+        sigma = max(0.75, min(64.0, f_px * 0.45))
+        blurred = _gaussian_blur_2d(expanded, sigma=sigma).clamp(0.0, 1.0)
+        # Guarantee painted core stays at full 1.0 while outer edge tapers smoothly 1.0 -> 0.0
+        m4 = torch.maximum(solid_core, blurred)
+    else:
+        m4 = solid_core
 
     return m4[0, 0].clamp(0.0, 1.0).contiguous()
+
+
+def compute_effective_inpaint_steps(base_steps: int, strength: float) -> int:
+    """
+    Krita AI-style step-based strength: computes the actual number of denoising steps
+    (`1..base_steps`) proportional to `strength` (e.g. 35% of 24 steps -> 8 steps).
+    """
+    b = max(1, min(120, int(base_steps)))
+    s = max(0.02, min(1.0, float(strength)))
+    if s >= 0.999:
+        return b
+    return max(1, min(b, int(round(b * s))))
+
+
+def build_step_based_inpaint_sigmas(
+    model_sampling: Any,
+    scheduler: str,
+    base_steps: int,
+    strength: float,
+    _calc_sigmas_fn: Optional[Callable] = None,
+) -> Optional[torch.Tensor]:
+    """
+    Builds a true step-based partial-denoise sigma tensor of length `actual_steps + 1`:
+    - On V-Pred ZSNR (`sigma_max > 100`) with `karras`/`exponential`, delegates to
+      `build_zsnr_safe_partial_sigmas(..., steps=actual_steps, denoise=strength)` so
+      the schedule stays both step-proportional AND free of ZSNR sigma explosion.
+    - Otherwise computes the full `base_steps` schedule and slices the final
+      `actual_steps + 1` sigmas (so 35% strength on 24 base steps executes 8 steps, not 24).
+    """
+    if model_sampling is None:
+        return None
+    eff_base = max(1, min(120, int(base_steps)))
+    eff_strength = max(0.02, min(1.0, float(strength)))
+    actual_steps = compute_effective_inpaint_steps(eff_base, eff_strength)
+
+    # V-Pred ZSNR partial-denoise safety guard (already returns length `actual_steps + 1`)
+    zsnr_sigs = build_zsnr_safe_partial_sigmas(model_sampling, str(scheduler), actual_steps, eff_strength)
+    if zsnr_sigs is not None:
+        return zsnr_sigs
+
+    if _calc_sigmas_fn is not None:
+        full_sigs = _calc_sigmas_fn(model_sampling, str(scheduler), eff_base)
+    else:
+        import comfy.samplers  # type: ignore
+
+        full_sigs = comfy.samplers.calculate_sigmas(model_sampling, str(scheduler), eff_base)
+
+    if full_sigs is None or len(full_sigs) < 2:
+        return None
+    if eff_strength >= 0.999 or actual_steps >= len(full_sigs) - 1:
+        return full_sigs.clone().detach().float()
+    return full_sigs[-(actual_steps + 1) :].clone().detach().float()
 
 
 def compute_inpaint_crop_box(
     mask_hw: torch.Tensor,
     explicit_box: Optional[Sequence[float]] = None,
     context_padding: float = 1.65,
-    target_size: int = 1024,
+    target_size: Any = "auto",
     align_multiple: int = 64,
     min_crop_px: int = 128,
 ) -> Tuple[int, int, int, int, int, int]:
     """
     Computes `(x1, y1, x2, y2, work_w, work_h)` for Crop & Stitch inpainting.
-    - When `explicit_box` (`[x1, y1, x2, y2]`) is supplied by the user's draggable crop box,
-      uses those exact bounds (clamped to `[0, W]` / `[0, H]`).
-    - Otherwise auto-fits around the mask's non-zero bounding box expanded by `context_padding`,
-      preferring a clean near-square aspect ratio so SDXL crops never stretch or starve for context.
-    - Scales `(crop_w, crop_h)` to `(work_w, work_h)` aligned to `align_multiple` (64 for SDXL)
-      with long side = `target_size`.
+    - `target_size="auto"` (default, Krita AI-style smart region sizing):
+      * Ensures small masks (e.g. a 60x60 eye) get a healthy context crop (`>= 448px` when
+        the image allows) so SDXL sees surrounding facial/scene structure.
+      * Scales `(work_w, work_h)` to match the crop's native pixel density (~1.0x-1.15x,
+        clamped cleanly to `[512..1024]` aligned to 64px) instead of blowing up tiny crops
+        to 1024x1024 and creating mismatched over-detailed patches.
+    - `target_size="native"` preserves exact crop size (aligned to 64px, clamped `[256..1280]`).
+    - Explicit integer `target_size` (e.g. `768`, `896`, `1024`, `1152`) locks the long side
+      to that exact bucket.
     """
     H, W = int(mask_hw.shape[0]), int(mask_hw.shape[1])
-    target_aligned = max(
-        align_multiple * 4,
-        int(round(float(target_size) / align_multiple)) * align_multiple,
-    )
+    ts_str = str(target_size if target_size is not None else "auto").strip().lower()
+    is_auto_res = ts_str in ("", "auto", "0", "smart")
+    is_native_res = ts_str == "native"
+    fixed_target = 0
+    if not is_auto_res and not is_native_res:
+        try:
+            fixed_target = int(float(ts_str))
+        except (TypeError, ValueError):
+            is_auto_res = True
 
     if explicit_box is not None and len(explicit_box) == 4:
         bx1, by1, bx2, by2 = [float(v) for v in explicit_box]
@@ -298,8 +373,11 @@ def compute_inpaint_crop_box(
             cy = 0.5 * (my1 + my2)
 
             pad = max(1.10, min(3.5, float(context_padding)))
-            raw_w = max(float(min_crop_px), mw * pad)
-            raw_h = max(float(min_crop_px), mh * pad)
+            # In Auto mode, guarantee enough surrounding context (up to 448px) so tiny masks
+            # like a 60x60 eye see the surrounding face/lighting instead of zooming 8x into a pupil.
+            eff_min_crop = min(float(min(H, W)), 448.0) if is_auto_res else float(min_crop_px)
+            raw_w = max(eff_min_crop, mw * pad)
+            raw_h = max(eff_min_crop, mh * pad)
 
             # Gently square-bias moderate aspect ratios (<= 1.65) so SDXL has rich surrounding context
             if max(raw_w, raw_h) / max(1.0, min(raw_w, raw_h)) <= 1.65:
@@ -336,6 +414,27 @@ def compute_inpaint_crop_box(
 
     cw = max(16, x2 - x1)
     ch = max(16, y2 - y1)
+    native_long = float(max(cw, ch))
+
+    if is_auto_res:
+        # Match native pixel density gently (~1.12x max) inside SDXL's clean [512..1024] sweet spot
+        desired_long = max(512.0, min(1024.0, native_long * 1.12))
+        target_aligned = max(
+            512,
+            min(1024, int(round(desired_long / align_multiple)) * align_multiple),
+        )
+    elif is_native_res:
+        desired_long = max(256.0, min(1280.0, native_long))
+        target_aligned = max(
+            align_multiple * 4,
+            int(round(desired_long / align_multiple)) * align_multiple,
+        )
+    else:
+        target_aligned = max(
+            align_multiple * 4,
+            int(round(float(fixed_target) / align_multiple)) * align_multiple,
+        )
+
     aspect = float(max(cw, ch)) / float(max(1, min(cw, ch)))
     if aspect <= 1.08:
         work_w = target_aligned
@@ -704,17 +803,19 @@ def run_inpaint_generation(
     inpaint_mode: str = INPAINT_MODES[0],
     explicit_box: Optional[Sequence[float]] = None,
     context_padding: float = 1.65,
-    target_size: int = 1024,
+    target_size: Any = "auto",
     mask_grow_px: int = 4,
     mask_feather_px: float = 14.0,
-    denoise: float = 0.65,
+    denoise: float = 0.60,
     steps: int = 24,
     cfg: float = 5.5,
     sampler_name: str = "euler_ancestral",
     scheduler: str = "normal",
     seed: int = -1,
     batch_count: int = 2,
-    color_match_strength: float = 0.30,
+    color_match_strength: float = 0.0,
+    step_based_strength: bool = True,
+    fill_mode: str = "keep",
     job_id: str = "",
     # Test dependency injection hooks
     _ckpt_loader_fn: Optional[Callable] = None,
@@ -753,12 +854,12 @@ def run_inpaint_generation(
     # 1. Grow & feather mask
     proc_mask = process_inpaint_mask(raw_mask, grow_px=int(mask_grow_px), feather_px=float(mask_feather_px))
 
-    # 2. Compute Crop & Stitch box + SDXL-aligned work dimensions
+    # 2. Compute Crop & Stitch box + SDXL-aligned work dimensions (supports "auto" smart scaling!)
     x1, y1, x2, y2, work_w, work_h = compute_inpaint_crop_box(
         mask_hw=proc_mask,
         explicit_box=explicit_box,
         context_padding=float(context_padding),
-        target_size=int(target_size),
+        target_size=target_size,
         align_multiple=64,
     )
     crop_h = y2 - y1
@@ -769,11 +870,23 @@ def run_inpaint_generation(
     if float(crop_mask.max()) <= 0.01:
         raise ValueError("The active Crop Box contains no painted mask pixels. Move the box over your mask or enable Auto-Fit Box.")
 
+    # Optional Krita AI "Fill / Replace" mode: pre-fill masked region with surrounding Telea context
+    # before VAE encode so old artifacts don't ghost through during high-denoise object removal.
+    # Default "keep" preserves user paint-over color/shape hints cleanly!
+    crop_for_encode = orig_crop
+    if str(fill_mode or "keep").strip().lower() in ("fill", "context_fill", "erase"):
+        crop_u8 = (orig_crop[0].numpy() * 255.0).round().astype(np.uint8)
+        m_u8 = (crop_mask.numpy() * 255.0).round().astype(np.uint8)
+        healed_rgba = run_spot_heal_patch(crop_u8, m_u8, method="telea", radius=9, feather_px=4.0)
+        h_rgb = torch.from_numpy(healed_rgba[..., :3].astype(np.float32) / 255.0).unsqueeze(0)
+        h_a = torch.from_numpy(healed_rgba[..., 3:4].astype(np.float32) / 255.0).unsqueeze(0)
+        crop_for_encode = (orig_crop * (1.0 - h_a) + h_rgb * h_a).clamp(0.0, 1.0).contiguous()
+
     # Resize crop & mask cleanly to diffusion working resolution
     if (crop_h, crop_w) != (work_h, work_w):
         work_crop = (
             F.interpolate(
-                orig_crop.permute(0, 3, 1, 2),
+                crop_for_encode.permute(0, 3, 1, 2),
                 size=(work_h, work_w),
                 mode="bicubic",
                 align_corners=False,
@@ -790,7 +903,7 @@ def run_inpaint_generation(
             align_corners=False,
         ).clamp(0.0, 1.0)  # [1, 1, work_h, work_w]
     else:
-        work_crop = orig_crop.contiguous()
+        work_crop = crop_for_encode.contiguous()
         work_mask = crop_mask.unsqueeze(0).unsqueeze(0).contiguous()
 
     # 3. Load clean base checkpoint + apply ONLY Studio LoRAs
@@ -832,6 +945,7 @@ def run_inpaint_generation(
     base_seed = int(seed) if int(seed) >= 0 else random.randint(0, 2**31 - 1)
     eff_denoise = max(0.02, min(1.0, float(denoise)))
     eff_steps = max(1, min(120, int(steps)))
+    actual_steps = compute_effective_inpaint_steps(eff_steps, eff_denoise) if step_based_strength else eff_steps
     eff_cfg = max(1.0, min(30.0, float(cfg)))
 
     stitch_alpha = build_stitch_alpha_mask(
@@ -878,7 +992,8 @@ def run_inpaint_generation(
                 negative=neg_cond,
                 vae=vae,
                 seed=var_seed,
-                steps=eff_steps,
+                steps=actual_steps,
+                base_steps=eff_steps,
                 cfg=eff_cfg,
                 sampler_name=str(sampler_name),
                 scheduler=str(scheduler),
@@ -932,22 +1047,28 @@ def run_inpaint_generation(
                     "preview_b64": preview_b64,
                 })
 
-            # V-Pred ZSNR partial-denoise safety guard (prevents karras/exponential explosion)
+            # Step-based strength + V-Pred ZSNR partial-denoise safety guard:
+            # At 35% strength with 24 base steps -> executes 8 actual steps instead of 24!
             ms = None
             try:
                 ms = work_model.get_model_object("model_sampling")
             except Exception:
                 ms = None
-            zsnr_sigs = build_zsnr_safe_partial_sigmas(ms, str(scheduler), eff_steps, eff_denoise)
 
-            if zsnr_sigs is not None:
+            custom_sigs = (
+                build_step_based_inpaint_sigmas(ms, str(scheduler), eff_steps, eff_denoise)
+                if step_based_strength
+                else build_zsnr_safe_partial_sigmas(ms, str(scheduler), eff_steps, eff_denoise)
+            )
+
+            if custom_sigs is not None:
                 sampler_obj = comfy.samplers.sampler_object(str(sampler_name))
                 z_out = comfy.sample.sample_custom(
                     work_model,
                     noise,
                     eff_cfg,
                     sampler_obj,
-                    zsnr_sigs,
+                    custom_sigs,
                     pos_cond,
                     neg_cond,
                     z_start,
@@ -960,7 +1081,7 @@ def run_inpaint_generation(
                 z_out = comfy.sample.sample(
                     work_model,
                     noise,
-                    eff_steps,
+                    actual_steps,
                     eff_cfg,
                     str(sampler_name),
                     str(scheduler),
@@ -1014,8 +1135,8 @@ def run_inpaint_generation(
     _send_ws_progress("ur_inpaint_progress", {
         "job_id": job_id,
         "stage": "done",
-        "step": eff_steps,
-        "total_steps": eff_steps,
+        "step": actual_steps,
+        "total_steps": actual_steps,
         "variation": n_vars,
         "total_variations": n_vars,
     })
@@ -1025,6 +1146,8 @@ def run_inpaint_generation(
         "job_id": job_id,
         "crop_box": [x1, y1, x2, y2],
         "work_size": [work_w, work_h],
+        "actual_steps": actual_steps,
+        "base_steps": eff_steps,
         "total_elapsed_s": round(time.perf_counter() - t0, 2),
         "candidates": candidates,
     }
@@ -1221,17 +1344,19 @@ def attach_inpaint_studio_routes(routes: Any, app: Any) -> bool:
                         inpaint_mode=str(body.get("inpaint_mode") or INPAINT_MODES[0]),
                         explicit_box=body.get("crop_box"),
                         context_padding=float(body.get("context_padding", 1.65)),
-                        target_size=int(body.get("target_size", 1024)),
+                        target_size=body.get("target_size", "auto"),
                         mask_grow_px=int(body.get("mask_grow_px", 4)),
                         mask_feather_px=float(body.get("mask_feather_px", 14.0)),
-                        denoise=float(body.get("denoise", 0.65)),
+                        denoise=float(body.get("denoise", 0.60)),
                         steps=int(body.get("steps", 24)),
                         cfg=float(body.get("cfg", 5.5)),
                         sampler_name=str(body.get("sampler_name") or "euler_ancestral"),
                         scheduler=str(body.get("scheduler") or "normal"),
                         seed=int(body.get("seed", -1)),
                         batch_count=int(body.get("batch_count", 2)),
-                        color_match_strength=float(body.get("color_match_strength", 0.30)),
+                        color_match_strength=float(body.get("color_match_strength", 0.0)),
+                        step_based_strength=bool(body.get("step_based_strength", True)),
+                        fill_mode=str(body.get("fill_mode") or "keep"),
                         job_id=str(body.get("job_id") or ""),
                     )
 
