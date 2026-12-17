@@ -1004,6 +1004,7 @@ class UltimateRefinerInpaintStudioModal {
         this.livePreviewBox = null;
         this.candidates = [];
         this.activeCandIdx = -1;
+        this.previewingBase = false;
         this.autoClearMaskOnAccept = true;
 
         // Studio independent LoRA stack (persisted in localStorage, NEVER inherited from graph)
@@ -2507,7 +2508,7 @@ class UltimateRefinerInpaintStudioModal {
             ctx.drawImage(this.paintCanvas, 0, 0);
             ctx.restore();
         }
-        if (includeCandidate && this.activeCandIdx >= 0 && this.layers.candVisible) {
+        if (includeCandidate && !this.previewingBase && this.activeCandIdx >= 0 && this.layers.candVisible) {
             ctx.save();
             ctx.globalAlpha = this.layers.candOpacity;
             ctx.drawImage(this.candCanvas, 0, 0);
@@ -3226,7 +3227,13 @@ class UltimateRefinerInpaintStudioModal {
         if (e.key === "0") {
             e.preventDefault();
             if (e.ctrlKey || e.metaKey) this._setZoom(1.0);
+            else if (this.candidates.length > 0) this.selectBaseComparison();
             else { this._fitToViewport(); this.render(); }
+            return;
+        }
+        if (e.key === "`" && this.candidates.length > 0) {
+            e.preventDefault();
+            this.selectBaseComparison();
             return;
         }
         if (e.key === "Enter") {
@@ -3499,8 +3506,17 @@ class UltimateRefinerInpaintStudioModal {
         }
     }
 
+    selectBaseComparison() {
+        if (!this.candidates.length) return;
+        this.previewingBase = true;
+        this.layers.candSoftErase = false;
+        this._rebuildCandidateBar();
+        this.render();
+    }
+
     selectCandidate(idx) {
         if (idx < 0 || idx >= this.candidates.length) return;
+        this.previewingBase = false;
         this.activeCandIdx = idx;
         const c = this.candidates[idx];
         const [x1, y1, x2, y2] = c.crop_box;
@@ -3526,23 +3542,32 @@ class UltimateRefinerInpaintStudioModal {
 
         this.candidates.forEach((c, idx) => {
             const b = document.createElement("button");
-            b.className = "ur-is-btn sm" + (idx === this.activeCandIdx ? " active" : "");
+            b.className = "ur-is-btn sm" + (!this.previewingBase && idx === this.activeCandIdx ? " active" : "");
             b.textContent = `#${idx + 1}`;
             b.title = `Seed ${c.seed} (${c.elapsed_s}s) — Press ${idx + 1}`;
             b.onclick = () => this.selectCandidate(idx);
             bar.appendChild(b);
         });
 
+        // Final option: Base (no inpaint) for instant zero-lag blink comparison against each variant
+        const btnBase = document.createElement("button");
+        btnBase.className = "ur-is-btn sm" + (this.previewingBase ? " active" : "");
+        btnBase.textContent = "Base (0)";
+        btnBase.title = "Hide inpaint to view the original Base image and compare changes (Press 0 or `)";
+        btnBase.onclick = () => this.selectBaseComparison();
+        bar.appendChild(btnBase);
+
         const cur = this.candidates[this.activeCandIdx];
         const seedSpan = document.createElement("span");
         seedSpan.style.cssText = "font-size:11px;color:#94a3b8;";
-        seedSpan.textContent = `seed ${cur.seed}`;
+        seedSpan.textContent = this.previewingBase ? "Base (no inpaint)" : `seed ${cur.seed}`;
         bar.appendChild(seedSpan);
 
         const opRng = document.createElement("input");
         opRng.type = "range"; opRng.min = "0.1"; opRng.max = "1.0"; opRng.step = "0.05";
         opRng.style.width = "64px";
         opRng.title = "Candidate blend opacity";
+        opRng.disabled = this.previewingBase;
         opRng.value = String(this.layers.candOpacity);
         opRng.oninput = () => {
             this.layers.candOpacity = Number(opRng.value);
@@ -3553,6 +3578,7 @@ class UltimateRefinerInpaintStudioModal {
         const btnErasePart = document.createElement("button");
         btnErasePart.className = "ur-is-btn sm" + (this.layers.candSoftErase ? " active" : "");
         btnErasePart.textContent = "🩹 Erase Parts";
+        btnErasePart.disabled = this.previewingBase;
         btnErasePart.title = "Soft-erase unwanted areas of the generated patch before accepting";
         btnErasePart.onclick = () => {
             this.layers.candSoftErase = !this.layers.candSoftErase;
@@ -3564,6 +3590,8 @@ class UltimateRefinerInpaintStudioModal {
         const btnAccept = document.createElement("button");
         btnAccept.className = "ur-is-btn sm success";
         btnAccept.textContent = "✓ Accept (Enter)";
+        btnAccept.disabled = this.previewingBase;
+        btnAccept.title = this.previewingBase ? "Select a variant (#1–#4) to accept, or click Discard to keep Base" : "Commit active variant into Base Image";
         btnAccept.onclick = () => this.acceptCandidate();
 
         const btnDiscard = document.createElement("button");
@@ -3575,7 +3603,7 @@ class UltimateRefinerInpaintStudioModal {
     }
 
     acceptCandidate() {
-        if (this.activeCandIdx < 0) return;
+        if (this.activeCandIdx < 0 || this.previewingBase) return;
         this._pushFullUndo(["base", "paint", "mask", "cand"], () => {
             if (this.layers.paintVisible) {
                 this.baseCtx.save();
@@ -3608,6 +3636,7 @@ class UltimateRefinerInpaintStudioModal {
     discardCandidates() {
         this.candidates = [];
         this.activeCandIdx = -1;
+        this.previewingBase = false;
         this.layers.candSoftErase = false;
         this.candCtx.clearRect(0, 0, this.imgW, this.imgH);
         this.candBar.style.display = "none";
@@ -3694,7 +3723,7 @@ class UltimateRefinerInpaintStudioModal {
             ctx.drawImage(this.paintCanvas, ix, iy, iw, ih);
             ctx.restore();
         }
-        if (this.activeCandIdx >= 0 && this.layers.candVisible) {
+        if (!this.previewingBase && this.activeCandIdx >= 0 && this.layers.candVisible) {
             ctx.save();
             ctx.globalAlpha = this.layers.candOpacity;
             ctx.drawImage(this.candCanvas, ix, iy, iw, ih);
