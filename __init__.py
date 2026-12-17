@@ -11,6 +11,7 @@ import os
 try:
     from .core.template_routes import register_workflow_template_routes
     from .core.autocomplete_routes import register_autocomplete_routes
+    from .core.inpaint_studio import register_inpaint_studio_routes
     from .nodes.mega_enhancer_node import (
         SDXLMegaEnhancerSimple,
         SDXLMegaEnhancerAdvanced,
@@ -51,6 +52,7 @@ try:
 except ImportError:
     from core.template_routes import register_workflow_template_routes
     from core.autocomplete_routes import register_autocomplete_routes
+    from core.inpaint_studio import register_inpaint_studio_routes
     from nodes.mega_enhancer_node import (
         SDXLMegaEnhancerSimple,
         SDXLMegaEnhancerAdvanced,
@@ -134,6 +136,7 @@ WEB_DIRECTORY = "./web"
 _PACK_ROOT = os.path.dirname(os.path.abspath(__file__))
 register_workflow_template_routes(_PACK_ROOT)
 register_autocomplete_routes(_PACK_ROOT)
+register_inpaint_studio_routes()
 
 __all__ = [
     "NODE_CLASS_MAPPINGS",
