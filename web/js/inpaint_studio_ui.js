@@ -347,12 +347,33 @@ function createSearchableLoraInput(availableLoras, initialValue, onSelect) {
 
     const closeDrop = () => {
         drop.style.display = "none";
+        if (drop.parentNode === document.body) {
+            drop.remove();
+        }
     };
 
     const pickItem = (name) => {
         inp.value = name;
         closeDrop();
         onSelect(name);
+    };
+
+    const positionDrop = () => {
+        const rect = inp.getBoundingClientRect();
+        const spaceBelow = window.innerHeight - rect.bottom - 10;
+        const dropH = Math.min(240, Math.max(90, spaceBelow));
+        drop.style.position = "fixed";
+        drop.style.left = `${Math.max(8, rect.left)}px`;
+        drop.style.width = `${Math.max(220, rect.width)}px`;
+        drop.style.maxHeight = `${dropH}px`;
+        if (spaceBelow < 120 && rect.top > 160) {
+            drop.style.top = "auto";
+            drop.style.bottom = `${window.innerHeight - rect.top + 4}px`;
+            drop.style.maxHeight = `${Math.min(240, rect.top - 14)}px`;
+        } else {
+            drop.style.bottom = "auto";
+            drop.style.top = `${rect.bottom + 4}px`;
+        }
     };
 
     const renderDrop = () => {
@@ -371,7 +392,7 @@ function createSearchableLoraInput(availableLoras, initialValue, onSelect) {
             scored.push({ item, score });
         }
         scored.sort((a, b) => b.score - a.score || a.item.localeCompare(b.item));
-        filtered = scored.slice(0, 30).map((s) => s.item);
+        filtered = scored.slice(0, 35).map((s) => s.item);
         hiIdx = clamp(hiIdx, 0, Math.max(0, filtered.length - 1));
 
         drop.innerHTML = "";
@@ -405,6 +426,10 @@ function createSearchableLoraInput(availableLoras, initialValue, onSelect) {
                 drop.appendChild(row);
             });
         }
+        if (drop.parentNode !== document.body) {
+            document.body.appendChild(drop);
+        }
+        positionDrop();
         drop.style.display = "block";
     };
 
@@ -418,7 +443,7 @@ function createSearchableLoraInput(availableLoras, initialValue, onSelect) {
         renderDrop();
     });
     inp.addEventListener("blur", () => {
-        setTimeout(closeDrop, 140);
+        setTimeout(closeDrop, 150);
     });
     inp.addEventListener("keydown", (e) => {
         if (drop.style.display === "none") return;
@@ -441,8 +466,8 @@ function createSearchableLoraInput(availableLoras, initialValue, onSelect) {
         }
     });
 
-    wrap.append(inp, drop);
-    return { wrap, inp };
+    wrap.append(inp);
+    return { wrap, inp, closeDrop };
 }
 
 // ---------------------------------------------------------------------------
@@ -482,8 +507,8 @@ function injectStudioStyles() {
 .ur-is-spacer { flex: 1; min-width: 8px; }
 .ur-is-btn {
     background: #1e293b; color: #e2e8f0; border: 1px solid #334155;
-    border-radius: 6px; padding: 5px 10px; font-size: 12px; font-weight: 600;
-    cursor: pointer; display: inline-flex; align-items: center; gap: 5px;
+    border-radius: 6px; padding: 6px 12px; font-size: 12px; font-weight: 600;
+    cursor: pointer; display: inline-flex; align-items: center; justify-content: center; gap: 5px;
     white-space: nowrap; transition: background 0.12s, border-color 0.12s;
 }
 .ur-is-btn:hover { background: #283548; border-color: #475569; }
@@ -495,7 +520,7 @@ function injectStudioStyles() {
 .ur-is-btn.success:hover { background: #047857; }
 .ur-is-btn.danger { background: #991b1b; border-color: #dc2626; color: #ffffff; }
 .ur-is-btn.danger:hover { background: #7f1d1d; }
-.ur-is-btn.sm { padding: 3px 7px; font-size: 11px; }
+.ur-is-btn.sm { padding: 4px 10px; font-size: 11.5px; }
 
 .ur-is-main {
     flex: 1; min-height: 0; display: flex; overflow: hidden; position: relative;
@@ -593,76 +618,75 @@ function injectStudioStyles() {
 .ur-is-hud-pill:hover { background: #334155; color: #fff; }
 .ur-is-hud-pill.active { background: #4f46e5; border-color: #818cf8; color: #fff; }
 
-/* Searchable Autocomplete LoRA Dropdown */
+/* Searchable Autocomplete LoRA Dropdown (Fixed Portal so never clipped by scroll!) */
 .ur-is-ac-wrap { position: relative; flex: 1; min-width: 0; }
-.ur-is-ac-input { font-size: 11px !important; padding: 4px 6px !important; }
+.ur-is-ac-input { font-size: 11.5px !important; padding: 6px 8px !important; }
 .ur-is-ac-drop {
-    position: absolute; left: 0; right: 0; top: calc(100% + 2px);
-    max-height: 220px; overflow-y: auto; z-index: 60;
-    background: #0f172a; border: 1px solid #6366f1; border-radius: 6px;
-    box-shadow: 0 10px 26px rgba(0, 0, 0, 0.7);
+    position: fixed; max-height: 240px; overflow-y: auto; z-index: 10200;
+    background: #0f172a; border: 1px solid #6366f1; border-radius: 7px;
+    box-shadow: 0 14px 32px rgba(0, 0, 0, 0.78);
 }
 .ur-is-ac-item {
-    padding: 5px 8px; font-size: 11px; cursor: pointer;
-    display: flex; flex-wrap: wrap; gap: 2px; border-bottom: 1px solid #1e293b;
+    padding: 7px 10px; font-size: 11.5px; cursor: pointer;
+    display: flex; flex-wrap: wrap; gap: 3px; border-bottom: 1px solid #1e293b;
     word-break: break-all;
 }
 .ur-is-ac-item.active, .ur-is-ac-item:hover { background: #312e81; color: #fff; }
-.ur-is-ac-dir { color: #94a3b8; font-size: 10px; }
+.ur-is-ac-dir { color: #94a3b8; font-size: 10.5px; }
 .ur-is-ac-file { color: #e2e8f0; font-weight: 600; }
-.ur-is-ac-empty { padding: 8px; font-size: 11px; color: #64748b; text-align: center; }
+.ur-is-ac-empty { padding: 10px; font-size: 11.5px; color: #64748b; text-align: center; }
 
 .ur-is-right {
-    width: 356px; min-width: 326px; max-width: 400px;
+    width: 416px; min-width: 376px; max-width: 450px;
     background: #111827; border-left: 1px solid #1f2937;
     display: flex; flex-direction: column; overflow: hidden;
 }
 .ur-is-right-scroll {
-    flex: 1; min-height: 0; overflow-y: auto; padding: 10px;
-    display: flex; flex-direction: column; gap: 10px;
+    flex: 1; min-height: 0; overflow-y: auto; padding: 14px;
+    display: flex; flex-direction: column; gap: 14px;
 }
 .ur-is-card {
-    background: #0f172a; border: 1px solid #1e293b; border-radius: 8px;
-    padding: 9px 10px; display: flex; flex-direction: column; gap: 7px;
+    background: #0f172a; border: 1px solid #1e293b; border-radius: 10px;
+    padding: 13px 14px; display: flex; flex-direction: column; gap: 10px;
 }
 .ur-is-card-title {
-    font-size: 11px; font-weight: 700; text-transform: uppercase;
-    letter-spacing: 0.06em; color: #94a3b8;
-    display: flex; align-items: center; justify-content: space-between; gap: 6px;
+    font-size: 11.5px; font-weight: 700; text-transform: uppercase;
+    letter-spacing: 0.05em; color: #94a3b8;
+    display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
 }
-.ur-is-field { display: flex; flex-direction: column; gap: 3px; font-size: 11.5px; }
-.ur-is-field label { color: #94a3b8; display: flex; justify-content: space-between; align-items: center; }
-.ur-is-row { display: flex; gap: 6px; align-items: center; }
+.ur-is-field { display: flex; flex-direction: column; gap: 5px; font-size: 12px; }
+.ur-is-field label { color: #94a3b8; display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+.ur-is-row { display: flex; gap: 8px; align-items: center; }
 .ur-is-row > * { flex: 1; min-width: 0; }
 .ur-is-input, .ur-is-select, .ur-is-textarea {
     width: 100%; background: #1e293b; color: #f1f5f9;
-    border: 1px solid #334155; border-radius: 5px;
-    padding: 5px 7px; font-size: 12px; font-family: inherit;
+    border: 1px solid #334155; border-radius: 6px;
+    padding: 7px 9px; font-size: 12px; font-family: inherit;
     user-select: text; -webkit-user-select: text;
 }
-.ur-is-textarea { min-height: 58px; resize: vertical; line-height: 1.35; }
+.ur-is-textarea { min-height: 62px; resize: vertical; line-height: 1.4; }
 .ur-is-input:focus, .ur-is-select:focus, .ur-is-textarea:focus {
     outline: none; border-color: #6366f1;
 }
 .ur-is-layer-row {
-    display: flex; align-items: center; gap: 6px; padding: 5px 7px;
-    border-radius: 6px; background: #162033; border: 1px solid #1e293b;
-    font-size: 11.5px;
+    display: flex; align-items: center; gap: 8px; padding: 7px 10px;
+    border-radius: 7px; background: #162033; border: 1px solid #1e293b;
+    font-size: 12px;
 }
 .ur-is-lora-row {
-    background: #162033; border: 1px solid #1e293b; border-radius: 6px;
-    padding: 6px; display: flex; flex-direction: column; gap: 5px;
+    background: #162033; border: 1px solid #263449; border-radius: 7px;
+    padding: 9px 10px; display: flex; flex-direction: column; gap: 7px;
 }
 .ur-is-style-editor {
-    background: #162033; border: 1px solid #263449; border-radius: 6px;
-    padding: 7px; display: flex; flex-direction: column; gap: 6px;
+    background: #141e30; border: 1px solid #2a3a54; border-radius: 8px;
+    padding: 12px; display: flex; flex-direction: column; gap: 10px;
 }
 .ur-is-gen-footer {
-    padding: 10px; border-top: 1px solid #1f2937; background: #0f172a;
-    display: flex; flex-direction: column; gap: 6px;
+    padding: 12px 14px; border-top: 1px solid #1f2937; background: #0f172a;
+    display: flex; flex-direction: column; gap: 8px;
 }
 .ur-is-gen-btn {
-    width: 100%; padding: 10px 14px; font-size: 13px; font-weight: 700;
+    width: 100%; padding: 11px 16px; font-size: 13.5px; font-weight: 700;
     border-radius: 8px; border: 1px solid #818cf8;
     background: linear-gradient(135deg, #4f46e5, #6366f1);
     color: #fff; cursor: pointer; display: flex; align-items: center; justify-content: center; gap: 8px;
@@ -1272,12 +1296,12 @@ class UltimateRefinerInpaintStudioModal {
 
         const title = document.createElement("div");
         title.className = "ur-is-card-title";
-        title.innerHTML = `<span>Base Model & Clean LoRAs</span><span style="color:#4ade80;font-size:10px;">Zero Concept Bleed</span>`;
+        title.innerHTML = `<span>Base Model</span><span style="color:#4ade80;font-size:10px;">Clean Pre-LoRA Cache</span>`;
         card.appendChild(title);
 
         const ckField = document.createElement("div");
         ckField.className = "ur-is-field";
-        ckField.innerHTML = `<label><span>Base Checkpoint (Pre-LoRA Cache)</span></label>`;
+        ckField.innerHTML = `<label><span>Base Checkpoint</span></label>`;
         this.selCkpt = document.createElement("select");
         this.selCkpt.className = "ur-is-select";
         this.selCkpt.onchange = () => savePrefs({ ckpt_name: this.selCkpt.value });
@@ -1315,17 +1339,18 @@ class UltimateRefinerInpaintStudioModal {
         vaeField.appendChild(this.selVae);
         card.appendChild(vaeField);
 
-        // Searchable Studio LoRA Stack
+        // Optional temporary one-off Extra LoRAs (completely separate from saved Style LoRAs!)
         const loraHdr = document.createElement("div");
         loraHdr.className = "ur-is-row";
-        loraHdr.style.marginTop = "2px";
+        loraHdr.style.marginTop = "4px";
         const loraLbl = document.createElement("span");
-        loraLbl.style.cssText = "font-size:11px;font-weight:700;color:#c7d2fe;";
-        loraLbl.textContent = "Studio LoRAs (Autocomplete)";
+        loraLbl.style.cssText = "font-size:11.5px;font-weight:700;color:#cbd5e1;";
+        loraLbl.textContent = "Extra LoRAs (One-Off)";
         const btnAddLora = document.createElement("button");
-        btnAddLora.className = "ur-is-btn sm primary";
+        btnAddLora.className = "ur-is-btn sm";
         btnAddLora.style.flex = "0 0 auto";
-        btnAddLora.textContent = "+ Add LoRA";
+        btnAddLora.textContent = "+ Add Extra LoRA";
+        btnAddLora.title = "Add a temporary LoRA for this session (never overwrites your Style presets)";
         btnAddLora.onclick = () => {
             this.studioLoras.push({ name: "", strength_model: 0.85, strength_clip: 0.85, enabled: true });
             savePrefs({ studioLoras: this.studioLoras });
@@ -1335,7 +1360,7 @@ class UltimateRefinerInpaintStudioModal {
         card.appendChild(loraHdr);
 
         this.loraListEl = document.createElement("div");
-        this.loraListEl.style.cssText = "display:flex;flex-direction:column;gap:5px;";
+        this.loraListEl.style.cssText = "display:flex;flex-direction:column;gap:8px;";
         card.appendChild(this.loraListEl);
 
         return card;
@@ -1374,23 +1399,45 @@ class UltimateRefinerInpaintStudioModal {
         card.appendChild(styleField);
 
         this.styleSummaryEl = document.createElement("div");
-        this.styleSummaryEl.style.cssText = "font-size:10.5px;color:#94a3b8;line-height:1.35;";
+        this.styleSummaryEl.style.cssText = "font-size:11px;color:#94a3b8;line-height:1.45;display:flex;flex-direction:column;gap:3px;";
         card.appendChild(this.styleSummaryEl);
 
-        // Collapsible Style Editor (Prefix / Suffix / Negative + Bundled Style LoRAs + Save/Update)
+        // Collapsible Style Editor (Krita AI-style: Style LoRAs at fixed weights + Prefix/Suffix/Negative)
         this.styleEditorWrap = document.createElement("div");
         this.styleEditorWrap.className = "ur-is-style-editor";
         this.styleEditorWrap.style.display = "none";
 
-        const mkSField = (lbl, ph, extraBtn = null) => {
+        // Dedicated Style LoRAs section directly inside the Style Config!
+        const stLoraHdr = document.createElement("div");
+        stLoraHdr.className = "ur-is-row";
+        const stLoraLbl = document.createElement("span");
+        stLoraLbl.style.cssText = "font-size:11.5px;font-weight:700;color:#c7d2fe;";
+        stLoraLbl.textContent = "Style LoRAs (Saved with Style)";
+        const btnAddStyleLora = document.createElement("button");
+        btnAddStyleLora.className = "ur-is-btn sm primary";
+        btnAddStyleLora.style.flex = "0 0 auto";
+        btnAddStyleLora.textContent = "+ Add Style LoRA";
+        btnAddStyleLora.onclick = () => {
+            const list = this._getEditableStyleLoras();
+            list.push({ name: "", strength_model: 0.85, strength_clip: 0.85, enabled: true });
+            this._persistStyleLorasChange();
+            this._renderStyleLorasEditor(true);
+        };
+        stLoraHdr.append(stLoraLbl, btnAddStyleLora);
+        this.styleEditorWrap.appendChild(stLoraHdr);
+
+        this.styleLorasListEl = document.createElement("div");
+        this.styleLorasListEl.style.cssText = "display:flex;flex-direction:column;gap:8px;";
+        this.styleEditorWrap.appendChild(this.styleLorasListEl);
+
+        const mkSField = (lbl, ph) => {
             const f = document.createElement("div"); f.className = "ur-is-field";
             const l = document.createElement("label");
             const s = document.createElement("span"); s.textContent = lbl;
             l.appendChild(s);
-            if (extraBtn) l.appendChild(extraBtn);
             const inp = document.createElement("textarea");
             inp.className = "ur-is-textarea";
-            inp.style.minHeight = "40px";
+            inp.style.minHeight = "48px";
             inp.placeholder = ph;
             inp.dataset.urOwnNode = "1";
             try {
@@ -1402,39 +1449,7 @@ class UltimateRefinerInpaintStudioModal {
             return { f, inp };
         };
 
-        const btnPullTrigToPref = document.createElement("button");
-        btnPullTrigToPref.className = "ur-is-btn sm";
-        btnPullTrigToPref.style.padding = "1px 6px";
-        btnPullTrigToPref.textContent = "+ LoRA Triggers";
-        btnPullTrigToPref.title = "Extract trigger words from active Studio LoRAs and prepend them into this Style's Prefix";
-        btnPullTrigToPref.onclick = async () => {
-            const activeLoras = this.studioLoras.filter((l) => l.enabled !== false && l.name && l.name.trim());
-            if (!activeLoras.length) {
-                this._toast("Add a LoRA in Studio LoRAs first", true);
-                return;
-            }
-            const found = [];
-            for (const entry of activeLoras) {
-                try {
-                    const r = await api.fetchApi("/ultimate_refiner/inpaint_studio/lora_triggers", {
-                        method: "POST",
-                        headers: { "Content-Type": "application/json" },
-                        body: JSON.stringify({ name: entry.name }),
-                    });
-                    const d = await r.json();
-                    if (Array.isArray(d.triggers)) found.push(...d.triggers);
-                } catch {}
-            }
-            if (found.length) {
-                this.stPref.inp.value = mergeTagSegments(this.stPref.inp.value, found.join(", "));
-                this.stPref.inp.dispatchEvent(new Event("input"));
-                this._toast(`Added LoRA triggers to Style Prefix: ${found.join(", ")}`);
-            } else {
-                this._toast("No trigger words found in active LoRA headers");
-            }
-        };
-
-        this.stPref = mkSField("Style Prefix (auto-prepended tags)", "masterpiece, best quality, newest, safe, my_style_trigger", btnPullTrigToPref);
+        this.stPref = mkSField("Style Prefix (auto-prepended tags)", "masterpiece, best quality, newest, safe, my_style_tag");
         this.stSuff = mkSField("Style Suffix (auto-appended tags)", "");
         this.stNeg = mkSField("Style Negative (merged automatically)", "worst quality, bad quality, blurry...");
 
@@ -1450,6 +1465,7 @@ class UltimateRefinerInpaintStudioModal {
                     prefix: this.stPref.inp.value,
                     suffix: this.stSuff.inp.value,
                     negative: this.stNeg.inp.value,
+                    loras: this._styleOverrides?.loras || [],
                 };
             }
             this._updateStyleSummary();
@@ -1458,69 +1474,42 @@ class UltimateRefinerInpaintStudioModal {
         this.stSuff.inp.oninput = onStyleEdit;
         this.stNeg.inp.oninput = onStyleEdit;
 
-        // Bundled Style LoRAs option (saves your personal Style LoRA(s) inside the Style preset!)
-        const loraOptLbl = document.createElement("label");
-        loraOptLbl.style.cssText = "display:flex;align-items:center;gap:6px;font-size:11px;color:#c7d2fe;cursor:pointer;";
-        this.chkStyleBundleLoras = document.createElement("input");
-        this.chkStyleBundleLoras.type = "checkbox";
-        this.chkStyleBundleLoras.checked = true;
-        loraOptLbl.append(this.chkStyleBundleLoras, document.createTextNode("Save current Studio LoRAs inside this Style preset"));
-
-        this.styleLorasInfoEl = document.createElement("div");
-        this.styleLorasInfoEl.style.cssText = "font-size:10.5px;color:#94a3b8;line-height:1.3;";
-
         const stActRow = document.createElement("div");
         stActRow.className = "ur-is-row";
-
-        this.btnUpdateStyle = document.createElement("button");
-        this.btnUpdateStyle.className = "ur-is-btn sm success";
-        this.btnUpdateStyle.textContent = "💾 Update Style";
-        this.btnUpdateStyle.title = "Save edited tags and current Studio LoRAs back into this custom style";
-        this.btnUpdateStyle.onclick = () => {
-            const cur = this.customStyles.find((s) => s.id === this.activeStyleId);
-            if (!cur) return;
-            cur.prefix = this.stPref.inp.value.trim();
-            cur.suffix = this.stSuff.inp.value.trim();
-            cur.negative = this.stNeg.inp.value.trim();
-            if (this.chkStyleBundleLoras.checked) {
-                cur.loras = JSON.parse(JSON.stringify(this.studioLoras.filter((l) => l.name && l.name.trim())));
-            } else {
-                cur.loras = null;
-            }
-            savePrefs({ customStyles: this.customStyles });
-            this._syncStyleEditorFields();
-            this._toast(`Updated style "${cur.name}"${cur.loras ? ` (${cur.loras.length} LoRA${cur.loras.length === 1 ? "" : "s"})` : ""}`);
-        };
+        stActRow.style.flexWrap = "wrap";
+        stActRow.style.paddingTop = "4px";
 
         const btnSaveStyle = document.createElement("button");
         btnSaveStyle.className = "ur-is-btn sm primary";
-        btnSaveStyle.textContent = "+ Save As New";
-        btnSaveStyle.title = "Save these tags + current Studio LoRAs as a new reusable custom Style preset";
+        btnSaveStyle.textContent = "+ Save As Custom Style";
+        btnSaveStyle.title = "Save these Style LoRAs and tags as a reusable custom Style preset";
         btnSaveStyle.onclick = () => {
-            const name = prompt("Name for custom Inpaint Style (e.g. My Personal Style):", "My Style");
+            const name = prompt("Name for custom Inpaint Style (e.g. Hydra Style):", "My Style");
             if (!name || !name.trim()) return;
             const id = `custom_${Date.now().toString(36)}`;
-            const bundledLoras = this.chkStyleBundleLoras.checked
-                ? JSON.parse(JSON.stringify(this.studioLoras.filter((l) => l.name && l.name.trim())))
-                : null;
+            const styleLorasCopy = JSON.parse(
+                JSON.stringify(this._getEditableStyleLoras().filter((l) => l.name && l.name.trim()))
+            );
             this.customStyles.push({
                 id,
                 name: name.trim(),
                 prefix: this.stPref.inp.value.trim(),
                 suffix: this.stSuff.inp.value.trim(),
                 negative: this.stNeg.inp.value.trim(),
-                loras: bundledLoras,
+                loras: styleLorasCopy,
                 builtin: false,
             });
             this.activeStyleId = id;
+            this._styleOverrides = null;
             savePrefs({ customStyles: this.customStyles, activeStyleId: id });
             this._populateStyleDropdown();
-            this._toast(`Saved style "${name.trim()}"${bundledLoras ? ` with ${bundledLoras.length} LoRA(s)` : ""}`);
+            this._toast(`Saved style "${name.trim()}" (${styleLorasCopy.length} Style LoRA${styleLorasCopy.length === 1 ? "" : "s"})`);
         };
 
         this.btnDelStyle = document.createElement("button");
         this.btnDelStyle.className = "ur-is-btn sm danger";
-        this.btnDelStyle.textContent = "Delete";
+        this.btnDelStyle.style.flex = "0 0 auto";
+        this.btnDelStyle.textContent = "Delete Style";
         this.btnDelStyle.onclick = () => {
             const idx = this.customStyles.findIndex((s) => s.id === this.activeStyleId);
             if (idx < 0) return;
@@ -1530,8 +1519,8 @@ class UltimateRefinerInpaintStudioModal {
             this._populateStyleDropdown();
             this._toast(`Deleted style "${removed.name}"`);
         };
-        stActRow.append(this.btnUpdateStyle, btnSaveStyle, this.btnDelStyle);
-        this.styleEditorWrap.append(this.stPref.f, this.stSuff.f, this.stNeg.f, loraOptLbl, this.styleLorasInfoEl, stActRow);
+        stActRow.append(btnSaveStyle, this.btnDelStyle);
+        this.styleEditorWrap.append(this.stPref.f, this.stSuff.f, this.stNeg.f, stActRow);
         card.appendChild(this.styleEditorWrap);
 
         // Local Fix Prompt (starts CLEAN — never polluted by full scene prompt unless clicked!)
@@ -1595,18 +1584,38 @@ class UltimateRefinerInpaintStudioModal {
         this._syncStyleEditorFields();
     }
 
+    _getEditableStyleLoras() {
+        const st = this._getActiveStyle();
+        if (!st.builtin) {
+            if (!Array.isArray(st.loras)) st.loras = [];
+            return st.loras;
+        }
+        if (!this._styleOverrides) {
+            this._styleOverrides = {
+                prefix: st.prefix || "",
+                suffix: st.suffix || "",
+                negative: st.negative || "",
+                loras: [],
+            };
+        }
+        if (!Array.isArray(this._styleOverrides.loras)) this._styleOverrides.loras = [];
+        return this._styleOverrides.loras;
+    }
+
+    _persistStyleLorasChange() {
+        const st = this._getActiveStyle();
+        if (!st.builtin) {
+            savePrefs({ customStyles: this.customStyles });
+        }
+        this._updateStyleSummary();
+    }
+
     _applySelectedStyle(showToast = false) {
         const st = this._getActiveStyle();
         this._syncStyleEditorFields();
-        if (Array.isArray(st.loras)) {
-            this.studioLoras = JSON.parse(JSON.stringify(st.loras));
-            savePrefs({ studioLoras: this.studioLoras });
-            if (this.loraListEl) this._renderStudioLoras(false);
-            if (showToast) {
-                this._toast(`Loaded style "${st.name}" (+${st.loras.length} bundled LoRA${st.loras.length === 1 ? "" : "s"})`);
-            }
-        } else if (showToast) {
-            this._toast(`Selected style "${st.name}"`);
+        if (showToast) {
+            const nLoras = Array.isArray(st.loras) ? st.loras.filter((l) => l.enabled !== false && l.name).length : 0;
+            this._toast(`Selected style "${st.name}"${nLoras ? ` (${nLoras} Style LoRA${nLoras === 1 ? "" : "s"})` : ""}`);
         }
     }
 
@@ -1616,17 +1625,8 @@ class UltimateRefinerInpaintStudioModal {
         this.stPref.inp.value = st.prefix || "";
         this.stSuff.inp.value = st.suffix || "";
         this.stNeg.inp.value = st.negative || "";
-        this.btnUpdateStyle.style.display = st.builtin ? "none" : "inline-flex";
         this.btnDelStyle.style.display = st.builtin ? "none" : "inline-flex";
-        if (Array.isArray(st.loras) && st.loras.length > 0) {
-            const names = st.loras.map((l) => `${String(l.name).split(/[\\/]/).pop()} (${Number(l.strength_model).toFixed(2)})`).join(", ");
-            this.styleLorasInfoEl.innerHTML = `<span style="color:#4ade80;">Bundled LoRAs:</span> ${names}`;
-            this.chkStyleBundleLoras.checked = true;
-        } else {
-            this.styleLorasInfoEl.textContent = st.builtin
-                ? "Built-in style (leaves your Studio LoRAs untouched; click '+ Save As New' to bundle your Style LoRA)."
-                : "No LoRAs bundled in this custom style (check box above + click 'Update Style' to bundle current Studio LoRAs).";
-        }
+        this._renderStyleLorasEditor(false);
         this._updateStyleSummary();
     }
 
@@ -1639,18 +1639,134 @@ class UltimateRefinerInpaintStudioModal {
         };
     }
 
-    _updateStyleSummary() {
+    _getEffectiveStyleLoras() {
         const st = this._getActiveStyle();
+        const raw = this._styleOverrides ? (this._styleOverrides.loras || []) : (Array.isArray(st.loras) ? st.loras : []);
+        return raw.filter((l) => l.enabled !== false && l.name && l.name.trim());
+    }
+
+    _updateStyleSummary() {
         const { prefix, negative } = this._getEffectiveStyleStrings();
-        const loraBadge = Array.isArray(st.loras) && st.loras.length > 0
-            ? ` · <span style="color:#4ade80;">${st.loras.length} Style LoRA${st.loras.length === 1 ? "" : "s"}</span>`
-            : "";
-        if (!prefix && !negative && !loraBadge) {
-            this.styleSummaryEl.textContent = "Raw prompt mode (no auto-prepended style tags).";
-        } else {
-            const pShort = prefix.length > 48 ? prefix.slice(0, 48) + "…" : (prefix || "none");
-            this.styleSummaryEl.innerHTML = `<span style="color:#a5b4fc;">Prepend:</span> ${pShort}${loraBadge}`;
+        const activeStyleLoras = this._getEffectiveStyleLoras();
+        const lines = [];
+        if (activeStyleLoras.length > 0) {
+            const names = activeStyleLoras
+                .map((l) => `${String(l.name).split(/[\\/]/).pop()} (${Number(l.strength_model).toFixed(2)})`)
+                .join(", ");
+            lines.push(`<div><span style="color:#4ade80;font-weight:600;">Style LoRAs:</span> ${names}</div>`);
         }
+        if (prefix) {
+            const pShort = prefix.length > 56 ? prefix.slice(0, 56) + "…" : prefix;
+            lines.push(`<div><span style="color:#a5b4fc;font-weight:600;">Prepend:</span> ${pShort}</div>`);
+        } else if (!negative && !activeStyleLoras.length) {
+            lines.push(`<div>Raw prompt mode (no auto-prepended tags or Style LoRAs).</div>`);
+        }
+        this.styleSummaryEl.innerHTML = lines.join("");
+    }
+
+    _renderLoraRowList(container, loraArray, emptyText, onMutate, focusLast = false) {
+        if (!container) return;
+        container.innerHTML = "";
+        const available = this.catalog?.loras || [];
+
+        if (!loraArray.length) {
+            const empty = document.createElement("div");
+            empty.style.cssText = "font-size:11px;color:#64748b;padding:2px 0;line-height:1.35;";
+            empty.textContent = emptyText;
+            container.appendChild(empty);
+            return;
+        }
+
+        let lastInput = null;
+        loraArray.forEach((entry, idx) => {
+            const row = document.createElement("div");
+            row.className = "ur-is-lora-row";
+
+            const top = document.createElement("div");
+            top.className = "ur-is-row";
+
+            const chk = document.createElement("input");
+            chk.type = "checkbox";
+            chk.style.flex = "0 0 auto";
+            chk.checked = entry.enabled !== false;
+            chk.onchange = () => { entry.enabled = chk.checked; onMutate(); };
+
+            const ac = createSearchableLoraInput(available, entry.name, (pickedName) => {
+                entry.name = pickedName;
+                onMutate();
+            });
+            lastInput = ac.inp;
+
+            const btnDel = document.createElement("button");
+            btnDel.className = "ur-is-btn sm danger";
+            btnDel.style.flex = "0 0 auto";
+            btnDel.textContent = "×";
+            btnDel.title = "Remove LoRA";
+            btnDel.onclick = () => {
+                loraArray.splice(idx, 1);
+                onMutate();
+                this._renderLoraRowList(container, loraArray, emptyText, onMutate, false);
+            };
+
+            top.append(chk, ac.wrap, btnDel);
+
+            const bot = document.createElement("div");
+            bot.className = "ur-is-row";
+            bot.style.fontSize = "11.5px";
+            const lblM = document.createElement("span");
+            lblM.style.cssText = "flex:0 0 auto;color:#94a3b8;";
+            lblM.textContent = "Weight";
+
+            const rng = document.createElement("input");
+            rng.type = "range"; rng.min = "-1.0"; rng.max = "2.0"; rng.step = "0.05";
+            rng.style.accentColor = "#6366f1";
+            rng.value = String(entry.strength_model ?? 0.85);
+
+            const num = document.createElement("input");
+            num.type = "number"; num.className = "ur-is-input";
+            num.style.cssText = "flex:0 0 64px;padding:3px 6px;font-size:11.5px;text-align:right;";
+            num.min = "-2.0"; num.max = "2.5"; num.step = "0.05";
+            num.value = Number(entry.strength_model ?? 0.85).toFixed(2);
+
+            rng.oninput = () => {
+                const v = Number(rng.value);
+                entry.strength_model = v;
+                entry.strength_clip = v;
+                num.value = v.toFixed(2);
+                onMutate();
+            };
+            num.onchange = () => {
+                const v = clamp(Number(num.value) || 0, -2.0, 2.5);
+                entry.strength_model = v;
+                entry.strength_clip = v;
+                rng.value = String(clamp(v, -1.0, 2.0));
+                num.value = v.toFixed(2);
+                onMutate();
+            };
+
+            bot.append(lblM, rng, num);
+            row.append(top, bot);
+            container.appendChild(row);
+        });
+
+        if (focusLast && lastInput) {
+            requestAnimationFrame(() => lastInput.focus());
+        }
+    }
+
+    _renderStyleLorasEditor(focusLast = false) {
+        const list = this._getEditableStyleLoras();
+        const st = this._getActiveStyle();
+        const emptyMsg = st.builtin
+            ? "No Style LoRAs yet. Click '+ Add Style LoRA' and save as a Custom Style to lock your personal style LoRA & weight."
+            : "No Style LoRAs in this style yet. Click '+ Add Style LoRA' to always load your base style LoRA at a set weight.";
+        this._renderLoraRowList(
+            this.styleLorasListEl,
+            list,
+            emptyMsg,
+            () => this._persistStyleLorasChange(),
+            focusLast
+        );
     }
 
     _buildInpaintSettingsCard() {
@@ -2212,101 +2328,17 @@ class UltimateRefinerInpaintStudioModal {
         this.selScheduler.onchange = () => savePrefs({ scheduler: this.selScheduler.value });
 
         this._renderStudioLoras(false);
+        this._renderStyleLorasEditor(false);
     }
 
     _renderStudioLoras(focusLast = false) {
-        const list = this.loraListEl;
-        list.innerHTML = "";
-        const available = this.catalog?.loras || [];
-
-        if (!this.studioLoras.length) {
-            const empty = document.createElement("div");
-            empty.style.cssText = "font-size:11px;color:#64748b;padding:2px 0;";
-            empty.textContent = "Clean base checkpoint (0 LoRAs). Click '+ Add LoRA' to search & load style/detail LoRAs independently.";
-            list.appendChild(empty);
-            return;
-        }
-
-        let lastInput = null;
-        this.studioLoras.forEach((entry, idx) => {
-            const row = document.createElement("div");
-            row.className = "ur-is-lora-row";
-
-            const top = document.createElement("div");
-            top.className = "ur-is-row";
-
-            const chk = document.createElement("input");
-            chk.type = "checkbox";
-            chk.style.flex = "0 0 auto";
-            chk.checked = entry.enabled !== false;
-            chk.onchange = () => { entry.enabled = chk.checked; savePrefs({ studioLoras: this.studioLoras }); };
-
-            const ac = createSearchableLoraInput(available, entry.name, (pickedName) => {
-                entry.name = pickedName;
-                savePrefs({ studioLoras: this.studioLoras });
-            });
-            lastInput = ac.inp;
-
-            const btnTrig = document.createElement("button");
-            btnTrig.className = "ur-is-btn sm";
-            btnTrig.style.flex = "0 0 auto";
-            btnTrig.textContent = "+Trig";
-            btnTrig.title = "Extract trigger words from this LoRA header and add to Local Prompt";
-            btnTrig.onclick = async () => {
-                if (!entry.name) return;
-                try {
-                    const r = await api.fetchApi("/ultimate_refiner/inpaint_studio/lora_triggers", {
-                        method: "POST",
-                        headers: { "Content-Type": "application/json" },
-                        body: JSON.stringify({ name: entry.name }),
-                    });
-                    const d = await r.json();
-                    if (d.triggers && d.triggers.length) {
-                        this.txtPos.value = mergeTagSegments(this.txtPos.value, d.triggers.join(", "));
-                        this._toast(`Added triggers: ${d.triggers.join(", ")}`);
-                    } else {
-                        this._toast("No trigger words found in LoRA metadata");
-                    }
-                } catch {}
-            };
-
-            const btnDel = document.createElement("button");
-            btnDel.className = "ur-is-btn sm danger";
-            btnDel.style.flex = "0 0 auto";
-            btnDel.textContent = "×";
-            btnDel.onclick = () => {
-                this.studioLoras.splice(idx, 1);
-                savePrefs({ studioLoras: this.studioLoras });
-                this._renderStudioLoras(false);
-            };
-
-            top.append(chk, ac.wrap, btnTrig, btnDel);
-
-            const bot = document.createElement("div");
-            bot.className = "ur-is-row";
-            bot.style.fontSize = "11px";
-            const lblM = document.createElement("span");
-            lblM.style.flex = "0 0 auto";
-            lblM.textContent = `Str ${Number(entry.strength_model).toFixed(2)}`;
-            const rng = document.createElement("input");
-            rng.type = "range"; rng.min = "-1.0"; rng.max = "2.0"; rng.step = "0.05";
-            rng.value = String(entry.strength_model ?? 0.85);
-            rng.oninput = () => {
-                const v = Number(rng.value);
-                entry.strength_model = v;
-                entry.strength_clip = v;
-                lblM.textContent = `Str ${v.toFixed(2)}`;
-                savePrefs({ studioLoras: this.studioLoras });
-            };
-            bot.append(lblM, rng);
-
-            row.append(top, bot);
-            list.appendChild(row);
-        });
-
-        if (focusLast && lastInput) {
-            requestAnimationFrame(() => lastInput.focus());
-        }
+        this._renderLoraRowList(
+            this.loraListEl,
+            this.studioLoras,
+            "No temporary one-off LoRAs. Add permanent base style LoRAs inside Edit Style below.",
+            () => savePrefs({ studioLoras: this.studioLoras }),
+            focusLast
+        );
     }
 
     // -----------------------------------------------------------------------
@@ -3509,6 +3541,18 @@ class UltimateRefinerInpaintStudioModal {
         this.progressPill.style.display = "flex";
         this.progressText.textContent = "Preparing crop & loading clean base model...";
 
+        // Merge Style LoRAs (permanent with Style) + optional Extra One-Off LoRAs (deduplicated by name)
+        const mergedLoraMap = new Map();
+        for (const l of this._getEffectiveStyleLoras()) {
+            mergedLoraMap.set(l.name.trim(), l);
+        }
+        for (const l of this.studioLoras) {
+            if (l.enabled !== false && l.name && l.name.trim()) {
+                mergedLoraMap.set(l.name.trim(), l);
+            }
+        }
+        const combinedLoras = Array.from(mergedLoraMap.values());
+
         const payload = {
             job_id: this.currentJobId,
             image_b64: imageB64,
@@ -3517,7 +3561,7 @@ class UltimateRefinerInpaintStudioModal {
             sampling_type: this.selSamplingType.value,
             clip_skip: this.selClipSkip.value,
             vae_name: this.selVae.value,
-            loras: this.studioLoras.filter((l) => l.enabled !== false && l.name && l.name.trim()),
+            loras: combinedLoras,
             positive_prompt: finalPos,
             negative_prompt: finalNeg,
             inpaint_mode: this.selInpaintMode.value,
@@ -4083,6 +4127,7 @@ class UltimateRefinerInpaintStudioModal {
 
     close() {
         this._closeBrushHud();
+        document.querySelectorAll(".ur-is-ac-drop").forEach((el) => el.remove());
         window.removeEventListener("keydown", this._onKeyDown, true);
         window.removeEventListener("keyup", this._onKeyUp, true);
         window.removeEventListener("resize", this._onResize);
