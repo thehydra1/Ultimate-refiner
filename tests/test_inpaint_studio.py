@@ -90,6 +90,8 @@ def test_process_inpaint_mask_solid_core_and_outward_feather():
     # Outward feathered ramp creates smooth intermediate values strictly outside the core
     mid = ((feathered > 0.05) & (feathered < 0.95)).sum().item()
     assert mid > 50
+    # Small-feature spill protection: pixels far (>14px) from a 16px mask must stay ~0.0
+    assert float(feathered[38, 64]) < 0.02
 
 
 def test_step_based_inpaint_strength_and_sigma_slicing():
@@ -107,12 +109,12 @@ def test_step_based_inpaint_strength_and_sigma_slicing():
 
 
 def test_auto_smart_region_resolution_avoids_blowing_up_small_eye():
-    # 60x60 eye mask on 1024x1024 image should NOT be blown up to 1024x1024!
+    # 60x60 eye mask on 1024x1024 image should get wide context (~448px) and sweet-spot 640x640 (NOT 1024x1024!)
     mask = torch.zeros((1024, 1024), dtype=torch.float32)
     mask[300:360, 420:480] = 1.0
     x1, y1, x2, y2, ww, wh = compute_inpaint_crop_box(mask, context_padding=1.65, target_size="auto")
     assert (x2 - x1) >= 440 and (y2 - y1) >= 440
-    assert ww == 512 and wh == 512
+    assert ww == 640 and wh == 640
 
     # Large 800x800 region on 1024x1024 image smoothly scales up to 1024x1024
     big_mask = torch.zeros((1024, 1024), dtype=torch.float32)

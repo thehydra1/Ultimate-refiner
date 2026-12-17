@@ -221,24 +221,36 @@ def encode_tensor_to_png_b64(
 
 def process_inpaint_mask(
     mask_hw: torch.Tensor,
-    grow_px: int = 4,
-    feather_px: float = 12.0,
+    grow_px: int = 2,
+    feather_px: float = 10.0,
 ) -> torch.Tensor:
     """
-    Krita AI-style outward-feathered solid-core mask:
+    Krita AI-style outward-feathered solid-core mask with small-feature spill protection:
     1. Applies optional morphological grow/shrink (`grow_px > 0` dilates, `< 0` erodes).
     2. Preserves the painted interior core at full `1.0` strength while feathering *outward*
        by `feather_px`, so Differential Diffusion NEVER starves thin/medium strokes of early
        high-noise steps and final stitch-back NEVER leaves ghosted paint-over strokes behind.
+    3. Automatically caps outward expansion proportionally to the mask's own minor bounding
+       dimension so small features (50px eyes, 80px hands next to jacket cuffs) never suffer
+       excessive mask bleed onto adjacent cheeks or clothing.
     """
     m = mask_hw.detach().float().cpu().clamp(0.0, 1.0)
     if m.ndim == 3:
         m = m[0]
     m4 = m.unsqueeze(0).unsqueeze(0)  # [1, 1, H, W]
 
+    # Measure painted mask bounding box to prevent oversized outward spill on tiny features
+    nz = torch.nonzero(m > 0.15, as_tuple=False)
+    mask_min_side = 256.0
+    if nz.numel() > 0:
+        mh = float(nz[:, 0].max().item() - nz[:, 0].min().item() + 1)
+        mw = float(nz[:, 1].max().item() - nz[:, 1].min().item() + 1)
+        mask_min_side = max(8.0, min(mh, mw))
+
     g = int(grow_px)
     if g != 0:
-        rad = min(64, abs(g))
+        max_grow = max(1, min(64, int(round(mask_min_side * 0.25)))) if g > 0 else 64
+        rad = min(max_grow, abs(g))
         k = 2 * rad + 1
         if g > 0:
             m4 = F.max_pool2d(m4, kernel_size=k, stride=1, padding=rad)
@@ -250,12 +262,12 @@ def process_inpaint_mask(
 
     f_px = float(feather_px)
     if f_px > 0.25:
-        # Expand outward by half the feather width BEFORE blurring so the blurred ramp
-        # sits outside the user's painted core instead of eroding the core below 1.0!
-        out_rad = max(1, min(48, int(round(f_px * 0.60))))
+        # Cap outward feather radius proportionally on tiny masks (e.g. 50px eye -> <= 6px spill)
+        eff_feather = min(f_px, max(4.0, mask_min_side * 0.22))
+        out_rad = max(1, min(48, int(round(eff_feather * 0.50))))
         k_out = 2 * out_rad + 1
         expanded = F.max_pool2d(solid_core, kernel_size=k_out, stride=1, padding=out_rad)
-        sigma = max(0.75, min(64.0, f_px * 0.45))
+        sigma = max(0.75, min(64.0, eff_feather * 0.42))
         blurred = _gaussian_blur_2d(expanded, sigma=sigma).clamp(0.0, 1.0)
         # Guarantee painted core stays at full 1.0 while outer edge tapers smoothly 1.0 -> 0.0
         m4 = torch.maximum(solid_core, blurred)
@@ -417,10 +429,11 @@ def compute_inpaint_crop_box(
     native_long = float(max(cw, ch))
 
     if is_auto_res:
-        # Match native pixel density gently (~1.12x max) inside SDXL's clean [512..1024] sweet spot
-        desired_long = max(512.0, min(1024.0, native_long * 1.12))
+        # Match native pixel density gently (capped <= 1.45x) inside SDXL's crisp [640..1024] sweet spot:
+        # 640x640 (80x80 latents) gives +56% finer finger/iris detail than 512x512 without 4-8x blow-up!
+        desired_long = max(640.0, min(1024.0, native_long * 1.25))
         target_aligned = max(
-            512,
+            640,
             min(1024, int(round(desired_long / align_multiple)) * align_multiple),
         )
     elif is_native_res:

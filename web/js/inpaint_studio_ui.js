@@ -64,19 +64,22 @@ const BUILTIN_STYLES = [
 const TOOLS = [
     { id: "mask_brush", label: "Mask Brush", key: "M", icon: "🖌", group: "mask", tip: "Mask Brush (M) — Paint AI inpaint mask. Hold Shift to erase; Right-Click for Brush Wheel." },
     { id: "mask_eraser", label: "Mask Eraser", key: "E", icon: "⌫", group: "mask", tip: "Mask Eraser (E) — Erase from AI inpaint mask." },
-    { id: "lasso", label: "Lasso Mask", key: "L", icon: "〰", group: "mask", tip: "Lasso Mask (L) — Drag freehand or click polygon points (Double-click/Enter to fill, Alt to subtract)." },
-    { id: "wand", label: "Magic Wand", key: "W", icon: "🪄", group: "mask", tip: "Magic Wand (W) — Click to select similar color region into mask (Alt to subtract)." },
+    { id: "marquee", label: "Rect / Ellipse Select", key: "Q", icon: "▭", group: "select", tip: "Marquee Select (Q) — Drag Rectangle or Ellipse selection into mask (Shift = Square/Circle, Alt = Subtract)." },
+    { id: "lasso", label: "Freehand Lasso", key: "L", icon: "〰", group: "select", tip: "Freehand Lasso (L) — Click-drag freehand contour selection (Alt = Subtract)." },
+    { id: "poly_lasso", label: "Polygonal Select", key: "P", icon: "⬠", group: "select", tip: "Polygonal Lasso (P) — Click straight-line vertices (Backspace = Undo point, Double-click/Enter/Start Pin = Fill, Alt = Subtract)." },
+    { id: "magnetic_lasso", label: "Magnetic Select", key: "A", icon: "🧲", group: "select", tip: "Magnetic Lasso (A) — Auto-snaps to object edges as you trace! Click to pin corners, Backspace to undo pin, Double-click/Enter/Start Pin to fill." },
+    { id: "wand", label: "Magic Wand", key: "W", icon: "🪄", group: "select", tip: "Magic Wand (W) — Click to select similar color region into mask (Alt = Subtract)." },
     { id: "paint_brush", label: "Paint Brush", key: "B", icon: "✏", group: "paint", tip: "Paint Brush (B) — Overpaint color/shape hints on Touch-Up Layer. Hold Alt to pick color." },
     { id: "paint_eraser", label: "Touch-Up Eraser", key: "R", icon: "🩹", group: "paint", tip: "Eraser (R) — Erase from Touch-Up Layer (or Candidate Layer when Soft-Erase Candidate is on)." },
     { id: "eyedropper", label: "Eyedropper", key: "I", icon: "💧", group: "paint", tip: "Eyedropper (I) — Pick color from image (also Alt-click while painting)." },
     { id: "clone", label: "Clone Stamp", key: "S", icon: "⧉", group: "retouch", tip: "Clone Stamp (S) — Alt-click to set source anchor, then paint cloned pixels onto Touch-Up Layer." },
     { id: "spot_heal", label: "Spot Heal", key: "J", icon: "✦", group: "retouch", tip: "Spot Healing Brush (J) — Instant zero-VRAM OpenCV blemish & artifact removal." },
     { id: "smudge", label: "Smudge / Blend", key: "U", icon: "💨", group: "retouch", tip: "Smudge / Blend (U) — Smoothly smear & blend transitions on Touch-Up Layer." },
-    { id: "crop_box", label: "Crop & Stitch Box", key: "C", icon: "⬚", group: "view", tip: "Crop & Stitch Box (C) — Drag or resize the AI generation region manually." },
+    { id: "crop_box", label: "Crop & Stitch Box", key: "C", icon: "⬚", group: "view", tip: "Crop & Stitch Box (C) — Drag or resize the AI generation region manually (use Clear All / Ctrl+D to remove)." },
     { id: "pan", label: "Pan / Hand", key: "H", icon: "✋", group: "view", tip: "Pan Canvas (H) — Drag to pan (or hold Space with any tool; wheel to zoom)." },
 ];
 
-const HUD_QUICK_TOOLS = ["mask_brush", "mask_eraser", "lasso", "paint_brush", "paint_eraser", "clone", "spot_heal", "smudge"];
+const HUD_QUICK_TOOLS = ["mask_brush", "mask_eraser", "lasso", "poly_lasso", "magnetic_lasso", "paint_brush", "clone", "spot_heal"];
 const HUD_QUICK_SIZES = [8, 16, 28, 48, 80, 130, 220];
 
 const QUICK_SWATCHES = [
@@ -139,8 +142,8 @@ function computeAutoWorkDims(cw, ch, targetMode) {
     const nativeLong = Math.max(cw, ch);
     let targetAligned;
     if (mode === "auto") {
-        const desired = clamp(nativeLong * 1.12, 512, 1024);
-        targetAligned = clamp(Math.round(desired / align) * align, 512, 1024);
+        const desired = clamp(nativeLong * 1.25, 640, 1024);
+        targetAligned = clamp(Math.round(desired / align) * align, 640, 1024);
     } else if (mode === "native") {
         const desired = clamp(nativeLong, 256, 1280);
         targetAligned = Math.max(align * 4, Math.round(desired / align) * align);
@@ -784,6 +787,114 @@ function floodFillMask(imgData, maskCtx, startX, startY, tolerance, subtract = f
 }
 
 // ---------------------------------------------------------------------------
+// Fast Sobel Edge-Gradient Map & Magnetic Lasso Contour Snapper
+// ---------------------------------------------------------------------------
+
+function buildSobelEdgeMap(imgData) {
+    const W = imgData.width;
+    const H = imgData.height;
+    const d = imgData.data;
+    const luma = new Float32Array(W * H);
+    for (let i = 0, p = 0; p < W * H; p++, i += 4) {
+        luma[p] = 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2];
+    }
+    const edge = new Float32Array(W * H);
+    for (let y = 1; y < H - 1; y++) {
+        const ym = (y - 1) * W;
+        const yc = y * W;
+        const yp = (y + 1) * W;
+        for (let x = 1; x < W - 1; x++) {
+            const gx =
+                -luma[ym + x - 1] + luma[ym + x + 1]
+                - 2 * luma[yc + x - 1] + 2 * luma[yc + x + 1]
+                - luma[yp + x - 1] + luma[yp + x + 1];
+            const gy =
+                -luma[ym + x - 1] - 2 * luma[ym + x] - luma[ym + x + 1]
+                + luma[yp + x - 1] + 2 * luma[yp + x] + luma[yp + x + 1];
+            edge[yc + x] = Math.hypot(gx, gy);
+        }
+    }
+    return { width: W, height: H, data: edge };
+}
+
+function snapPointToEdge(edgeMap, x, y, radius, minContrast = 28) {
+    if (!edgeMap) return { x, y, snapped: false };
+    const { width: W, height: H, data } = edgeMap;
+    const cx = clamp(Math.round(x), 1, W - 2);
+    const cy = clamp(Math.round(y), 1, H - 2);
+    const r = Math.max(3, Math.min(36, Math.round(radius)));
+    let bestScore = minContrast;
+    let bestX = x;
+    let bestY = y;
+    let snapped = false;
+
+    const y0 = Math.max(1, cy - r);
+    const y1 = Math.min(H - 2, cy + r);
+    const x0 = Math.max(1, cx - r);
+    const x1 = Math.min(W - 2, cx + r);
+    const rSq = r * r;
+
+    for (let py = y0; py <= y1; py++) {
+        const dy = py - cy;
+        const row = py * W;
+        for (let px = x0; px <= x1; px++) {
+            const dx = px - cx;
+            const dSq = dx * dx + dy * dy;
+            if (dSq > rSq) continue;
+            const mag = data[row + px];
+            if (mag < minContrast) continue;
+            // Prefer strong edges close to cursor
+            const distWeight = 1.0 - 0.55 * (Math.sqrt(dSq) / (r + 0.5));
+            const score = mag * distWeight;
+            if (score > bestScore) {
+                bestScore = score;
+                bestX = px;
+                bestY = py;
+                snapped = true;
+            }
+        }
+    }
+    return { x: bestX, y: bestY, snapped };
+}
+
+function traceMagneticSegment(edgeMap, p0, p1, radius, minContrast = 24) {
+    const dist = Math.hypot(p1.x - p0.x, p1.y - p0.y);
+    if (!edgeMap || dist < 6) return [p1];
+    const steps = Math.max(2, Math.min(28, Math.ceil(dist / 4)));
+    const pts = [];
+    const perpX = -(p1.y - p0.y) / dist;
+    const perpY = (p1.x - p0.x) / dist;
+    const searchR = Math.max(3, Math.min(24, Math.round(radius * 0.75)));
+    const { width: W, height: H, data } = edgeMap;
+
+    for (let i = 1; i < steps; i++) {
+        const t = i / steps;
+        const bx = p0.x + (p1.x - p0.x) * t;
+        const by = p0.y + (p1.y - p0.y) * t;
+        // Scan perpendicular to segment for strongest local edge ridge
+        let bestScore = minContrast;
+        let sx = bx;
+        let sy = by;
+        for (let off = -searchR; off <= searchR; off++) {
+            const px = Math.round(bx + perpX * off);
+            const py = Math.round(by + perpY * off);
+            if (px < 1 || py < 1 || px >= W - 1 || py >= H - 1) continue;
+            const mag = data[py * W + px];
+            if (mag < minContrast) continue;
+            const score = mag * (1.0 - 0.5 * (Math.abs(off) / (searchR + 0.5)));
+            if (score > bestScore) {
+                bestScore = score;
+                sx = px;
+                sy = py;
+            }
+        }
+        pts.push({ x: sx, y: sy });
+    }
+    pts.push(p1);
+    return pts;
+}
+
+// ---------------------------------------------------------------------------
 // Main Fullscreen Inpaint Studio Class
 // ---------------------------------------------------------------------------
 
@@ -850,10 +961,17 @@ class UltimateRefinerInpaintStudioModal {
         this.cloneOffset = null;
         this.cloneSnapshot = null;
 
-        // Lasso state
+        // Lasso, Polygonal, Magnetic & Marquee selection state
         this.lassoPoints = [];
         this.lassoDragging = false;
         this.lassoSubtract = false;
+        this.marqueeShape = "rect"; // "rect" | "ellipse"
+        this.marqueeDrag = null; // { x0, y0, x1, y1, subtract, square }
+        this.magneticRadius = 14;
+        this.magneticContrast = 28;
+        this.magneticEdgeMap = null;
+        this.magneticPins = []; // indices into lassoPoints for visual pin markers
+        this.magneticLiveSegment = [];
 
         // Crop & Stitch box state
         this.autoFitCrop = true;
@@ -963,6 +1081,9 @@ class UltimateRefinerInpaintStudioModal {
         this.btnMaskVis = mkBtn("Mask Overlay", "sm active", "Toggle mask tint overlay (Tab)", () => {
             this._setMaskVisible(!this.layers.maskVisible);
         });
+        this.btnClearAll = mkBtn("✕ Clear Mask / Box", "sm", "Clear all masks, active selections, and Crop Box (Ctrl+D)", () => {
+            this.clearAllSelectionsAndBox();
+        });
 
         const sep1 = document.createElement("div"); sep1.className = "ur-is-sep";
         const spacer = document.createElement("div"); spacer.className = "ur-is-spacer";
@@ -982,7 +1103,7 @@ class UltimateRefinerInpaintStudioModal {
 
         topbar.append(
             this.btnUndo, this.btnRedo, sep1,
-            this.btnFit, this.btnZoom100, this.btnCompare, this.btnMaskVis,
+            this.btnFit, this.btnZoom100, this.btnCompare, this.btnMaskVis, this.btnClearAll,
             spacer,
             this.prefixInput, this.btnSaveOutput, this.btnDownload, this.btnCopyClip, this.btnLoadFile, this.btnClose
         );
@@ -1565,8 +1686,8 @@ class UltimateRefinerInpaintStudioModal {
 
         const rowMask = document.createElement("div");
         rowMask.className = "ur-is-row";
-        this.sGrow = mkSlider("Mask Grow", -16, 32, 1, this.prefs.mask_grow_px ?? 4, "px", (val) => savePrefs({ mask_grow_px: val }));
-        this.sFeather = mkSlider("Outward Feather", 0, 48, 1, this.prefs.mask_feather_px ?? 12, "px", (val) => savePrefs({ mask_feather_px: val }));
+        this.sGrow = mkSlider("Mask Grow", -16, 32, 1, this.prefs.mask_grow_px ?? 2, "px", (val) => savePrefs({ mask_grow_px: val }));
+        this.sFeather = mkSlider("Outward Feather", 0, 48, 1, this.prefs.mask_feather_px ?? 10, "px", (val) => savePrefs({ mask_feather_px: val }));
         rowMask.append(this.sGrow.el, this.sFeather.el);
         card.appendChild(rowMask);
 
@@ -1728,27 +1849,62 @@ class UltimateRefinerInpaintStudioModal {
             bar.appendChild(hint);
         }
 
+        if (this.activeTool === "marquee") {
+            const bRect = document.createElement("button");
+            bRect.className = "ur-is-btn sm" + (this.marqueeShape === "rect" ? " active" : "");
+            bRect.textContent = "▭ Rect";
+            bRect.onclick = () => { this.marqueeShape = "rect"; this._rebuildToolOptionsBar(); };
+            const bEll = document.createElement("button");
+            bEll.className = "ur-is-btn sm" + (this.marqueeShape === "ellipse" ? " active" : "");
+            bEll.textContent = "◯ Ellipse";
+            bEll.onclick = () => { this.marqueeShape = "ellipse"; this._rebuildToolOptionsBar(); };
+            const hint = document.createElement("span");
+            hint.style.color = "#94a3b8";
+            hint.textContent = "Drag to select · Shift = 1:1 · Alt = Subtract";
+            bar.append(bRect, bEll, hint);
+        }
+
         if (this.activeTool === "lasso") {
             const hint = document.createElement("span");
             hint.style.color = "#94a3b8";
-            hint.textContent = "Drag freehand or click polygon vertices · Double-click / Enter to fill · Alt to subtract";
+            hint.textContent = "Click & drag freehand contour · Releases to fill · Alt = Subtract";
+            bar.appendChild(hint);
+        }
+
+        if (this.activeTool === "poly_lasso") {
+            const hint = document.createElement("span");
+            hint.style.color = "#94a3b8";
+            hint.textContent = "Click vertices · Backspace = Undo point · Click green start pin / Double-click / Enter to fill · Alt = Subtract";
+            bar.appendChild(hint);
+        }
+
+        if (this.activeTool === "magnetic_lasso") {
+            bar.appendChild(mkRange("Snap Radius", 5, 32, 1, this.magneticRadius, "px", (v) => { this.magneticRadius = v; }));
+            bar.appendChild(mkRange("Edge Sensitivity", 10, 80, 2, this.magneticContrast, "", (v) => { this.magneticContrast = v; }));
+            const hint = document.createElement("span");
+            hint.style.color = "#94a3b8";
+            hint.textContent = "Click start & glide along edge · Click to pin · Backspace = Undo pin · Double-click/Enter to fill";
             bar.appendChild(hint);
         }
 
         if (this.activeTool === "crop_box") {
+            const btnRemoveBox = document.createElement("button");
+            btnRemoveBox.className = "ur-is-btn sm danger";
+            btnRemoveBox.textContent = "✕ Remove Box (Reset Auto)";
+            btnRemoveBox.onclick = () => this.resetCropBox();
             const hint = document.createElement("span");
             hint.style.color = "#fbbf24";
-            hint.textContent = "Drag inside box to move, drag corners to resize, or drag empty area to draw a new crop region";
-            bar.appendChild(hint);
+            hint.textContent = "Drag box to move, drag corners to resize, or click Remove Box";
+            bar.append(btnRemoveBox, hint);
         }
 
         const sp = document.createElement("div"); sp.style.flex = "1";
         bar.appendChild(sp);
 
-        if (["mask_brush", "mask_eraser", "lasso", "wand"].includes(this.activeTool)) {
-            const mkQ = (txt, fn) => {
+        if (["mask_brush", "mask_eraser", "marquee", "lasso", "poly_lasso", "magnetic_lasso", "wand"].includes(this.activeTool)) {
+            const mkQ = (txt, fn, cls = "") => {
                 const b = document.createElement("button");
-                b.className = "ur-is-btn sm";
+                b.className = `ur-is-btn sm ${cls}`.trim();
                 b.textContent = txt;
                 b.onclick = fn;
                 return b;
@@ -1757,7 +1913,7 @@ class UltimateRefinerInpaintStudioModal {
                 mkQ("Grow", () => this.morphMask(6)),
                 mkQ("Shrink", () => this.morphMask(-6)),
                 mkQ("Invert", () => this.invertMask()),
-                mkQ("Clear Mask", () => this.clearMask())
+                mkQ("✕ Clear All", () => this.clearAllSelectionsAndBox(), "danger")
             );
         }
     }
@@ -2184,6 +2340,9 @@ class UltimateRefinerInpaintStudioModal {
         this.activeTool = toolId;
         this.lassoPoints = [];
         this.lassoDragging = false;
+        this.marqueeDrag = null;
+        this.magneticPins = [];
+        this.magneticLiveSegment = [];
         for (const [id, btn] of Object.entries(this.toolButtons)) {
             btn.classList.toggle("active", id === toolId);
         }
@@ -2191,7 +2350,34 @@ class UltimateRefinerInpaintStudioModal {
         this.render();
     }
 
+    resetCropBox() {
+        this.autoFitCrop = true;
+        if (this.chkAutoCrop) this.chkAutoCrop.checked = true;
+        this._recomputeAutoCropBox();
+        this._toast("Removed manual Crop Box (Auto Region Box restored)");
+        this.render();
+    }
+
+    clearAllSelectionsAndBox() {
+        this.lassoPoints = [];
+        this.lassoDragging = false;
+        this.marqueeDrag = null;
+        this.magneticPins = [];
+        this.magneticLiveSegment = [];
+        this._pushFullUndo(["mask"], () => this.maskCtx.clearRect(0, 0, this.imgW, this.imgH));
+        this.cropBox = null;
+        this.autoFitCrop = true;
+        if (this.chkAutoCrop) this.chkAutoCrop.checked = true;
+        this._toast("Cleared all masks, selections & Crop Box");
+        this.render();
+    }
+
     clearMask() {
+        this.lassoPoints = [];
+        this.lassoDragging = false;
+        this.marqueeDrag = null;
+        this.magneticPins = [];
+        this.magneticLiveSegment = [];
         this._pushFullUndo(["mask"], () => this.maskCtx.clearRect(0, 0, this.imgW, this.imgH));
         if (this.autoFitCrop) this.cropBox = null;
         this.render();
@@ -2245,6 +2431,7 @@ class UltimateRefinerInpaintStudioModal {
             this.baseCtx.restore();
             this.paintCtx.clearRect(0, 0, this.imgW, this.imgH);
         });
+        this.magneticEdgeMap = null;
         this._toast("Merged Touch-Up Layer into Base Image");
         this.render();
     }
@@ -2260,6 +2447,7 @@ class UltimateRefinerInpaintStudioModal {
         this.activeCandIdx = -1;
         this.candBar.style.display = "none";
         this._restoreMaskVisibilityAfterPreview();
+        this.magneticEdgeMap = null;
         this._toast("Restored original image");
         this.render();
     }
@@ -2469,7 +2657,7 @@ class UltimateRefinerInpaintStudioModal {
         vc.addEventListener("pointerup", (e) => this._onPointerUp(e));
         vc.addEventListener("pointercancel", (e) => this._onPointerUp(e));
         vc.addEventListener("dblclick", () => {
-            if (this.activeTool === "lasso" && this.lassoPoints.length >= 3) {
+            if ((this.activeTool === "poly_lasso" || this.activeTool === "magnetic_lasso") && this.lassoPoints.length >= 3) {
                 this._closeLassoPolygon();
             }
         });
@@ -2530,13 +2718,78 @@ class UltimateRefinerInpaintStudioModal {
             return;
         }
 
+        if (this.activeTool === "marquee") {
+            if (!this.layers.maskVisible) this._setMaskVisible(true);
+            this.marqueeDrag = {
+                x0: clamp(pt.x, 0, this.imgW),
+                y0: clamp(pt.y, 0, this.imgH),
+                x1: clamp(pt.x, 0, this.imgW),
+                y1: clamp(pt.y, 0, this.imgH),
+                subtract: e.altKey,
+                square: e.shiftKey,
+            };
+            this.viewCanvas.setPointerCapture(e.pointerId);
+            this.render();
+            return;
+        }
+
         if (this.activeTool === "lasso") {
+            if (!this.layers.maskVisible) this._setMaskVisible(true);
             this.lassoSubtract = e.altKey;
-            if (this.lassoPoints.length === 0) this.lassoPoints = [pt];
-            else this.lassoPoints.push(pt);
+            this.lassoPoints = [pt];
             this.lassoDragging = true;
             this.lassoMovedDist = 0;
             this.viewCanvas.setPointerCapture(e.pointerId);
+            this.render();
+            return;
+        }
+
+        if (this.activeTool === "poly_lasso") {
+            if (!this.layers.maskVisible) this._setMaskVisible(true);
+            if (this.lassoPoints.length === 0) {
+                this.lassoSubtract = e.altKey;
+                this.lassoPoints = [pt];
+            } else {
+                // Click near starting anchor closes & fills polygon cleanly!
+                const p0 = this._imgToScreen(this.lassoPoints[0].x, this.lassoPoints[0].y);
+                if (this.lassoPoints.length >= 3 && Math.hypot(sx - p0.x, sy - p0.y) <= 13) {
+                    this._closeLassoPolygon();
+                    return;
+                }
+                this.lassoPoints.push(pt);
+            }
+            this.render();
+            return;
+        }
+
+        if (this.activeTool === "magnetic_lasso") {
+            if (!this.layers.maskVisible) this._setMaskVisible(true);
+            if (!this.magneticEdgeMap || this.magneticEdgeMap.width !== this.imgW || this.magneticEdgeMap.height !== this.imgH) {
+                const comp = this._buildCompositedCanvas(false);
+                this.magneticEdgeMap = buildSobelEdgeMap(comp.getContext("2d").getImageData(0, 0, this.imgW, this.imgH));
+            }
+            const snapped = snapPointToEdge(this.magneticEdgeMap, pt.x, pt.y, this.magneticRadius, this.magneticContrast);
+            if (this.lassoPoints.length === 0) {
+                this.lassoSubtract = e.altKey;
+                this.lassoPoints = [snapped];
+                this.magneticPins = [0];
+                this.magneticLiveSegment = [];
+            } else {
+                const p0 = this._imgToScreen(this.lassoPoints[0].x, this.lassoPoints[0].y);
+                if (this.lassoPoints.length >= 3 && Math.hypot(sx - p0.x, sy - p0.y) <= 14) {
+                    // Snap closing segment back to start pin before filling
+                    const lastPt = this.lassoPoints[this.lassoPoints.length - 1];
+                    const closeSeg = traceMagneticSegment(this.magneticEdgeMap, lastPt, this.lassoPoints[0], this.magneticRadius, this.magneticContrast);
+                    this.lassoPoints.push(...closeSeg);
+                    this._closeLassoPolygon();
+                    return;
+                }
+                const lastPt = this.lassoPoints[this.lassoPoints.length - 1];
+                const seg = traceMagneticSegment(this.magneticEdgeMap, lastPt, snapped, this.magneticRadius, this.magneticContrast);
+                this.lassoPoints.push(...seg);
+                this.magneticPins.push(this.lassoPoints.length - 1);
+                this.magneticLiveSegment = [];
+            }
             this.render();
             return;
         }
@@ -2618,14 +2871,37 @@ class UltimateRefinerInpaintStudioModal {
             this.render();
             return;
         }
+        if (this.marqueeDrag) {
+            this.marqueeDrag.x1 = clamp(pt.x, 0, this.imgW);
+            this.marqueeDrag.y1 = clamp(pt.y, 0, this.imgH);
+            this.marqueeDrag.square = e.shiftKey;
+            this.render();
+            return;
+        }
         if (this.lassoDragging && this.activeTool === "lasso") {
             const last = this.lassoPoints[this.lassoPoints.length - 1];
             const dist = Math.hypot(pt.x - last.x, pt.y - last.y);
-            if (dist >= 4 / Math.max(0.25, this.zoom)) {
+            if (dist >= 3 / Math.max(0.25, this.zoom)) {
                 this.lassoPoints.push(pt);
                 this.lassoMovedDist += dist;
                 this.render();
             }
+            return;
+        }
+        if (this.activeTool === "magnetic_lasso" && this.lassoPoints.length > 0 && this.magneticEdgeMap) {
+            const lastPinIdx = this.magneticPins[this.magneticPins.length - 1] ?? (this.lassoPoints.length - 1);
+            const lastPt = this.lassoPoints[lastPinIdx] || this.lassoPoints[this.lassoPoints.length - 1];
+            const snapped = snapPointToEdge(this.magneticEdgeMap, pt.x, pt.y, this.magneticRadius, this.magneticContrast);
+            const seg = traceMagneticSegment(this.magneticEdgeMap, lastPt, snapped, this.magneticRadius, this.magneticContrast);
+            this.magneticLiveSegment = seg;
+            // Auto-drop magnetic fastening pin every ~26px as user glides along a contour!
+            const pinDist = Math.hypot(snapped.x - lastPt.x, snapped.y - lastPt.y);
+            if (pinDist >= 26 && snapped.snapped) {
+                this.lassoPoints.push(...seg);
+                this.magneticPins.push(this.lassoPoints.length - 1);
+                this.magneticLiveSegment = [];
+            }
+            this.render();
             return;
         }
         if (this.cropDragMode && this.cropBox) {
@@ -2653,10 +2929,19 @@ class UltimateRefinerInpaintStudioModal {
     _onPointerUp() {
         if (this.draggingCompare) { this.draggingCompare = false; return; }
         if (this.panDrag) { this.panDrag = null; return; }
+        if (this.marqueeDrag) {
+            const md = this.marqueeDrag;
+            this.marqueeDrag = null;
+            this._commitMarqueeSelection(md);
+            return;
+        }
         if (this.lassoDragging) {
             this.lassoDragging = false;
-            if (this.lassoMovedDist > 20 && this.lassoPoints.length >= 3) {
+            if (this.lassoPoints.length >= 3 && this.lassoMovedDist > 8) {
                 this._closeLassoPolygon();
+            } else {
+                this.lassoPoints = [];
+                this.render();
             }
             return;
         }
@@ -2745,10 +3030,46 @@ class UltimateRefinerInpaintStudioModal {
         }
     }
 
+    _commitMarqueeSelection(md) {
+        let x0 = md.x0, y0 = md.y0, x1 = md.x1, y1 = md.y1;
+        if (md.square) {
+            const side = Math.max(Math.abs(x1 - x0), Math.abs(y1 - y0));
+            x1 = x0 + Math.sign(x1 - x0 || 1) * side;
+            y1 = y0 + Math.sign(y1 - y0 || 1) * side;
+        }
+        const rx1 = clamp(Math.min(x0, x1), 0, this.imgW);
+        const ry1 = clamp(Math.min(y0, y1), 0, this.imgH);
+        const rx2 = clamp(Math.max(x0, x1), 0, this.imgW);
+        const ry2 = clamp(Math.max(y0, y1), 0, this.imgH);
+        const rw = rx2 - rx1;
+        const rh = ry2 - ry1;
+        if (rw < 3 || rh < 3) { this.render(); return; }
+
+        const rec = this._beginUndoRect("mask");
+        this.maskCtx.save();
+        if (md.subtract) this.maskCtx.globalCompositeOperation = "destination-out";
+        this.maskCtx.fillStyle = "rgba(255,255,255,1)";
+        this.maskCtx.beginPath();
+        if (this.marqueeShape === "ellipse") {
+            this.maskCtx.ellipse(rx1 + rw * 0.5, ry1 + rh * 0.5, rw * 0.5, rh * 0.5, 0, 0, Math.PI * 2);
+        } else {
+            this.maskCtx.rect(rx1, ry1, rw, rh);
+        }
+        this.maskCtx.fill();
+        this.maskCtx.restore();
+
+        this._expandUndoRect(rec, rx1 + rw * 0.5, ry1 + rh * 0.5, Math.max(rw, rh) * 0.5 + 4);
+        this._commitUndoRect(rec);
+        if (this.autoFitCrop) this._recomputeAutoCropBox();
+        this.render();
+    }
+
     _closeLassoPolygon() {
         const pts = this.lassoPoints;
         this.lassoPoints = [];
-        if (pts.length < 3) return;
+        this.magneticPins = [];
+        this.magneticLiveSegment = [];
+        if (pts.length < 3) { this.render(); return; }
         const rec = this._beginUndoRect("mask");
         let minX = this.imgW, minY = this.imgH, maxX = 0, maxY = 0;
         this.maskCtx.save();
@@ -2849,9 +3170,31 @@ class UltimateRefinerInpaintStudioModal {
             else this.undo();
             return;
         }
+        if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "d") {
+            e.preventDefault();
+            this.clearAllSelectionsAndBox();
+            return;
+        }
         if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "y") {
             e.preventDefault();
             this.redo();
+            return;
+        }
+        if (e.key === "Backspace" && this.lassoPoints.length > 0 && (this.activeTool === "poly_lasso" || this.activeTool === "magnetic_lasso")) {
+            e.preventDefault();
+            if (this.activeTool === "magnetic_lasso" && this.magneticPins.length > 1) {
+                this.magneticPins.pop();
+                const prevEnd = this.magneticPins[this.magneticPins.length - 1];
+                this.lassoPoints = this.lassoPoints.slice(0, prevEnd + 1);
+                this.magneticLiveSegment = [];
+            } else if (this.activeTool === "magnetic_lasso") {
+                this.lassoPoints = [];
+                this.magneticPins = [];
+                this.magneticLiveSegment = [];
+            } else {
+                this.lassoPoints.pop();
+            }
+            this.render();
             return;
         }
         if (e.key === "[") {
@@ -2887,7 +3230,7 @@ class UltimateRefinerInpaintStudioModal {
             return;
         }
         if (e.key === "Enter") {
-            if (this.activeTool === "lasso" && this.lassoPoints.length >= 3) {
+            if ((this.activeTool === "lasso" || this.activeTool === "poly_lasso" || this.activeTool === "magnetic_lasso") && this.lassoPoints.length >= 3) {
                 e.preventDefault();
                 this._closeLassoPolygon();
             } else if (this.activeCandIdx >= 0) {
@@ -2900,8 +3243,13 @@ class UltimateRefinerInpaintStudioModal {
             e.preventDefault();
             if (this.brushHudEl) {
                 this._closeBrushHud();
+            } else if (this.marqueeDrag) {
+                this.marqueeDrag = null;
+                this.render();
             } else if (this.lassoPoints.length > 0) {
                 this.lassoPoints = [];
+                this.magneticPins = [];
+                this.magneticLiveSegment = [];
                 this.render();
             } else if (this.activeCandIdx >= 0) {
                 this.discardCandidates();
@@ -2986,6 +3334,7 @@ class UltimateRefinerInpaintStudioModal {
         this.candidates = [];
         this.activeCandIdx = -1;
         this.cropBox = null;
+        this.magneticEdgeMap = null;
         this.candBar.style.display = "none";
         this._restoreMaskVisibilityAfterPreview();
         this._fitToViewport();
@@ -3248,6 +3597,7 @@ class UltimateRefinerInpaintStudioModal {
         this.activeCandIdx = -1;
         this.layers.candSoftErase = false;
         this.cropBox = null;
+        this.magneticEdgeMap = null;
         this.candBar.style.display = "none";
         this._restoreMaskVisibilityAfterPreview();
         if (this.activeTool === "paint_eraser") this.setTool("mask_brush");
@@ -3451,6 +3801,34 @@ class UltimateRefinerInpaintStudioModal {
             ctx.restore();
         }
 
+        // Active Marquee Selection Preview (Rect / Ellipse)
+        if (this.marqueeDrag) {
+            const md = this.marqueeDrag;
+            let x0 = md.x0, y0 = md.y0, x1 = md.x1, y1 = md.y1;
+            if (md.square) {
+                const side = Math.max(Math.abs(x1 - x0), Math.abs(y1 - y0));
+                x1 = x0 + Math.sign(x1 - x0 || 1) * side;
+                y1 = y0 + Math.sign(y1 - y0 || 1) * side;
+            }
+            const tl = this._imgToScreen(Math.min(x0, x1), Math.min(y0, y1));
+            const br = this._imgToScreen(Math.max(x0, x1), Math.max(y0, y1));
+            ctx.save();
+            ctx.strokeStyle = md.subtract ? "#38bdf8" : "#f43f5e";
+            ctx.fillStyle = md.subtract ? "rgba(56,189,248,0.14)" : "rgba(244,63,94,0.16)";
+            ctx.lineWidth = 2;
+            ctx.setLineDash([5, 4]);
+            ctx.beginPath();
+            if (this.marqueeShape === "ellipse") {
+                ctx.ellipse((tl.x + br.x) * 0.5, (tl.y + br.y) * 0.5, Math.abs(br.x - tl.x) * 0.5, Math.abs(br.y - tl.y) * 0.5, 0, 0, Math.PI * 2);
+            } else {
+                ctx.rect(tl.x, tl.y, br.x - tl.x, br.y - tl.y);
+            }
+            ctx.fill();
+            ctx.stroke();
+            ctx.restore();
+        }
+
+        // Active Freehand / Polygonal / Magnetic Lasso Path + Pin Handles
         if (this.lassoPoints.length > 0) {
             ctx.save();
             ctx.beginPath();
@@ -3459,14 +3837,39 @@ class UltimateRefinerInpaintStudioModal {
                 if (idx === 0) ctx.moveTo(sp.x, sp.y);
                 else ctx.lineTo(sp.x, sp.y);
             });
-            if (this.cursorImgPos && !this.lassoDragging) {
+            if (this.activeTool === "magnetic_lasso" && this.magneticLiveSegment.length > 0) {
+                for (const p of this.magneticLiveSegment) {
+                    const sp = this._imgToScreen(p.x, p.y);
+                    ctx.lineTo(sp.x, sp.y);
+                }
+            } else if (this.cursorImgPos && this.activeTool === "poly_lasso") {
                 const cp = this._imgToScreen(this.cursorImgPos.x, this.cursorImgPos.y);
                 ctx.lineTo(cp.x, cp.y);
             }
-            ctx.strokeStyle = this.lassoSubtract ? "#38bdf8" : "#f43f5e";
+            ctx.strokeStyle = this.lassoSubtract ? "#38bdf8" : (this.activeTool === "magnetic_lasso" ? "#a78bfa" : "#f43f5e");
             ctx.lineWidth = 2;
             ctx.setLineDash([5, 4]);
             ctx.stroke();
+            ctx.setLineDash([]);
+
+            // Draw vertex pins (start pin glowing green to show click-to-close target!)
+            if (this.activeTool === "poly_lasso" || this.activeTool === "magnetic_lasso") {
+                const pinIndices = this.activeTool === "magnetic_lasso"
+                    ? this.magneticPins
+                    : this.lassoPoints.map((_, idx) => idx);
+                pinIndices.forEach((pIdx, k) => {
+                    const pt = this.lassoPoints[pIdx];
+                    if (!pt) return;
+                    const sp = this._imgToScreen(pt.x, pt.y);
+                    ctx.beginPath();
+                    ctx.arc(sp.x, sp.y, k === 0 ? 5.5 : 3.5, 0, Math.PI * 2);
+                    ctx.fillStyle = k === 0 ? "#4ade80" : "#f8fafc";
+                    ctx.fill();
+                    ctx.strokeStyle = "#0f172a";
+                    ctx.lineWidth = 1.4;
+                    ctx.stroke();
+                });
+            }
             ctx.restore();
         }
 
@@ -3521,7 +3924,7 @@ class UltimateRefinerInpaintStudioModal {
             <span>Zoom: <strong>${Math.round(this.zoom * 100)}%</strong></span>
             <span>${pos}</span>
             <span>Undo: ${this.undoStack.length} / Redo: ${this.redoStack.length}</span>
-            <span style="margin-left:auto;color:#64748b;">Right-Click: Brush Wheel · Space+Drag: Pan · [ ]: Size · Tab: Mask · Ctrl+Enter: Inpaint · \\: Compare</span>
+            <span style="margin-left:auto;color:#64748b;">Right-Click: Brush Wheel · Ctrl+D: Clear All · Space+Drag: Pan · [ ]: Size · Tab: Mask · Ctrl+Enter: Inpaint</span>
         `;
     }
 
