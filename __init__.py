@@ -136,7 +136,7 @@ WEB_DIRECTORY = "./web"
 _PACK_ROOT = os.path.dirname(os.path.abspath(__file__))
 register_workflow_template_routes(_PACK_ROOT)
 register_autocomplete_routes(_PACK_ROOT)
-register_inpaint_studio_routes()
+register_inpaint_studio_routes(_PACK_ROOT)
 
 __all__ = [
     "NODE_CLASS_MAPPINGS",

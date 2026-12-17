@@ -1,6 +1,6 @@
 # Hydra's Refiner Nodes (`Ultimate Refiner`)
 
-**Unified model steering, whole-canvas Hybrid Highres Fix, Interactive Regional Prompter Studio, Smart Loader, LoRA Stacker, and GPU Color & Lighting for ComfyUI.**  
+**Unified model steering, whole-canvas Hybrid Highres Fix, Interactive Regional Prompter Studio, Right-Click Krita-Style Inpaint Studio, Smart Loader, LoRA Stacker, and GPU Color & Lighting for ComfyUI.**  
 Supports **SDXL / Illustrious / NoobAI / Pony / Photoreal** (EPS & V-Prediction + ZSNR) and **Flow-Matching DiTs** (**Kromoss / MOSS-Image (Native BBox)**, **Krea 2 RAW / Turbo**, **Flux 1 / Flux 2**, **Qwen-Image**, **Anima**, **Lumina 2**, **SD3.5**, **Wan**).
 
 <p align="center">
@@ -115,6 +115,24 @@ All nodes register under **`Hydra's Refiner Nodes`**:
 | | **Ultimate Refiner - Regional Binder (LoRA / Mask)** | Chainable companion binding external ComfyUI LoRA Hooks, SAM2/custom `MASK`s, or external `CONDITIONING` to any SDXL or DiT region. |
 | **Color & Lighting** | **Ultimate Refiner - Color & Lighting (Simple)** | ~10 ms GPU Retinex grading (14 presets) + optional `image_ref_opt` reference color match (`hm-mvgd-hm`, `mkl`, `reinhard`). |
 | | **Ultimate Refiner - Color & Lighting (Advanced)** | Full 25-parameter manual control over exposure, shadows, `tanh` clarity, emissive bloom, smart vibrance, and RGB split-toning. |
+
+---
+
+## Right-Click Inpaint Studio (Lightweight Krita-Style Inpainting & Touch-Up)
+
+No extra node required—**right-click any image node in ComfyUI** (`PreviewImage`, `SaveImage`, `LoadImage`, `Highres Fix`, `Smart Detailer`, etc.) and click **`🎨 Open in Inpaint Studio (Ultimate Refiner)`** to launch a fullscreen, zero-bloat touch-up and SDXL inpainting studio directly inside ComfyUI's existing VRAM session.
+
+* **Zero Output-Folder Bloat:** All trial passes and 1–4 candidate variations stay strictly in memory until you explicitly click **`💾 Save to Output`**, **`⬇ Download PNG`**, or **`📋 Copy`**.
+* **Zero Concept-LoRA Bleed & Krita-Style Custom Styles:** Automatically harvests your clean base checkpoint (reusing Smart Loader's pre-LoRA cache in `0.00s`), V-Prediction + ZSNR / EPS mode, Clip Skip, and VAE—while keeping **Style LoRAs** (saved inside reusable custom Styles in `user_data/inpaint_studio_styles.json` alongside auto-prepended Prefix / Suffix / Negative tags) and **Extra One-Off LoRAs** completely independent from upstream graph concept LoRAs.
+* **Krita-Parity SDXL Inpaint Engine:**
+  * **True Step-Based Strength:** `35%` of 24 base steps executes **8 actual steps** (`60%` → 14 steps), with V-Pred ZSNR partial-denoise safety.
+  * **Outward-Feathered Solid-Core Masking + Differential Diffusion:** Keeps 100% full strength inside your painted mask (eliminating paint-over ghosting) while feathering proportionally outward so small features (eyes, hands, mouths) never spill onto adjacent cheeks or clothing.
+  * **Automatic Smart Region Resolution (`Auto (Smart Match)`):** Keeps wide surrounding context (`~448px`) around tiny masks and picks SDXL's crisp `640–1024px` sweet spot instead of blowing up tiny crops to `1024×1024`.
+  * **Keep Paint-Over vs. Context Fill:** Refine rough painted color/shape hints cleanly, or switch to **Context Fill** (Telea pre-fill) for clean object removal.
+* **Fast Touch-Up & Selection Tools:**
+  * **Selection & Masking:** Mask Brush (`M`), Mask Eraser (`E`), Rect/Ellipse Marquee (`Q`), Freehand Lasso (`L`), Polygonal Select (`P`), **Sobel Edge-Snapping Magnetic Select (`A`)**, Magic Wand (`W`), plus Grow/Shrink/Invert and 1-click **`✕ Clear Mask / Box (Ctrl+D)`**.
+  * **Zero-VRAM Touch-Up Layer:** Paint Brush (`B`) + Eyedropper (`I` / `Alt`-click), Eraser (`R`), **Clone Stamp (`S`)**, **Instant OpenCV Spot Healing (`J`)**, and **Smudge / Blend (`U`)**.
+  * **Ergonomic Review:** Right-click anywhere on the canvas for a **Photopea-style Brush Wheel HUD**, auto-hidden mask during preview/candidate review, **`1–4`** variation switching + **`Base (0)`** instant blink-compare, **Soft-Erase Parts**, **Before/After split wipe (`\`)**, drag-and-drop / `Ctrl+V` image loading, and **`?`** shortcuts popover.
 
 ---
 

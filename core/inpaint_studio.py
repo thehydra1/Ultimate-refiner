@@ -19,6 +19,7 @@ import asyncio
 import base64
 import gc
 import io
+import json
 import logging
 import math
 import os
@@ -1225,6 +1226,105 @@ def save_image_to_comfy_output(
 
 
 # ---------------------------------------------------------------------------
+# Persistent User Custom Styles Storage (`user_data/inpaint_studio_styles.json`)
+# ---------------------------------------------------------------------------
+
+def get_custom_styles_path(pack_root: Optional[str] = None) -> str:
+    root = pack_root or os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    return os.path.realpath(os.path.join(root, "user_data", "inpaint_studio_styles.json"))
+
+
+def _sanitize_style_entry(raw: Any) -> Optional[Dict[str, Any]]:
+    if not isinstance(raw, dict):
+        return None
+    sid = str(raw.get("id") or "").strip()[:64]
+    name = str(raw.get("name") or "").strip()[:80]
+    if not sid or not name:
+        return None
+    loras_out: List[Dict[str, Any]] = []
+    raw_loras = raw.get("loras")
+    if isinstance(raw_loras, list):
+        for entry in raw_loras[:16]:
+            if not isinstance(entry, dict):
+                continue
+            lname = str(entry.get("name") or "").strip()
+            if not lname:
+                continue
+            try:
+                sm = max(-2.0, min(2.5, float(entry.get("strength_model", 0.85))))
+                sc = max(-2.0, min(2.5, float(entry.get("strength_clip", sm))))
+            except (TypeError, ValueError):
+                sm, sc = 0.85, 0.85
+            loras_out.append({
+                "name": lname,
+                "strength_model": round(sm, 4),
+                "strength_clip": round(sc, 4),
+                "enabled": bool(entry.get("enabled", True)),
+            })
+    return {
+        "id": sid,
+        "name": name,
+        "prefix": str(raw.get("prefix") or "")[:4000],
+        "suffix": str(raw.get("suffix") or "")[:4000],
+        "negative": str(raw.get("negative") or "")[:4000],
+        "loras": loras_out,
+        "builtin": False,
+    }
+
+
+def load_custom_styles_file(styles_path: str) -> Dict[str, Any]:
+    """Loads persisted custom Inpaint Studio styles from `user_data/inpaint_studio_styles.json`."""
+    if not styles_path or not os.path.isfile(styles_path):
+        return {"styles": [], "active_style_id": ""}
+    try:
+        with open(styles_path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        if not isinstance(data, dict):
+            return {"styles": [], "active_style_id": ""}
+        clean_styles: List[Dict[str, Any]] = []
+        seen = set()
+        for item in data.get("styles") or []:
+            st = _sanitize_style_entry(item)
+            if st and st["id"] not in seen:
+                seen.add(st["id"])
+                clean_styles.append(st)
+        return {
+            "styles": clean_styles,
+            "active_style_id": str(data.get("active_style_id") or "")[:64],
+        }
+    except Exception as exc:
+        logging.warning("[Ultimate Refiner Inpaint Studio] Failed reading custom styles: %s", exc)
+        return {"styles": [], "active_style_id": ""}
+
+
+def save_custom_styles_file(
+    styles_path: str,
+    styles: Sequence[Dict[str, Any]],
+    active_style_id: str = "",
+) -> Dict[str, Any]:
+    """Atomically persists custom Inpaint Studio styles to `user_data/inpaint_studio_styles.json`."""
+    clean_styles: List[Dict[str, Any]] = []
+    seen = set()
+    for item in (styles or [])[:64]:
+        st = _sanitize_style_entry(item)
+        if st and st["id"] not in seen:
+            seen.add(st["id"])
+            clean_styles.append(st)
+    payload = {
+        "version": 1,
+        "active_style_id": str(active_style_id or "")[:64],
+        "styles": clean_styles,
+    }
+    parent = os.path.dirname(os.path.abspath(styles_path))
+    os.makedirs(parent, exist_ok=True)
+    tmp_path = styles_path + ".tmp"
+    with open(tmp_path, "w", encoding="utf-8") as f:
+        json.dump(payload, f, indent=2, ensure_ascii=False)
+    os.replace(tmp_path, styles_path)
+    return {"ok": True, "styles": clean_styles, "active_style_id": payload["active_style_id"]}
+
+
+# ---------------------------------------------------------------------------
 # Catalog & PromptServer HTTP Routes
 # ---------------------------------------------------------------------------
 
@@ -1268,7 +1368,7 @@ def get_inpaint_studio_catalog() -> Dict[str, Any]:
     }
 
 
-def attach_inpaint_studio_routes(routes: Any, app: Any) -> bool:
+def attach_inpaint_studio_routes(routes: Any, app: Any, pack_root: Optional[str] = None) -> bool:
     """Attaches `/ultimate_refiner/inpaint_studio/*` routes onto ComfyUI's `PromptServer`."""
     if routes is None or app is None:
         return False
@@ -1278,12 +1378,35 @@ def attach_inpaint_studio_routes(routes: Any, app: Any) -> bool:
 
     from aiohttp import web  # type: ignore
 
+    styles_path = get_custom_styles_path(pack_root)
+
     @routes.get("/ultimate_refiner/inpaint_studio/catalog")
     async def _ur_inpaint_catalog(request: Any):
         try:
             return web.json_response(get_inpaint_studio_catalog())
         except Exception as exc:
             return web.json_response({"error": str(exc)}, status=500)
+
+    @routes.get("/ultimate_refiner/inpaint_studio/styles")
+    async def _ur_inpaint_get_styles(request: Any):
+        try:
+            return web.json_response(load_custom_styles_file(styles_path))
+        except Exception as exc:
+            return web.json_response({"styles": [], "active_style_id": "", "error": str(exc)}, status=500)
+
+    @routes.post("/ultimate_refiner/inpaint_studio/styles")
+    async def _ur_inpaint_save_styles(request: Any):
+        try:
+            body = await request.json()
+            res = await asyncio.to_thread(
+                save_custom_styles_file,
+                styles_path,
+                body.get("styles") or [],
+                str(body.get("active_style_id") or ""),
+            )
+            return web.json_response(res)
+        except Exception as exc:
+            return web.json_response({"ok": False, "error": str(exc)}, status=400)
 
     @routes.post("/ultimate_refiner/inpaint_studio/lora_triggers")
     async def _ur_inpaint_lora_triggers(request: Any):
@@ -1413,7 +1536,7 @@ def attach_inpaint_studio_routes(routes: Any, app: Any) -> bool:
     return True
 
 
-def register_inpaint_studio_routes() -> bool:
+def register_inpaint_studio_routes(pack_root: Optional[str] = None) -> bool:
     """Registers Inpaint Studio HTTP routes on ComfyUI's `PromptServer` (no-op in CLI/pytest)."""
     try:
         import server  # type: ignore
@@ -1424,6 +1547,7 @@ def register_inpaint_studio_routes() -> bool:
         return attach_inpaint_studio_routes(
             routes=getattr(ps, "routes", None),
             app=getattr(ps, "app", None),
+            pack_root=pack_root,
         )
     except Exception:
         return False

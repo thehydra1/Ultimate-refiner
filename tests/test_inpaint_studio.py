@@ -18,9 +18,11 @@ from core.inpaint_studio import (
     decode_base64_mask_to_tensor,
     encode_tensor_to_png_b64,
     encode_u8_to_png_b64,
+    load_custom_styles_file,
     process_inpaint_mask,
     run_inpaint_generation,
     run_spot_heal_patch,
+    save_custom_styles_file,
     save_image_to_comfy_output,
 )
 
@@ -309,3 +311,36 @@ def test_save_image_to_comfy_output_explicit_and_safe(tmp_path):
     assert r3["ok"] is True
     saved_files = list(tmp_path.rglob("*.png"))
     assert len(saved_files) == 3
+
+
+def test_custom_styles_file_roundtrip_and_sanitization(tmp_path):
+    styles_path = str(tmp_path / "user_data" / "inpaint_studio_styles.json")
+    assert load_custom_styles_file(styles_path) == {"styles": [], "active_style_id": ""}
+
+    res = save_custom_styles_file(
+        styles_path,
+        styles=[
+            {
+                "id": "custom_hydra",
+                "name": "Hydra",
+                "prefix": "masterpiece, best quality, digital media \\(artwork\\)",
+                "suffix": "",
+                "negative": "worst quality, bad quality",
+                "loras": [
+                    {"name": "Google/NovelGen4.2.safetensors", "strength_model": 0.85, "strength_clip": 0.85, "enabled": True},
+                    {"name": "", "strength_model": 1.0, "enabled": True},
+                ],
+            },
+            {"id": "", "name": "invalid_missing_id"},
+        ],
+        active_style_id="custom_hydra",
+    )
+    assert res["ok"] is True
+    assert len(res["styles"]) == 1
+    assert len(res["styles"][0]["loras"]) == 1
+
+    loaded = load_custom_styles_file(styles_path)
+    assert loaded["active_style_id"] == "custom_hydra"
+    assert loaded["styles"][0]["name"] == "Hydra"
+    assert loaded["styles"][0]["loras"][0]["name"] == "Google/NovelGen4.2.safetensors"
+    assert loaded["styles"][0]["loras"][0]["strength_model"] == pytest.approx(0.85)

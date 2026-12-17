@@ -618,6 +618,36 @@ function injectStudioStyles() {
 .ur-is-hud-pill:hover { background: #334155; color: #fff; }
 .ur-is-hud-pill.active { background: #4f46e5; border-color: #818cf8; color: #fff; }
 
+/* Shortcuts Help Popover & Drag-Drop Overlay */
+.ur-is-help-modal {
+    position: absolute; top: 54px; right: 16px; z-index: 45; width: 340px;
+    max-height: calc(100% - 80px); overflow-y: auto;
+    background: rgba(15, 23, 42, 0.98); border: 1px solid #6366f1;
+    border-radius: 10px; padding: 14px 16px;
+    box-shadow: 0 16px 40px rgba(0, 0, 0, 0.72);
+    font-size: 12px; color: #e2e8f0;
+}
+.ur-is-help-modal h4 {
+    margin: 0 0 10px 0; font-size: 13px; color: #c7d2fe;
+    display: flex; justify-content: space-between; align-items: center;
+}
+.ur-is-help-grid {
+    display: grid; grid-template-columns: auto 1fr; gap: 6px 12px; align-items: center;
+}
+.ur-is-kbd {
+    background: #1e293b; border: 1px solid #475569; border-radius: 4px;
+    padding: 2px 6px; font-size: 11px; font-weight: 700; color: #e0e7ff;
+    text-align: center; white-space: nowrap;
+}
+.ur-is-viewport-wrap.drag-over::after {
+    content: "Drop image here to open in Inpaint Studio";
+    position: absolute; inset: 14px; z-index: 40;
+    border: 2.5px dashed #818cf8; border-radius: 12px;
+    background: rgba(15, 23, 42, 0.82); color: #e0e7ff;
+    display: flex; align-items: center; justify-content: center;
+    font-size: 16px; font-weight: 700; pointer-events: none;
+}
+
 /* Searchable Autocomplete LoRA Dropdown (Fixed Portal so never clipped by scroll!) */
 .ur-is-ac-wrap { position: relative; flex: 1; min-width: 0; }
 .ur-is-ac-input { font-size: 11.5px !important; padding: 6px 8px !important; }
@@ -1013,6 +1043,8 @@ class UltimateRefinerInpaintStudioModal {
         this.draggingCompare = false;
         this.cursorImgPos = null;
         this.brushHudEl = null;
+        this.helpModalEl = null;
+        this.hasUnsavedEdits = false;
 
         // Dirty-rect undo/redo stack
         this.undoStack = [];
@@ -1123,14 +1155,15 @@ class UltimateRefinerInpaintStudioModal {
         this.btnSaveOutput = mkBtn("💾 Save to Output", "success", "Save ONE clean PNG to ComfyUI output/ folder (zero intermediate bloat)", () => this.saveToComfyOutput());
         this.btnDownload = mkBtn("⬇ Download PNG", "", "Download full-res PNG via browser", () => this.downloadPng());
         this.btnCopyClip = mkBtn("📋 Copy", "", "Copy composited image to clipboard", () => this.copyToClipboard());
-        this.btnLoadFile = mkBtn("📂 Load", "", "Load a local image (or press Ctrl+V to paste)", () => this._pickLocalImage());
-        this.btnClose = mkBtn("✕ Close", "danger", "Close Inpaint Studio", () => this.close());
+        this.btnLoadFile = mkBtn("📂 Load", "", "Load a local image (or Drag & Drop / Ctrl+V paste)", () => this._pickLocalImage());
+        this.btnHelp = mkBtn("?", "sm", "Keyboard Shortcuts & Quick Tips (?)", () => this._toggleHelpModal());
+        this.btnClose = mkBtn("✕ Close", "danger", "Close Inpaint Studio", () => this.requestClose());
 
         topbar.append(
             this.btnUndo, this.btnRedo, sep1,
             this.btnFit, this.btnZoom100, this.btnCompare, this.btnMaskVis, this.btnClearAll,
             spacer,
-            this.prefixInput, this.btnSaveOutput, this.btnDownload, this.btnCopyClip, this.btnLoadFile, this.btnClose
+            this.prefixInput, this.btnSaveOutput, this.btnDownload, this.btnCopyClip, this.btnLoadFile, this.btnHelp, this.btnClose
         );
         this.root.appendChild(topbar);
 
@@ -1393,6 +1426,7 @@ class UltimateRefinerInpaintStudioModal {
         this.selStyle.onchange = () => {
             this.activeStyleId = this.selStyle.value;
             savePrefs({ activeStyleId: this.activeStyleId });
+            this._saveStylesToServer();
             this._applySelectedStyle(true);
         };
         styleField.appendChild(this.selStyle);
@@ -1460,6 +1494,7 @@ class UltimateRefinerInpaintStudioModal {
                 cur.suffix = this.stSuff.inp.value;
                 cur.negative = this.stNeg.inp.value;
                 savePrefs({ customStyles: this.customStyles });
+                this._saveStylesToServerDebounced();
             } else {
                 this._styleOverrides = {
                     prefix: this.stPref.inp.value,
@@ -1502,8 +1537,9 @@ class UltimateRefinerInpaintStudioModal {
             this.activeStyleId = id;
             this._styleOverrides = null;
             savePrefs({ customStyles: this.customStyles, activeStyleId: id });
+            this._saveStylesToServer();
             this._populateStyleDropdown();
-            this._toast(`Saved style "${name.trim()}" (${styleLorasCopy.length} Style LoRA${styleLorasCopy.length === 1 ? "" : "s"})`);
+            this._toast(`Saved style "${name.trim()}" (${styleLorasCopy.length} Style LoRA${styleLorasCopy.length === 1 ? "" : "s"}) to user_data/`);
         };
 
         this.btnDelStyle = document.createElement("button");
@@ -1516,6 +1552,7 @@ class UltimateRefinerInpaintStudioModal {
             const removed = this.customStyles.splice(idx, 1)[0];
             this.activeStyleId = BUILTIN_STYLES[0].id;
             savePrefs({ customStyles: this.customStyles, activeStyleId: this.activeStyleId });
+            this._saveStylesToServer();
             this._populateStyleDropdown();
             this._toast(`Deleted style "${removed.name}"`);
         };
@@ -1606,8 +1643,103 @@ class UltimateRefinerInpaintStudioModal {
         const st = this._getActiveStyle();
         if (!st.builtin) {
             savePrefs({ customStyles: this.customStyles });
+            this._saveStylesToServerDebounced();
         }
         this._updateStyleSummary();
+    }
+
+    _saveStylesToServerDebounced() {
+        clearTimeout(this._styleSaveTimer);
+        this._styleSaveTimer = setTimeout(() => this._saveStylesToServer(), 350);
+    }
+
+    async _saveStylesToServer() {
+        try {
+            await api.fetchApi("/ultimate_refiner/inpaint_studio/styles", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                    styles: this.customStyles,
+                    active_style_id: this.activeStyleId,
+                }),
+            });
+        } catch {}
+    }
+
+    async _syncStylesFromServer() {
+        try {
+            const res = await api.fetchApi("/ultimate_refiner/inpaint_studio/styles");
+            const data = await res.json();
+            const serverStyles = Array.isArray(data?.styles) ? data.styles : [];
+            if (serverStyles.length > 0) {
+                // Merge server styles (source of truth across privacy browsers) + any local-only styles
+                const byId = new Map();
+                for (const s of serverStyles) byId.set(s.id, s);
+                let migratedLocal = false;
+                for (const ls of this.customStyles) {
+                    if (ls?.id && !byId.has(ls.id)) {
+                        byId.set(ls.id, ls);
+                        migratedLocal = true;
+                    }
+                }
+                this.customStyles = Array.from(byId.values());
+                if (data.active_style_id && this._getAllStyles().some((s) => s.id === data.active_style_id)) {
+                    this.activeStyleId = data.active_style_id;
+                }
+                savePrefs({ customStyles: this.customStyles, activeStyleId: this.activeStyleId });
+                this._populateStyleDropdown();
+                if (migratedLocal) this._saveStylesToServer();
+            } else if (this.customStyles.length > 0) {
+                // First-time migration of existing localStorage custom styles to user_data/
+                this._saveStylesToServer();
+            }
+        } catch {}
+    }
+
+    _closeHelpModal() {
+        if (this.helpModalEl) {
+            this.helpModalEl.remove();
+            this.helpModalEl = null;
+        }
+        if (this.btnHelp) this.btnHelp.classList.remove("active");
+    }
+
+    _toggleHelpModal() {
+        if (this.helpModalEl) {
+            this._closeHelpModal();
+            return;
+        }
+        this._closeBrushHud();
+        const modal = document.createElement("div");
+        modal.className = "ur-is-help-modal";
+        modal.addEventListener("pointerdown", (e) => e.stopPropagation());
+        const shortcuts = [
+            ["Right-Click", "Photopea Brush Wheel HUD (Size / Hardness / Tools)"],
+            ["Ctrl + Enter", "Run AI Inpaint Region"],
+            ["1 / 2 / 3 / 4", "Switch between generated variations"],
+            ["0 or `", "Compare against Base (hide inpaint) while reviewing"],
+            ["Enter / Esc", "Accept variation / Discard or cancel selection"],
+            ["Ctrl + D", "Clear all masks, selections & Crop Box"],
+            ["Tab", "Toggle Mask tint overlay"],
+            ["\\", "Before / After split wipe compare"],
+            ["[ / ]", "Decrease / Increase brush size"],
+            ["Space + Drag", "Pan canvas (Mouse Wheel to zoom)"],
+            ["Ctrl + Z / Y", "Undo / Redo (dirty-rect memory safe)"],
+            ["M / E", "Mask Brush / Mask Eraser (Shift = quick erase)"],
+            ["Q / L / P / A / W", "Marquee / Freehand / Polygon / Magnetic / Wand"],
+            ["B / R / I", "Paint Brush / Eraser / Eyedropper (Alt-click)"],
+            ["S / J / U / C", "Clone Stamp / Spot Heal / Smudge / Crop Box"],
+        ];
+        modal.innerHTML = `
+            <h4><span>⌨ Inpaint Studio Shortcuts</span><button class="ur-is-btn sm" id="ur-is-help-close">✕</button></h4>
+            <div class="ur-is-help-grid">
+                ${shortcuts.map(([k, desc]) => `<span class="ur-is-kbd">${k}</span><span>${desc}</span>`).join("")}
+            </div>
+        `;
+        modal.querySelector("#ur-is-help-close").onclick = () => this._closeHelpModal();
+        this.root.appendChild(modal);
+        this.helpModalEl = modal;
+        if (this.btnHelp) this.btnHelp.classList.add("active");
     }
 
     _applySelectedStyle(showToast = false) {
@@ -2329,6 +2461,7 @@ class UltimateRefinerInpaintStudioModal {
 
         this._renderStudioLoras(false);
         this._renderStyleLorasEditor(false);
+        this._syncStylesFromServer();
     }
 
     _renderStudioLoras(focusLast = false) {
@@ -2575,6 +2708,7 @@ class UltimateRefinerInpaintStudioModal {
             this.paintCtx.clearRect(0, 0, this.imgW, this.imgH);
         });
         this.magneticEdgeMap = null;
+        this.hasUnsavedEdits = true;
         this._toast("Merged Touch-Up Layer into Base Image");
         this.render();
     }
@@ -2591,6 +2725,7 @@ class UltimateRefinerInpaintStudioModal {
         this.candBar.style.display = "none";
         this._restoreMaskVisibilityAfterPreview();
         this.magneticEdgeMap = null;
+        this.hasUnsavedEdits = false;
         this._toast("Restored original image");
         this.render();
     }
@@ -2761,6 +2896,7 @@ class UltimateRefinerInpaintStudioModal {
             this.paintCtx.drawImage(healedImg, x1, y1, cw, ch);
             this._expandUndoRect(rec, (x1 + x2) * 0.5, (y1 + y2) * 0.5, Math.max(cw, ch) * 0.55);
             this._commitUndoRect(rec);
+            this.hasUnsavedEdits = true;
             this.render();
         } catch (err) {
             this._toast(`Spot Heal error: ${err.message}`, true);
@@ -2782,6 +2918,7 @@ class UltimateRefinerInpaintStudioModal {
         const vc = this.viewCanvas;
         vc.addEventListener("contextmenu", (e) => {
             e.preventDefault();
+            this._closeHelpModal();
             const rect = vc.getBoundingClientRect();
             this._openBrushHud(e.clientX - rect.left, e.clientY - rect.top);
         });
@@ -2794,6 +2931,31 @@ class UltimateRefinerInpaintStudioModal {
             const factor = e.deltaY < 0 ? 1.15 : 1 / 1.15;
             this._setZoom(this.zoom * factor, sx, sy);
         }, { passive: false });
+
+        // Drag-and-Drop local image directly onto the Studio viewport
+        const vw = this.viewportWrap;
+        vw.addEventListener("dragover", (e) => {
+            e.preventDefault();
+            vw.classList.add("drag-over");
+        });
+        vw.addEventListener("dragleave", (e) => {
+            if (!vw.contains(e.relatedTarget)) vw.classList.remove("drag-over");
+        });
+        vw.addEventListener("drop", async (e) => {
+            e.preventDefault();
+            vw.classList.remove("drag-over");
+            const file = e.dataTransfer?.files?.[0];
+            if (file && file.type.startsWith("image/")) {
+                const url = URL.createObjectURL(file);
+                try {
+                    const img = await loadImageFromUrl(url);
+                    this._replaceLoadedImage(img);
+                    this._toast(`Loaded ${file.name}`);
+                } finally {
+                    URL.revokeObjectURL(url);
+                }
+            }
+        });
 
         vc.addEventListener("pointerdown", (e) => this._onPointerDown(e));
         vc.addEventListener("pointermove", (e) => this._onPointerMove(e));
@@ -2811,7 +2973,15 @@ class UltimateRefinerInpaintStudioModal {
             // Right-click opens Photopea-style Brush Wheel HUD via contextmenu handler
             return;
         }
-        this._closeBrushHud();
+        // Failsafe: if the right-click Brush Wheel HUD or Shortcuts popover is open,
+        // left-clicking outside strictly dismisses it without painting, masking, or selecting!
+        if (this.brushHudEl || this.helpModalEl) {
+            this._closeBrushHud();
+            this._closeHelpModal();
+            e.preventDefault();
+            e.stopPropagation();
+            return;
+        }
 
         const rect = this.viewCanvas.getBoundingClientRect();
         const sx = e.clientX - rect.left;
@@ -3119,6 +3289,9 @@ class UltimateRefinerInpaintStudioModal {
                 });
             } else {
                 this._commitUndoRect(st.undoRec);
+                if (st.targetLayer === "paint" || st.targetLayer === "base") {
+                    this.hasUnsavedEdits = true;
+                }
                 if (st.targetLayer === "mask" && this.autoFitCrop) {
                     this._recomputeAutoCropBox();
                 }
@@ -3388,10 +3561,16 @@ class UltimateRefinerInpaintStudioModal {
             }
             return;
         }
+        if (e.key === "?" || (e.shiftKey && e.key === "/")) {
+            e.preventDefault();
+            this._toggleHelpModal();
+            return;
+        }
         if (e.key === "Escape") {
             e.preventDefault();
-            if (this.brushHudEl) {
+            if (this.brushHudEl || this.helpModalEl) {
                 this._closeBrushHud();
+                this._closeHelpModal();
             } else if (this.marqueeDrag) {
                 this.marqueeDrag = null;
                 this.render();
@@ -3484,6 +3663,7 @@ class UltimateRefinerInpaintStudioModal {
         this.activeCandIdx = -1;
         this.cropBox = null;
         this.magneticEdgeMap = null;
+        this.hasUnsavedEdits = false;
         this.candBar.style.display = "none";
         this._restoreMaskVisibilityAfterPreview();
         this._fitToViewport();
@@ -3780,6 +3960,7 @@ class UltimateRefinerInpaintStudioModal {
         this.layers.candSoftErase = false;
         this.cropBox = null;
         this.magneticEdgeMap = null;
+        this.hasUnsavedEdits = true;
         this.candBar.style.display = "none";
         this._restoreMaskVisibilityAfterPreview();
         if (this.activeTool === "paint_eraser") this.setTool("mask_brush");
@@ -3817,6 +3998,7 @@ class UltimateRefinerInpaintStudioModal {
             });
             const data = await res.json();
             if (!data.ok) throw new Error(data.error || "Save failed");
+            this.hasUnsavedEdits = false;
             this._toast(`Saved cleanly to output/${data.filename}`);
         } catch (err) {
             this._toast(`Save error: ${err.message}`, true);
@@ -3832,6 +4014,7 @@ class UltimateRefinerInpaintStudioModal {
         a.download = `${prefix}_${Date.now()}.png`;
         a.href = comp.toDataURL("image/png");
         a.click();
+        this.hasUnsavedEdits = false;
         this._toast("Downloaded full-res PNG");
     }
 
@@ -4125,8 +4308,18 @@ class UltimateRefinerInpaintStudioModal {
         }, isError ? 4200 : 2800);
     }
 
+    requestClose() {
+        if (this.hasUnsavedEdits || this.activeCandIdx >= 0) {
+            const ok = confirm("You have unsaved edits in Inpaint Studio. Close without saving?");
+            if (!ok) return;
+        }
+        this.close();
+    }
+
     close() {
         this._closeBrushHud();
+        this._closeHelpModal();
+        clearTimeout(this._styleSaveTimer);
         document.querySelectorAll(".ur-is-ac-drop").forEach((el) => el.remove());
         window.removeEventListener("keydown", this._onKeyDown, true);
         window.removeEventListener("keyup", this._onKeyUp, true);
