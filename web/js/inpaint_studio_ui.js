@@ -1360,7 +1360,7 @@ class UltimateRefinerInpaintStudioModal {
         title.append(span, btnEditStyle);
         card.appendChild(title);
 
-        // Style selector dropdown (Krita AI-style quality/negative wrapper!)
+        // Style selector dropdown (Krita AI-style quality/negative + bundled Style LoRAs!)
         const styleField = document.createElement("div");
         styleField.className = "ur-is-field";
         this.selStyle = document.createElement("select");
@@ -1368,31 +1368,74 @@ class UltimateRefinerInpaintStudioModal {
         this.selStyle.onchange = () => {
             this.activeStyleId = this.selStyle.value;
             savePrefs({ activeStyleId: this.activeStyleId });
-            this._syncStyleEditorFields();
+            this._applySelectedStyle(true);
         };
         styleField.appendChild(this.selStyle);
         card.appendChild(styleField);
 
         this.styleSummaryEl = document.createElement("div");
-        this.styleSummaryEl.style.cssText = "font-size:10.5px;color:#94a3b8;line-height:1.3;";
+        this.styleSummaryEl.style.cssText = "font-size:10.5px;color:#94a3b8;line-height:1.35;";
         card.appendChild(this.styleSummaryEl);
 
-        // Collapsible Style Editor (Prefix / Suffix / Negative + Save Custom Style)
+        // Collapsible Style Editor (Prefix / Suffix / Negative + Bundled Style LoRAs + Save/Update)
         this.styleEditorWrap = document.createElement("div");
         this.styleEditorWrap.className = "ur-is-style-editor";
         this.styleEditorWrap.style.display = "none";
 
-        const mkSField = (lbl, ph) => {
+        const mkSField = (lbl, ph, extraBtn = null) => {
             const f = document.createElement("div"); f.className = "ur-is-field";
-            f.innerHTML = `<label><span>${lbl}</span></label>`;
-            const inp = document.createElement("input");
-            inp.className = "ur-is-input"; inp.placeholder = ph;
+            const l = document.createElement("label");
+            const s = document.createElement("span"); s.textContent = lbl;
+            l.appendChild(s);
+            if (extraBtn) l.appendChild(extraBtn);
+            const inp = document.createElement("textarea");
+            inp.className = "ur-is-textarea";
+            inp.style.minHeight = "40px";
+            inp.placeholder = ph;
             inp.dataset.urOwnNode = "1";
-            f.appendChild(inp);
+            try {
+                if (window.__urTagAutocomplete?.attach) {
+                    window.__urTagAutocomplete.attach(inp, null, true);
+                }
+            } catch {}
+            f.append(l, inp);
             return { f, inp };
         };
-        this.stPref = mkSField("Style Prefix (prepended automatically)", "masterpiece, best quality, newest, safe");
-        this.stSuff = mkSField("Style Suffix (optional)", "");
+
+        const btnPullTrigToPref = document.createElement("button");
+        btnPullTrigToPref.className = "ur-is-btn sm";
+        btnPullTrigToPref.style.padding = "1px 6px";
+        btnPullTrigToPref.textContent = "+ LoRA Triggers";
+        btnPullTrigToPref.title = "Extract trigger words from active Studio LoRAs and prepend them into this Style's Prefix";
+        btnPullTrigToPref.onclick = async () => {
+            const activeLoras = this.studioLoras.filter((l) => l.enabled !== false && l.name && l.name.trim());
+            if (!activeLoras.length) {
+                this._toast("Add a LoRA in Studio LoRAs first", true);
+                return;
+            }
+            const found = [];
+            for (const entry of activeLoras) {
+                try {
+                    const r = await api.fetchApi("/ultimate_refiner/inpaint_studio/lora_triggers", {
+                        method: "POST",
+                        headers: { "Content-Type": "application/json" },
+                        body: JSON.stringify({ name: entry.name }),
+                    });
+                    const d = await r.json();
+                    if (Array.isArray(d.triggers)) found.push(...d.triggers);
+                } catch {}
+            }
+            if (found.length) {
+                this.stPref.inp.value = mergeTagSegments(this.stPref.inp.value, found.join(", "));
+                this.stPref.inp.dispatchEvent(new Event("input"));
+                this._toast(`Added LoRA triggers to Style Prefix: ${found.join(", ")}`);
+            } else {
+                this._toast("No trigger words found in active LoRA headers");
+            }
+        };
+
+        this.stPref = mkSField("Style Prefix (auto-prepended tags)", "masterpiece, best quality, newest, safe, my_style_trigger", btnPullTrigToPref);
+        this.stSuff = mkSField("Style Suffix (auto-appended tags)", "");
         this.stNeg = mkSField("Style Negative (merged automatically)", "worst quality, bad quality, blurry...");
 
         const onStyleEdit = () => {
@@ -1415,31 +1458,69 @@ class UltimateRefinerInpaintStudioModal {
         this.stSuff.inp.oninput = onStyleEdit;
         this.stNeg.inp.oninput = onStyleEdit;
 
+        // Bundled Style LoRAs option (saves your personal Style LoRA(s) inside the Style preset!)
+        const loraOptLbl = document.createElement("label");
+        loraOptLbl.style.cssText = "display:flex;align-items:center;gap:6px;font-size:11px;color:#c7d2fe;cursor:pointer;";
+        this.chkStyleBundleLoras = document.createElement("input");
+        this.chkStyleBundleLoras.type = "checkbox";
+        this.chkStyleBundleLoras.checked = true;
+        loraOptLbl.append(this.chkStyleBundleLoras, document.createTextNode("Save current Studio LoRAs inside this Style preset"));
+
+        this.styleLorasInfoEl = document.createElement("div");
+        this.styleLorasInfoEl.style.cssText = "font-size:10.5px;color:#94a3b8;line-height:1.3;";
+
         const stActRow = document.createElement("div");
         stActRow.className = "ur-is-row";
+
+        this.btnUpdateStyle = document.createElement("button");
+        this.btnUpdateStyle.className = "ur-is-btn sm success";
+        this.btnUpdateStyle.textContent = "💾 Update Style";
+        this.btnUpdateStyle.title = "Save edited tags and current Studio LoRAs back into this custom style";
+        this.btnUpdateStyle.onclick = () => {
+            const cur = this.customStyles.find((s) => s.id === this.activeStyleId);
+            if (!cur) return;
+            cur.prefix = this.stPref.inp.value.trim();
+            cur.suffix = this.stSuff.inp.value.trim();
+            cur.negative = this.stNeg.inp.value.trim();
+            if (this.chkStyleBundleLoras.checked) {
+                cur.loras = JSON.parse(JSON.stringify(this.studioLoras.filter((l) => l.name && l.name.trim())));
+            } else {
+                cur.loras = null;
+            }
+            savePrefs({ customStyles: this.customStyles });
+            this._syncStyleEditorFields();
+            this._toast(`Updated style "${cur.name}"${cur.loras ? ` (${cur.loras.length} LoRA${cur.loras.length === 1 ? "" : "s"})` : ""}`);
+        };
+
         const btnSaveStyle = document.createElement("button");
         btnSaveStyle.className = "ur-is-btn sm primary";
-        btnSaveStyle.textContent = "+ Save Custom Style";
+        btnSaveStyle.textContent = "+ Save As New";
+        btnSaveStyle.title = "Save these tags + current Studio LoRAs as a new reusable custom Style preset";
         btnSaveStyle.onclick = () => {
-            const name = prompt("Name for custom Inpaint Style:", "My Style");
+            const name = prompt("Name for custom Inpaint Style (e.g. My Personal Style):", "My Style");
             if (!name || !name.trim()) return;
             const id = `custom_${Date.now().toString(36)}`;
+            const bundledLoras = this.chkStyleBundleLoras.checked
+                ? JSON.parse(JSON.stringify(this.studioLoras.filter((l) => l.name && l.name.trim())))
+                : null;
             this.customStyles.push({
                 id,
                 name: name.trim(),
                 prefix: this.stPref.inp.value.trim(),
                 suffix: this.stSuff.inp.value.trim(),
                 negative: this.stNeg.inp.value.trim(),
+                loras: bundledLoras,
                 builtin: false,
             });
             this.activeStyleId = id;
             savePrefs({ customStyles: this.customStyles, activeStyleId: id });
             this._populateStyleDropdown();
-            this._toast(`Saved style "${name.trim()}"`);
+            this._toast(`Saved style "${name.trim()}"${bundledLoras ? ` with ${bundledLoras.length} LoRA(s)` : ""}`);
         };
+
         this.btnDelStyle = document.createElement("button");
         this.btnDelStyle.className = "ur-is-btn sm danger";
-        this.btnDelStyle.textContent = "Delete Style";
+        this.btnDelStyle.textContent = "Delete";
         this.btnDelStyle.onclick = () => {
             const idx = this.customStyles.findIndex((s) => s.id === this.activeStyleId);
             if (idx < 0) return;
@@ -1449,8 +1530,8 @@ class UltimateRefinerInpaintStudioModal {
             this._populateStyleDropdown();
             this._toast(`Deleted style "${removed.name}"`);
         };
-        stActRow.append(btnSaveStyle, this.btnDelStyle);
-        this.styleEditorWrap.append(this.stPref.f, this.stSuff.f, this.stNeg.f, stActRow);
+        stActRow.append(this.btnUpdateStyle, btnSaveStyle, this.btnDelStyle);
+        this.styleEditorWrap.append(this.stPref.f, this.stSuff.f, this.stNeg.f, loraOptLbl, this.styleLorasInfoEl, stActRow);
         card.appendChild(this.styleEditorWrap);
 
         // Local Fix Prompt (starts CLEAN — never polluted by full scene prompt unless clicked!)
@@ -1514,13 +1595,38 @@ class UltimateRefinerInpaintStudioModal {
         this._syncStyleEditorFields();
     }
 
+    _applySelectedStyle(showToast = false) {
+        const st = this._getActiveStyle();
+        this._syncStyleEditorFields();
+        if (Array.isArray(st.loras)) {
+            this.studioLoras = JSON.parse(JSON.stringify(st.loras));
+            savePrefs({ studioLoras: this.studioLoras });
+            if (this.loraListEl) this._renderStudioLoras(false);
+            if (showToast) {
+                this._toast(`Loaded style "${st.name}" (+${st.loras.length} bundled LoRA${st.loras.length === 1 ? "" : "s"})`);
+            }
+        } else if (showToast) {
+            this._toast(`Selected style "${st.name}"`);
+        }
+    }
+
     _syncStyleEditorFields() {
         const st = this._getActiveStyle();
         this._styleOverrides = null;
         this.stPref.inp.value = st.prefix || "";
         this.stSuff.inp.value = st.suffix || "";
         this.stNeg.inp.value = st.negative || "";
+        this.btnUpdateStyle.style.display = st.builtin ? "none" : "inline-flex";
         this.btnDelStyle.style.display = st.builtin ? "none" : "inline-flex";
+        if (Array.isArray(st.loras) && st.loras.length > 0) {
+            const names = st.loras.map((l) => `${String(l.name).split(/[\\/]/).pop()} (${Number(l.strength_model).toFixed(2)})`).join(", ");
+            this.styleLorasInfoEl.innerHTML = `<span style="color:#4ade80;">Bundled LoRAs:</span> ${names}`;
+            this.chkStyleBundleLoras.checked = true;
+        } else {
+            this.styleLorasInfoEl.textContent = st.builtin
+                ? "Built-in style (leaves your Studio LoRAs untouched; click '+ Save As New' to bundle your Style LoRA)."
+                : "No LoRAs bundled in this custom style (check box above + click 'Update Style' to bundle current Studio LoRAs).";
+        }
         this._updateStyleSummary();
     }
 
@@ -1534,12 +1640,16 @@ class UltimateRefinerInpaintStudioModal {
     }
 
     _updateStyleSummary() {
+        const st = this._getActiveStyle();
         const { prefix, negative } = this._getEffectiveStyleStrings();
-        if (!prefix && !negative) {
+        const loraBadge = Array.isArray(st.loras) && st.loras.length > 0
+            ? ` · <span style="color:#4ade80;">${st.loras.length} Style LoRA${st.loras.length === 1 ? "" : "s"}</span>`
+            : "";
+        if (!prefix && !negative && !loraBadge) {
             this.styleSummaryEl.textContent = "Raw prompt mode (no auto-prepended style tags).";
         } else {
-            const pShort = prefix.length > 52 ? prefix.slice(0, 52) + "…" : (prefix || "none");
-            this.styleSummaryEl.innerHTML = `<span style="color:#a5b4fc;">Auto-prepend:</span> ${pShort}`;
+            const pShort = prefix.length > 48 ? prefix.slice(0, 48) + "…" : (prefix || "none");
+            this.styleSummaryEl.innerHTML = `<span style="color:#a5b4fc;">Prepend:</span> ${pShort}${loraBadge}`;
         }
     }
 
