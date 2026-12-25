@@ -48,6 +48,7 @@ from .patchers import (
 from .regional_engine import (
     _combine_prompt_parts,
     _compute_context_fingerprint,
+    _expand_cond_or_uncond,
     _extract_crossattn_tensor,
     _is_hooked_lora_pass,
     _pad_context_to_len,
@@ -512,6 +513,7 @@ def build_dit_regional_execution_plan(
                 height=eff_h,
                 active_regions=active_regions,
                 region_masks=composed_masks,
+                external_mask_indices=set(ext_masks_by_active.keys()),
             )
             hires_caption = build_moss_hires_global_caption(draft_dict) or base_pos_text
 
@@ -625,6 +627,7 @@ def build_dit_regional_execution_plan(
     region_hooks_list: List[Any] = []
     hooked_conds: List[List[Any]] = []
     hooked_masks: List[torch.Tensor] = []
+    hooked_start_steps: List[float] = []
     hooked_end_steps: List[float] = []
     hooked_fingerprints: List[Tuple[int, torch.Tensor]] = []
     has_any_custom_negative = False
@@ -682,6 +685,7 @@ def build_dit_regional_execution_plan(
                     _he[1]["ur_regional_hook"] = True
             hooked_conds.extend(hooked_entry)
             hooked_masks.append(composed_masks[active_i])
+            hooked_start_steps.append(r_start)
             hooked_end_steps.append(r_end)
             hooked_fingerprints.append(_compute_context_fingerprint(pos_tensor))
 
@@ -738,22 +742,43 @@ def build_dit_regional_execution_plan(
         hooked_union = torch.stack(hooked_masks, dim=0).max(dim=0).values.clamp(0.0, 1.0)
         base_w = float(max(0.0, min(1.0, studio_state.get("base_weight", 0.25))))
         comp_base_mask = ((1.0 - hooked_union) + hooked_union * base_w).clamp(0.0, 1.0)
+        min_hook_start = min(hooked_start_steps) if hooked_start_steps else 0.0
         max_hook_end = max(hooked_end_steps) if hooked_end_steps else 1.0
+
+        final_positive: List[List[Any]] = []
+        if min_hook_start > 1e-4:
+            final_positive.extend(
+                _attach_mask_and_hooks_to_cond_nd(
+                    primary_pos_cond,
+                    mask_2d=torch.ones_like(comp_base_mask),
+                    strength=1.0,
+                    start_step=0.0,
+                    end_step=min_hook_start,
+                    hooks=None,
+                    is_5d_latent=is_5d,
+                )
+            )
 
         base_during = _attach_mask_and_hooks_to_cond_nd(
             primary_pos_cond,
             mask_2d=comp_base_mask,
             strength=1.0,
-            start_step=0.0,
+            start_step=min_hook_start,
             end_step=max_hook_end,
             hooks=None,
             is_5d_latent=is_5d,
         )
-        final_positive = list(base_during)
+        final_positive.extend(base_during)
         final_positive.extend(hooked_conds)
         if max_hook_end < 0.999:
+            # Keep `primary_pos_cond` after hooked regions release if any non-hooked region stays active!
+            has_later_unhooked = any(
+                region_hooks_list[i] is None and float(active_regions[i].get("end_step", 0.80)) > max_hook_end + 1e-4
+                for i in range(len(active_regions))
+            )
+            after_cond = primary_pos_cond if has_later_unhooked else base_pos_cond
             base_after = _attach_mask_and_hooks_to_cond_nd(
-                base_pos_cond,
+                after_cond,
                 mask_2d=torch.ones_like(comp_base_mask),
                 strength=1.0,
                 start_step=max_hook_end,
@@ -824,7 +849,11 @@ def _merge_additive_masks(
     joint_bias: torch.Tensor,
     target_dtype: torch.dtype,
 ) -> torch.Tensor:
-    """Combines an optional model `attn_mask` (bool or float) with `joint_bias` `[B_or_1, 1, L, L]`."""
+    """
+    Combines an optional model `attn_mask` (bool or float) with `joint_bias` `[B_or_1, 1, L_q, L_k]`
+    while preserving `mask[..., pad_idx, pad_idx] = 0.0` on any all-masked square rows so softmax
+    never produces NaNs on padded tokens.
+    """
     jb = joint_bias.to(dtype=target_dtype)
     if existing_mask is None:
         return jb
@@ -838,7 +867,269 @@ def _merge_additive_masks(
     elif em_f.ndim == 3:
         em_f = em_f.unsqueeze(1)
     # Broadcast-safe addition (handles [B, 1, 1, L] or [B, 1, L, L])
-    return (em_f + jb).clamp(min=_MASK_BLOCK_VAL, max=0.0)
+    merged = (em_f + jb).clamp(min=_MASK_BLOCK_VAL, max=0.0)
+    # Preserve self-diagonal 0.0 on any all-blocked padded rows in square [..., L, L] masks
+    if merged.ndim == 4 and merged.shape[-2] == merged.shape[-1]:
+        row_all_blocked = merged.max(dim=-1).values <= (_MASK_BLOCK_VAL + 1.0)
+        if bool(row_all_blocked.any()):
+            merged = merged.clone()
+            L = merged.shape[-1]
+            diag_idx = torch.arange(L, device=merged.device)
+            # Zero out self-diagonal ONLY where the entire row was masked
+            diag_vals = merged[:, :, diag_idx, diag_idx]
+            merged[:, :, diag_idx, diag_idx] = torch.where(
+                row_all_blocked, torch.zeros_like(diag_vals), diag_vals
+            )
+    return merged
+
+
+def _unmasked_sdpa_with_lse(
+    q: torch.Tensor,
+    k: torch.Tensor,
+    v: torch.Tensor,
+) -> Tuple[torch.Tensor, torch.Tensor]:
+    """
+    Executes unmasked SDPA `[B, H, L, D]` and returns `(out [B, H, L, D], lse [B, H, L] float32)`
+    using hardware cuDNN / Flash / Efficient attention on CUDA, with an exact math fallback on CPU.
+    """
+    B, H, L, D = q.shape
+    if q.is_cuda:
+        q_c = q.contiguous()
+        k_c = k.contiguous()
+        v_c = v.contiguous()
+        # 1. cuDNN FlashAttention (fast on Ada/Blackwell Windows & Linux for fp16/bf16)
+        if q_c.dtype in (torch.float16, torch.bfloat16) and hasattr(
+            torch.ops.aten, "_scaled_dot_product_cudnn_attention"
+        ):
+            try:
+                res = torch.ops.aten._scaled_dot_product_cudnn_attention(
+                    q_c, k_c, v_c, None, True, 0.0, False
+                )
+                return res[0], res[1].squeeze(-1)[:, :, :L].float()
+            except Exception:
+                pass
+        # 2. FlashAttention-2 (Linux CUDA fp16/bf16)
+        if q_c.dtype in (torch.float16, torch.bfloat16) and hasattr(
+            torch.ops.aten, "_scaled_dot_product_flash_attention"
+        ):
+            try:
+                res = torch.ops.aten._scaled_dot_product_flash_attention(q_c, k_c, v_c, 0.0, False)
+                return res[0], res[1][:, :, :L].float()
+            except Exception:
+                pass
+        # 3. Memory-Efficient Cutlass/xFormers SDPA (supports fp16/bf16/fp32)
+        if hasattr(torch.ops.aten, "_scaled_dot_product_efficient_attention"):
+            try:
+                res = torch.ops.aten._scaled_dot_product_efficient_attention(
+                    q_c, k_c, v_c, None, True, 0.0, False
+                )
+                return res[0], res[1][:, :, :L].float()
+            except Exception:
+                pass
+
+    # Pure PyTorch exact math fallback (CPU or unsupported dtype)
+    scale = 1.0 / math.sqrt(float(D))
+    scores = torch.matmul(q.float(), k.float().transpose(-2, -1)) * scale
+    lse = torch.logsumexp(scores, dim=-1)
+    probs = torch.exp(scores - lse.unsqueeze(-1))
+    out = torch.matmul(probs, v.float()).to(dtype=q.dtype)
+    return out, lse
+
+
+def joint_regional_online_lse_attention(
+    q: torch.Tensor,
+    k: torch.Tensor,
+    v: torch.Tensor,
+    txt_len: int,
+    txt_row_bias: torch.Tensor,
+    img_txt_bias: torch.Tensor,
+) -> torch.Tensor:
+    """
+    Exact Online-LSE Split Fast Path for Joint-Attention DiTs when `anti_bleed_eff == 0`:
+    - `q, k, v`: `[B, H, L_txt + L_img, D]`
+    - `txt_row_bias`: `[B_or_1, 1, L_txt, L_txt + L_img]` (tiny top strip)
+    - `img_txt_bias`: `[B_or_1, 1, L_img, L_txt]` (tiny side strip)
+    Runs the large `L_img x L_img` image self-attention block UNMASKED through hardware
+    cuDNN/Flash/Efficient SDPA (ZERO `L_img x L_img` mask memory!) and merges with the tiny
+    `L_img x L_txt` cross-block via exact Log-Sum-Exp normalization.
+    """
+    B, H, L_tot, D = q.shape
+    l_t = int(txt_len)
+    l_i = L_tot - l_t
+    if l_t <= 0 or l_i <= 0:
+        return F.scaled_dot_product_attention(q, k, v)
+
+    # 1. Text queries -> all keys (tiny L_txt rows)
+    q_txt = q[:, :, :l_t, :]
+    out_txt = F.scaled_dot_product_attention(
+        q_txt, k, v, attn_mask=txt_row_bias.to(device=q.device, dtype=q.dtype)
+    )
+
+    # 2. Image queries -> Image keys (UNMASKED hardware Flash/cuDNN SDPA!)
+    q_img = q[:, :, l_t:, :]
+    k_img = k[:, :, l_t:, :]
+    v_img = v[:, :, l_t:, :]
+    out_ii, lse_ii = _unmasked_sdpa_with_lse(q_img, k_img, v_img)
+
+    # 3. Image queries -> Text keys (tiny L_img x L_txt strip)
+    k_txt = k[:, :, :l_t, :]
+    v_txt = v[:, :, :l_t, :]
+    scale = 1.0 / math.sqrt(float(D))
+    scores_it = torch.matmul(q_img.float(), k_txt.float().transpose(-2, -1)) * scale
+    scores_it = scores_it + img_txt_bias.to(device=q.device, dtype=torch.float32)
+    lse_it = torch.logsumexp(scores_it, dim=-1)
+    probs_it = torch.exp(scores_it - lse_it.unsqueeze(-1)).to(dtype=v_txt.dtype)
+    out_it = torch.matmul(probs_it, v_txt)
+
+    # 4. Exact online-softmax LSE merge
+    lse_max = torch.maximum(lse_ii, lse_it)
+    w_ii = torch.exp(lse_ii - lse_max).unsqueeze(-1)
+    w_it = torch.exp(lse_it - lse_max).unsqueeze(-1)
+    out_img = ((w_ii * out_ii.float() + w_it * out_it.float()) / (w_ii + w_it).clamp_min(1e-8)).to(
+        dtype=q.dtype
+    )
+    return torch.cat([out_txt, out_img], dim=2)
+
+
+def _build_joint_split_biases(
+    token_spans: List[Tuple[int, int]],
+    total_txt_len: int,
+    eff_txt_len: int,
+    base_alpha: torch.Tensor,
+    reg_alphas: torch.Tensor,
+    txt_padding_mask: Optional[torch.Tensor] = None,
+    ref_img_tokens: int = 0,
+    extra_img_pad: int = 0,
+    dtype: torch.dtype = torch.float32,
+) -> Tuple[torch.Tensor, torch.Tensor]:
+    """
+    Builds ONLY the two tiny strips needed by `joint_regional_online_lse_attention`
+    (`txt_row_bias [1, 1, eff_txt_len, L_tot]` and `img_txt_bias [1, 1, L_img_all, eff_txt_len]`),
+    completely avoiding allocation of the huge `L_img x L_img` matrix!
+    """
+    device = base_alpha.device
+    l_t = int(eff_txt_len)
+    l_main = int(base_alpha.shape[0])
+    l_ref = max(0, int(ref_img_tokens))
+    l_ipad = max(0, int(extra_img_pad))
+    l_img_all = l_ref + l_main + l_ipad
+    l_tot = l_t + l_img_all
+
+    txt_rows = torch.full((l_t, l_tot), _MASK_BLOCK_VAL, device=device, dtype=torch.float32)
+    img_txt = torch.full((l_img_all, l_t), _MASK_BLOCK_VAL, device=device, dtype=torch.float32)
+
+    # 1. Text -> Text: block-diagonal per prompt segment
+    for s_lo, s_hi in token_spans:
+        if s_hi > s_lo:
+            txt_rows[s_lo:s_hi, s_lo:s_hi] = 0.0
+
+    # Extra Z-Image text padding tokens `[total_txt_len : eff_txt_len]`
+    if l_t > total_txt_len:
+        pad_range = torch.arange(total_txt_len, l_t, device=device)
+        txt_rows[pad_range, pad_range] = 0.0
+
+    # Reference image tokens (if present) attend freely to Global/Base text
+    if l_ref > 0 and len(token_spans) >= 1:
+        b_lo, b_hi = token_spans[0]
+        if b_hi > b_lo:
+            img_txt[:l_ref, b_lo:b_hi] = 0.0
+            txt_rows[b_lo:b_hi, l_t : l_t + l_ref] = 0.0
+
+    img_main_lo = l_ref
+    img_main_hi = l_ref + l_main
+    tot_main_lo = l_t + img_main_lo
+    tot_main_hi = l_t + img_main_hi
+
+    if len(token_spans) >= 1:
+        b_lo, b_hi = token_spans[0]
+        if b_hi > b_lo:
+            w_b = base_alpha.clamp(0.0, 1.0)
+            b_log = torch.where(
+                w_b > 1e-4,
+                torch.log(w_b.clamp(min=1e-4)).clamp(min=-12.0, max=0.0),
+                torch.full_like(w_b, _MASK_BLOCK_VAL),
+            )
+            img_txt[img_main_lo:img_main_hi, b_lo:b_hi] = b_log.unsqueeze(1)
+            txt_rows[b_lo:b_hi, tot_main_lo:tot_main_hi] = 0.0
+
+    num_reg_spans = min(len(token_spans) - 1, int(reg_alphas.shape[0]))
+    for r_i in range(num_reg_spans):
+        r_lo, r_hi = token_spans[r_i + 1]
+        if r_hi <= r_lo:
+            continue
+        w_r = reg_alphas[r_i].clamp(0.0, 1.0)
+        r_log = torch.where(
+            w_r > 1e-4,
+            torch.log(w_r.clamp(min=1e-4)).clamp(min=-12.0, max=0.0),
+            torch.full_like(w_r, _MASK_BLOCK_VAL),
+        )
+        img_txt[img_main_lo:img_main_hi, r_lo:r_hi] = r_log.unsqueeze(1)
+        if float(w_r.max().item()) > 1e-4:
+            ti_bias = torch.where(
+                w_r > 0.03,
+                torch.log(w_r.clamp(min=0.03)).clamp(min=-6.0, max=0.0),
+                torch.full_like(w_r, _MASK_BLOCK_VAL),
+            )
+            txt_rows[r_lo:r_hi, tot_main_lo:tot_main_hi] = ti_bias.unsqueeze(0)
+
+    # Extra Z-Image image padding tokens `[img_main_hi : l_img_all]` attend cleanly to base text
+    if l_ipad > 0 and len(token_spans) >= 1:
+        b_lo, b_hi = token_spans[0]
+        if b_hi > b_lo:
+            img_txt[img_main_hi:, b_lo:b_hi] = 0.0
+
+    if txt_padding_mask is not None:
+        pad_vec = txt_padding_mask.reshape(-1)[:total_txt_len].to(device=device)
+        is_pad = pad_vec <= 0.5
+        if bool(is_pad.any()):
+            pad_idx = torch.nonzero(is_pad, as_tuple=False).squeeze(-1)
+            txt_rows[:, pad_idx] = _MASK_BLOCK_VAL
+            img_txt[:, pad_idx] = _MASK_BLOCK_VAL
+            txt_rows[pad_idx, pad_idx] = 0.0
+
+    return (
+        txt_rows.to(dtype=dtype).unsqueeze(0).unsqueeze(0),
+        img_txt.to(dtype=dtype).unsqueeze(0).unsqueeze(0),
+    )
+
+
+def _is_full_canvas_bg_region(reg: Dict[str, Any]) -> bool:
+    if reg.get("cutout", False):
+        return False
+    name_low = str(reg.get("name") or "").strip().lower()
+    rect = reg.get("rect") if isinstance(reg.get("rect"), dict) else {}
+    area = float(rect.get("w", 0.0)) * float(rect.get("h", 0.0))
+    if reg.get("shape", "rect") == "rect" and area >= 0.85:
+        return True
+    if name_low in ("background", "bg", "base background") and area >= 0.70:
+        return True
+    return False
+
+
+def _resolve_dit_patch_grid(dm, x_in: torch.Tensor) -> Tuple[int, int, int]:
+    """Resolves `(h_p, w_p, t_frames)` safely for 4D/5D DiTs with int or tuple `patch_size`/`patch_spatial`."""
+    raw_ps = getattr(dm, "patch_spatial", None)
+    if raw_ps is None:
+        raw_ps = getattr(dm, "patch_size", 2)
+    if isinstance(raw_ps, (tuple, list)):
+        if len(raw_ps) >= 3:
+            p_t = max(1, int(raw_ps[0]))
+            p_h, p_w = max(1, int(raw_ps[1])), max(1, int(raw_ps[2]))
+        elif len(raw_ps) == 2:
+            p_t = max(1, int(getattr(dm, "patch_temporal", 1) or 1))
+            p_h, p_w = max(1, int(raw_ps[0])), max(1, int(raw_ps[1]))
+        else:
+            p_t = max(1, int(getattr(dm, "patch_temporal", 1) or 1))
+            p_h = p_w = max(1, int(raw_ps[0])) if raw_ps else 2
+    else:
+        p_t = max(1, int(getattr(dm, "patch_temporal", 1) or 1))
+        p_h = p_w = max(1, int(raw_ps or 2))
+
+    h_lat, w_lat = int(x_in.shape[-2]), int(x_in.shape[-1])
+    h_p = int(math.ceil(h_lat / float(p_h)))
+    w_p = int(math.ceil(w_lat / float(p_w)))
+    t_frames = int(math.ceil(int(x_in.shape[-3]) / float(p_t))) if x_in.ndim == 5 else 1
+    return h_p, w_p, t_frames
 
 
 def apply_dit_regional_attention_patch(
@@ -873,8 +1164,14 @@ def apply_dit_regional_attention_patch(
 
     base_weight = float(studio_state.get("base_weight", 0.25))
     smooth_release_width = float(studio_state.get("smooth_release_width", 0.12))
-    anti_bleed_strength = float(studio_state.get("anti_bleed_strength", 0.30))
-    anti_bleed_end = float(studio_state.get("anti_bleed_end", 0.45))
+    anti_bleed_strength = float(studio_state.get("anti_bleed_strength", 0.0))
+    anti_bleed_end = float(studio_state.get("anti_bleed_end", 0.35))
+
+    non_bg_indices = {i for i, r in enumerate(active_regions) if not _is_full_canvas_bg_region(r)}
+    if len(non_bg_indices) >= 2:
+        ab_eligible_indices = non_bg_indices
+    else:
+        ab_eligible_indices = set(range(len(active_regions))) if len(non_bg_indices) == 0 else set()
 
     s_max, s_min = _get_model_sigma_bounds(m, is_flow_matching=True)
 
@@ -973,12 +1270,8 @@ def apply_dit_regional_attention_patch(
             if not blocks:
                 return executor(*args, **kwargs)
 
-            # Determine spatial patch grid `(H_p, W_p)` from input tensor & patch_spatial
-            p_sp = int(getattr(dm, "patch_spatial", getattr(dm, "patch_size", 2)))
-            h_lat, w_lat = int(x_in.shape[-2]), int(x_in.shape[-1])
-            h_p = int(math.ceil(h_lat / float(max(1, p_sp))))
-            w_p = int(math.ceil(w_lat / float(max(1, p_sp))))
-            t_frames = int(x_in.shape[-3]) if x_in.ndim == 5 else 1
+            # Determine spatial patch grid `(H_p, W_p, T_p)` safely for 4D/5D DiTs (int or tuple patch_size)
+            h_p, w_p, t_frames = _resolve_dit_patch_grid(dm, x_in)
 
             cond_or_uncond = to.get("cond_or_uncond", None)
             resized_masks = _get_resized_masks(h_p, w_p, x_in.device)  # [K, h_p*w_p]
@@ -991,10 +1284,11 @@ def apply_dit_regional_attention_patch(
             base_fp = tracks_info["base_fp"]
             hooked_fps = tracks_info["hooked_fps"]
 
-            # Precompute step anti-bleed gate
+            # Precompute step anti-bleed gate (excluding full-canvas background regions)
+            active_ab_indices = [i for i in active_indices if i in ab_eligible_indices]
             ab_base_gate = (
                 evaluate_region_gate(t_prog, 0.0, anti_bleed_end, smooth_release_width)
-                if (anti_bleed_strength > 1e-4 and len(active_indices) >= 2 and (h_p * w_p * t_frames) <= 4608)
+                if (anti_bleed_strength > 1e-4 and len(active_ab_indices) >= 2 and (h_p * w_p * t_frames) <= 4608)
                 else 0.0
             )
             if t_prog < 0.05:
@@ -1004,6 +1298,106 @@ def apply_dit_regional_attention_patch(
 
             saved_forwards: List[Tuple[Any, Any]] = []
             n_blocks = max(1, len(blocks))
+
+            def _build_per_batch_coupling(B_in: int, context_in: torch.Tensor):
+                cur_flags = _expand_cond_or_uncond(cond_or_uncond, B_in)
+                per_batch = []
+                any_coupled = False
+                all_ctx_tracks = []
+                max_len = int(context_in.shape[1])
+
+                for b in range(B_in):
+                    flag = cur_flags[b]
+                    base_c = context_in[b : b + 1]
+                    base_len = int(base_c.shape[1])
+                    if flag == 0:
+                        if hooked_fps and _is_hooked_lora_pass(context_in[b], base_fp, hooked_fps):
+                            s_idx = len(all_ctx_tracks)
+                            all_ctx_tracks.append(base_c)
+                            per_batch.append({"coupled": False, "base_idx": s_idx, "base_len": base_len})
+                            continue
+                        any_coupled = True
+                        s_idx = len(all_ctx_tracks)
+                        all_ctx_tracks.append(base_c)
+                        r_entries = []
+                        for r_i in active_indices:
+                            rt = pos_dev[r_i].to(device=context_in.device, dtype=context_in.dtype)
+                            r_len = int(rt.shape[1])
+                            if r_len > max_len:
+                                max_len = r_len
+                            t_idx = len(all_ctx_tracks)
+                            all_ctx_tracks.append(rt)
+                            r_entries.append((r_i, t_idx, r_len))
+                        per_batch.append({
+                            "coupled": True,
+                            "is_neg": False,
+                            "base_idx": s_idx,
+                            "base_len": base_len,
+                            "reg_tracks": r_entries,
+                        })
+                    elif flag == 1 and has_any_custom_neg:
+                        neg_act = [r_i for r_i in active_indices if neg_dev[r_i] is not None]
+                        if not neg_act:
+                            s_idx = len(all_ctx_tracks)
+                            all_ctx_tracks.append(base_c)
+                            per_batch.append({"coupled": False, "base_idx": s_idx, "base_len": base_len})
+                            continue
+                        any_coupled = True
+                        s_idx = len(all_ctx_tracks)
+                        all_ctx_tracks.append(base_c)
+                        r_entries = []
+                        for r_i in neg_act:
+                            rt = neg_dev[r_i].to(device=context_in.device, dtype=context_in.dtype)
+                            r_len = int(rt.shape[1])
+                            if r_len > max_len:
+                                max_len = r_len
+                            t_idx = len(all_ctx_tracks)
+                            all_ctx_tracks.append(rt)
+                            r_entries.append((r_i, t_idx, r_len))
+                        per_batch.append({
+                            "coupled": True,
+                            "is_neg": True,
+                            "base_idx": s_idx,
+                            "base_len": base_len,
+                            "reg_tracks": r_entries,
+                        })
+                    else:
+                        s_idx = len(all_ctx_tracks)
+                        all_ctx_tracks.append(base_c)
+                        per_batch.append({"coupled": False, "base_idx": s_idx, "base_len": base_len})
+                return any_coupled, per_batch, all_ctx_tracks, max_len
+
+            def _blend_spatial_outputs(B_in: int, L_q: int, dev: torch.device, per_batch: list, track_outs: Dict[int, torch.Tensor]) -> torch.Tensor:
+                if h_p * w_p == L_q:
+                    cur_masks = resized_masks
+                elif t_frames > 1 and h_p * w_p * t_frames == L_q:
+                    cur_masks = resized_masks.repeat(1, t_frames)
+                else:
+                    cur_h, cur_w = infer_spatial_hw(L_q // max(1, t_frames), [B_in, 1, h_p, w_p])
+                    cur_masks = _get_resized_masks(cur_h, cur_w, dev)
+                    if t_frames > 1 and cur_masks.shape[1] * t_frames == L_q:
+                        cur_masks = cur_masks.repeat(1, t_frames)
+
+                final_list: List[torch.Tensor] = []
+                for b, spec in enumerate(per_batch):
+                    base_o = track_outs[spec["base_idx"]]
+                    if not spec["coupled"]:
+                        final_list.append(base_o)
+                        continue
+                    r_entries = spec["reg_tracks"]
+                    r_ids = [e[0] for e in r_entries]
+                    sub_m = cur_masks[r_ids]
+                    sub_w = reg_weights_dev[r_ids]
+                    sub_g = torch.tensor([gates[i] for i in r_ids], device=dev, dtype=torch.float32)
+                    eff_bw = max(0.35, base_weight) if spec.get("is_neg", False) else base_weight
+                    b_alpha, r_alphas = compute_normalized_attention_weights(
+                        sub_m, sub_w, sub_g, base_weight=eff_bw
+                    )
+                    acc = base_o * b_alpha.to(base_o.dtype).unsqueeze(-1)
+                    for li, (_, t_idx, _) in enumerate(r_entries):
+                        acc = acc + track_outs[t_idx] * r_alphas[li].to(base_o.dtype).unsqueeze(-1)
+                    final_list.append(acc)
+                return torch.stack(final_list, dim=0)
 
             try:
                 for blk_idx, blk in enumerate(blocks):
@@ -1017,94 +1411,21 @@ def apply_dit_regional_attention_patch(
                                     return orig_fn(x_q, context, rope_emb=rope_emb, transformer_options=transformer_options)
 
                                 B, L_q, _ = x_q.shape
-                                cur_flags = (
-                                    list(cond_or_uncond)
-                                    if (cond_or_uncond and len(cond_or_uncond) == B)
-                                    else [0] * B
-                                )
-
-                                # Build per-batch coupling specs
-                                per_batch = []
-                                any_coupled = False
-                                all_ctx_tracks = []
-                                max_len = int(context.shape[1])
-
-                                for b in range(B):
-                                    flag = cur_flags[b]
-                                    base_c = context[b : b + 1]
-                                    base_len = int(base_c.shape[1])
-                                    if flag == 0:
-                                        if hooked_fps and _is_hooked_lora_pass(context[b], base_fp, hooked_fps):
-                                            s_idx = len(all_ctx_tracks)
-                                            all_ctx_tracks.append(base_c)
-                                            per_batch.append({"coupled": False, "base_idx": s_idx, "base_len": base_len})
-                                            continue
-                                        any_coupled = True
-                                        s_idx = len(all_ctx_tracks)
-                                        all_ctx_tracks.append(base_c)
-                                        r_entries = []
-                                        for r_i in active_indices:
-                                            rt = pos_dev[r_i].to(device=context.device, dtype=context.dtype)
-                                            r_len = int(rt.shape[1])
-                                            if r_len > max_len:
-                                                max_len = r_len
-                                            t_idx = len(all_ctx_tracks)
-                                            all_ctx_tracks.append(rt)
-                                            r_entries.append((r_i, t_idx, r_len))
-                                        per_batch.append({
-                                            "coupled": True,
-                                            "is_neg": False,
-                                            "base_idx": s_idx,
-                                            "base_len": base_len,
-                                            "reg_tracks": r_entries,
-                                        })
-                                    elif flag == 1 and has_any_custom_neg:
-                                        neg_act = [r_i for r_i in active_indices if neg_dev[r_i] is not None]
-                                        if not neg_act:
-                                            s_idx = len(all_ctx_tracks)
-                                            all_ctx_tracks.append(base_c)
-                                            per_batch.append({"coupled": False, "base_idx": s_idx, "base_len": base_len})
-                                            continue
-                                        any_coupled = True
-                                        s_idx = len(all_ctx_tracks)
-                                        all_ctx_tracks.append(base_c)
-                                        r_entries = []
-                                        for r_i in neg_act:
-                                            rt = neg_dev[r_i].to(device=context.device, dtype=context.dtype)
-                                            r_len = int(rt.shape[1])
-                                            if r_len > max_len:
-                                                max_len = r_len
-                                            t_idx = len(all_ctx_tracks)
-                                            all_ctx_tracks.append(rt)
-                                            r_entries.append((r_i, t_idx, r_len))
-                                        per_batch.append({
-                                            "coupled": True,
-                                            "is_neg": True,
-                                            "base_idx": s_idx,
-                                            "base_len": base_len,
-                                            "reg_tracks": r_entries,
-                                        })
-                                    else:
-                                        s_idx = len(all_ctx_tracks)
-                                        all_ctx_tracks.append(base_c)
-                                        per_batch.append({"coupled": False, "base_idx": s_idx, "base_len": base_len})
-
+                                any_coupled, per_batch, all_ctx_tracks, max_len = _build_per_batch_coupling(B, context)
                                 if not any_coupled:
                                     return orig_fn(x_q, context, rope_emb=rope_emb, transformer_options=transformer_options)
 
-                                # Single-Q projection + batched KV projection through real LoRA-aware layers!
                                 n_heads = int(attn_mod.n_heads)
                                 head_dim = int(attn_mod.head_dim)
                                 q_proj_out = attn_mod.q_proj(x_q).view(B, L_q, n_heads, head_dim)
                                 q_normed = attn_mod.q_norm(q_proj_out)  # [B, L_q, H, D]
 
                                 padded = [_pad_context_to_len(t, max_len) for t in all_ctx_tracks]
-                                stacked_ctx = torch.cat(padded, dim=0)  # [N_t, max_len, C_ctx]
+                                stacked_ctx = torch.cat(padded, dim=0)
                                 n_t = stacked_ctx.shape[0]
                                 k_all = attn_mod.k_norm(attn_mod.k_proj(stacked_ctx).view(n_t, max_len, n_heads, head_dim))
                                 v_all = attn_mod.v_norm(attn_mod.v_proj(stacked_ctx).view(n_t, max_len, n_heads, head_dim))
 
-                                # Group SDPA calls by exact token length so padding never leaks into softmax
                                 jobs_by_len: Dict[int, List[Tuple[int, int]]] = {}
                                 for b, spec in enumerate(per_batch):
                                     jobs_by_len.setdefault(spec["base_len"], []).append((b, spec["base_idx"]))
@@ -1116,43 +1437,14 @@ def apply_dit_regional_attention_patch(
                                 for tok_len, pairs in jobs_by_len.items():
                                     b_ids = [p[0] for p in pairs]
                                     t_ids = [p[1] for p in pairs]
-                                    q_g = q_normed[b_ids]                  # [G, L_q, H, D]
-                                    k_g = k_all[t_ids, :tok_len, :, :]     # [G, tok_len, H, D]
-                                    v_g = v_all[t_ids, :tok_len, :, :]     # [G, tok_len, H, D]
+                                    q_g = q_normed[b_ids]
+                                    k_g = k_all[t_ids, :tok_len, :, :]
+                                    v_g = v_all[t_ids, :tok_len, :, :]
                                     res_g = attn_mod.attn_op(q_g, k_g, v_g, transformer_options=transformer_options)
                                     for idx_g, (_, t_idx) in enumerate(pairs):
-                                        track_outs[t_idx] = res_g[idx_g]   # [L_q, H*D]
+                                        track_outs[t_idx] = res_g[idx_g]
 
-                                # Spatial blending on `(h_p, w_p)` (repeat across T if temporal)
-                                if h_p * w_p == L_q:
-                                    cur_masks = resized_masks
-                                else:
-                                    cur_h, cur_w = infer_spatial_hw(L_q // max(1, t_frames), [B, 1, h_p, w_p])
-                                    cur_masks = _get_resized_masks(cur_h, cur_w, x_q.device)
-                                    if t_frames > 1 and cur_masks.shape[1] * t_frames == L_q:
-                                        cur_masks = cur_masks.repeat(1, t_frames)
-
-                                final_list: List[torch.Tensor] = []
-                                for b, spec in enumerate(per_batch):
-                                    base_o = track_outs[spec["base_idx"]]
-                                    if not spec["coupled"]:
-                                        final_list.append(base_o)
-                                        continue
-                                    r_entries = spec["reg_tracks"]
-                                    r_ids = [e[0] for e in r_entries]
-                                    sub_m = cur_masks[r_ids]
-                                    sub_w = reg_weights_dev[r_ids]
-                                    sub_g = torch.tensor([gates[i] for i in r_ids], device=x_q.device, dtype=torch.float32)
-                                    eff_bw = max(0.35, base_weight) if spec.get("is_neg", False) else base_weight
-                                    b_alpha, r_alphas = compute_normalized_attention_weights(
-                                        sub_m, sub_w, sub_g, base_weight=eff_bw
-                                    )
-                                    acc = base_o * b_alpha.to(base_o.dtype).unsqueeze(-1)
-                                    for li, (_, t_idx, _) in enumerate(r_entries):
-                                        acc = acc + track_outs[t_idx] * r_alphas[li].to(base_o.dtype).unsqueeze(-1)
-                                    final_list.append(acc)
-
-                                combined = torch.stack(final_list, dim=0)
+                                combined = _blend_spatial_outputs(B, L_q, x_q.device, per_batch, track_outs)
                                 return attn_mod.output_dropout(attn_mod.output_proj(combined))
 
                             return _wrapped_ca
@@ -1160,7 +1452,57 @@ def apply_dit_regional_attention_patch(
                         ca.forward = _make_predict2_ca_fwd(ca, orig_ca_fwd)
                         saved_forwards.append((ca, orig_ca_fwd))
 
-                    # Optional early-step anti-bleed on `blk.self_attn`
+                    elif ca is not None and hasattr(ca, "q") and hasattr(ca, "k") and hasattr(ca, "v") and hasattr(ca, "o"):
+                        # Wan 2.1 / 2.2 Cross-Attention (`q/k/v/norm_q/norm_k/o`, `num_heads`)
+                        orig_ca_fwd = ca.forward
+
+                        def _make_wan_ca_fwd(attn_mod, orig_fn):
+                            def _wrapped_wan_ca(x_q, context=None, transformer_options={}, **ca_kw):
+                                if context is None:
+                                    return orig_fn(x_q, context, transformer_options=transformer_options, **ca_kw)
+
+                                B, L_q, _ = x_q.shape
+                                any_coupled, per_batch, all_ctx_tracks, max_len = _build_per_batch_coupling(B, context)
+                                if not any_coupled:
+                                    return orig_fn(x_q, context, transformer_options=transformer_options, **ca_kw)
+
+                                n_heads = int(getattr(attn_mod, "num_heads", getattr(attn_mod, "n_heads", 8)))
+                                q_raw = attn_mod.q(x_q)
+                                q_normed = attn_mod.norm_q(q_raw) if hasattr(attn_mod, "norm_q") else q_raw
+
+                                padded = [_pad_context_to_len(t, max_len) for t in all_ctx_tracks]
+                                stacked_ctx = torch.cat(padded, dim=0)
+                                k_raw = attn_mod.k(stacked_ctx)
+                                k_all = attn_mod.norm_k(k_raw) if hasattr(attn_mod, "norm_k") else k_raw
+                                v_all = attn_mod.v(stacked_ctx)
+
+                                jobs_by_len: Dict[int, List[Tuple[int, int]]] = {}
+                                for b, spec in enumerate(per_batch):
+                                    jobs_by_len.setdefault(spec["base_len"], []).append((b, spec["base_idx"]))
+                                    if spec["coupled"]:
+                                        for _, t_idx, r_len in spec["reg_tracks"]:
+                                            jobs_by_len.setdefault(r_len, []).append((b, t_idx))
+
+                                track_outs: Dict[int, torch.Tensor] = {}
+                                for tok_len, pairs in jobs_by_len.items():
+                                    b_ids = [p[0] for p in pairs]
+                                    t_ids = [p[1] for p in pairs]
+                                    q_g = q_normed[b_ids]
+                                    k_g = k_all[t_ids, :tok_len, :]
+                                    v_g = v_all[t_ids, :tok_len, :]
+                                    res_g = _run_attention(q_g, k_g, v_g, n_heads, extra_options=transformer_options)
+                                    for idx_g, (_, t_idx) in enumerate(pairs):
+                                        track_outs[t_idx] = res_g[idx_g]
+
+                                combined = _blend_spatial_outputs(B, L_q, x_q.device, per_batch, track_outs)
+                                return attn_mod.o(combined)
+
+                            return _wrapped_wan_ca
+
+                        ca.forward = _make_wan_ca_fwd(ca, orig_ca_fwd)
+                        saved_forwards.append((ca, orig_ca_fwd))
+
+                    # Optional early-step SYMMETRIC anti-bleed on `blk.self_attn` (cond + uncond symmetric!)
                     sa = getattr(blk, "self_attn", None)
                     if ab_base_gate > 1e-4 and sa is not None and hasattr(sa, "compute_qkv"):
                         depth_frac = blk_idx / float(max(1, n_blocks - 1))
@@ -1179,14 +1521,6 @@ def apply_dit_regional_attention_patch(
                                     B, S, _ = x_q.shape
                                     if S > 4608 or context is not None:
                                         return orig_fn(x_q, context, rope_emb=rope_emb, transformer_options=transformer_options)
-                                    cur_flags = (
-                                        list(cond_or_uncond)
-                                        if (cond_or_uncond and len(cond_or_uncond) == B)
-                                        else [0] * B
-                                    )
-                                    cond_ids = [b for b, f in enumerate(cur_flags) if f == 0]
-                                    if not cond_ids:
-                                        return orig_fn(x_q, context, rope_emb=rope_emb, transformer_options=transformer_options)
 
                                     # Compute QKV using real module (preserves attn1_patch / RoPE / QK-Norm!)
                                     q, k, v = attn_mod.compute_qkv(
@@ -1198,36 +1532,25 @@ def apply_dit_regional_attention_patch(
                                     if bias_mat is None:
                                         if len(ab_bias_cache) > 12:
                                             ab_bias_cache.clear()
-                                        sub_m = resized_masks[active_indices]
+                                        sub_m = resized_masks[active_ab_indices]
                                         if t_frames > 1 and sub_m.shape[1] * t_frames == S:
                                             sub_m = sub_m.repeat(1, t_frames)
                                         sub_g = torch.tensor(
-                                            [gates[i] for i in active_indices], device=q.device, dtype=torch.float32
+                                            [gates[i] for i in active_ab_indices], device=q.device, dtype=torch.float32
                                         ).unsqueeze(1)
                                         R = (sub_m * sub_g).clamp(0.0, 1.0)
                                         R = R / R.sum(dim=0, keepdim=True).clamp(min=1.0)
                                         cov = R.sum(dim=0)
                                         cross = (torch.outer(cov, cov) - (R.t() @ R)).clamp(0.0, 1.0)
-                                        bias_mat = (-cur_eff_ab * 10.0 * cross).to(dtype=q.dtype).unsqueeze(0).unsqueeze(0)
+                                        # Gentle symmetric dampening on BOTH cond & uncond prevents CFG asymmetry!
+                                        bias_mat = (-cur_eff_ab * 3.0 * cross).to(dtype=q.dtype).unsqueeze(0).unsqueeze(0)
                                         ab_bias_cache[c_key] = bias_mat
 
                                     q_h = q.transpose(1, 2)  # [B, H, S, D]
                                     k_h = k.transpose(1, 2)
                                     v_h = v.transpose(1, 2)
-                                    uncond_ids = [b for b, f in enumerate(cur_flags) if f != 0]
-                                    if not uncond_ids:
-                                        attn_out = F.scaled_dot_product_attention(q_h, k_h, v_h, attn_mask=bias_mat)
-                                        res = attn_out.transpose(1, 2).reshape(B, S, -1)
-                                    else:
-                                        res = torch.empty((B, S, q.shape[2] * q.shape[3]), device=q.device, dtype=q.dtype)
-                                        c_out = F.scaled_dot_product_attention(
-                                            q_h[cond_ids], k_h[cond_ids], v_h[cond_ids], attn_mask=bias_mat
-                                        )
-                                        res[cond_ids] = c_out.transpose(1, 2).reshape(len(cond_ids), S, -1)
-                                        u_out = attn_mod.attn_op(
-                                            q[uncond_ids], k[uncond_ids], v[uncond_ids], transformer_options=transformer_options
-                                        )
-                                        res[uncond_ids] = u_out
+                                    attn_out = F.scaled_dot_product_attention(q_h, k_h, v_h, attn_mask=bias_mat)
+                                    res = attn_out.transpose(1, 2).reshape(B, S, -1)
                                     return attn_mod.output_dropout(attn_mod.output_proj(res))
 
                                 return _wrapped_sa
@@ -1248,60 +1571,209 @@ def apply_dit_regional_attention_patch(
     token_spans: List[Tuple[int, int]] = plan["joint_token_spans"]
     total_txt_len: int = int(plan["joint_total_txt_len"])
     joint_pad_mask_cpu: Optional[torch.Tensor] = plan["joint_pad_mask"]
-    joint_bias_cache: Dict[Tuple[int, int, int, int, str, str], torch.Tensor] = {}
-    txt_seg_mask_cache: Dict[Tuple[str, str], torch.Tensor] = {}
+    # 1-slot cache (clears previous step's large mask tensor immediately as step advances!)
+    joint_bias_cache: Dict[Tuple[Any, ...], torch.Tensor] = {}
+    joint_split_cache: Dict[Tuple[Any, ...], Tuple[torch.Tensor, torch.Tensor]] = {}
+    txt_seg_mask_cache: Dict[Tuple[Any, ...], torch.Tensor] = {}
 
-    def _get_txt_segment_mask(device: torch.device, dtype: torch.dtype) -> torch.Tensor:
-        key = (str(device), str(dtype))
+    def _get_txt_segment_mask(device: torch.device, dtype: torch.dtype, eff_txt_len: int = 0) -> torch.Tensor:
+        l_t = max(total_txt_len, int(eff_txt_len))
+        key = (l_t, str(device), str(dtype))
         cached = txt_seg_mask_cache.get(key)
         if cached is not None:
             return cached
-        m_txt = torch.full((total_txt_len, total_txt_len), _MASK_BLOCK_VAL, device=device, dtype=torch.float32)
+        m_txt = torch.full((l_t, l_t), _MASK_BLOCK_VAL, device=device, dtype=torch.float32)
         for s_lo, s_hi in token_spans:
             if s_hi > s_lo:
                 m_txt[s_lo:s_hi, s_lo:s_hi] = 0.0
+        if l_t > total_txt_len:
+            pad_r = torch.arange(total_txt_len, l_t, device=device)
+            m_txt[pad_r, pad_r] = 0.0
+        if joint_pad_mask_cpu is not None:
+            pad_vec = joint_pad_mask_cpu.reshape(-1)[:total_txt_len].to(device=device)
+            is_pad = pad_vec <= 0.5
+            if bool(is_pad.any()):
+                pad_idx = torch.nonzero(is_pad, as_tuple=False).squeeze(-1)
+                m_txt[:, pad_idx] = _MASK_BLOCK_VAL
+                m_txt[pad_idx, pad_idx] = 0.0
         out = m_txt.to(dtype=dtype).unsqueeze(0).unsqueeze(0)
+        if len(txt_seg_mask_cache) > 4:
+            txt_seg_mask_cache.clear()
         txt_seg_mask_cache[key] = out
         return out
 
+    def _get_post_release_1d_mask(
+        l_total: int,
+        eff_txt_len: int,
+        device: torch.device,
+        dtype: torch.dtype,
+    ) -> torch.Tensor:
+        """Compact O(L) `[1, 1, 1, L_total]` key mask once all regions have smoothly released."""
+        key = ("1d_release", int(l_total), int(eff_txt_len), str(device), str(dtype))
+        cached = joint_bias_cache.get(key)
+        if cached is not None:
+            return cached
+        joint_bias_cache.clear()
+        m1d = torch.zeros((1, 1, 1, int(l_total)), device=device, dtype=torch.float32)
+        # Block all region text spans [token_spans[1:]], keeping Base text + all Image tokens at 0.0
+        if len(token_spans) >= 1:
+            b_hi = token_spans[0][1]
+            if eff_txt_len > b_hi:
+                m1d[:, :, :, b_hi:eff_txt_len] = _MASK_BLOCK_VAL
+        if joint_pad_mask_cpu is not None:
+            pad_vec = joint_pad_mask_cpu.reshape(-1)[:total_txt_len].to(device=device)
+            is_pad = pad_vec <= 0.5
+            if bool(is_pad.any()):
+                m1d[:, :, :, torch.nonzero(is_pad, as_tuple=False).squeeze(-1)] = _MASK_BLOCK_VAL
+        out = m1d.to(dtype=dtype)
+        joint_bias_cache[key] = out
+        return out
+
     def _get_step_joint_bias(
-        l_img: int,
+        l_img_main: int,
         h_ref: int,
         w_ref: int,
         gates: List[float],
         eff_ab: float,
         device: torch.device,
         dtype: torch.dtype,
+        eff_txt_len: int = 0,
+        ref_img_tokens: int = 0,
+        extra_img_pad: int = 0,
     ) -> torch.Tensor:
-        gh, gw = infer_spatial_hw(l_img, [1, 1, h_ref, w_ref])
-        g_key = int(round(sum(gates) * 32.0))
+        l_t = max(total_txt_len, int(eff_txt_len))
+        l_ref = max(0, int(ref_img_tokens))
+        l_ipad = max(0, int(extra_img_pad))
+        l_tot = l_t + l_ref + l_img_main + l_ipad
+
+        # Compact 1D O(L) mask once all regions have released and anti-bleed is off on real-sized grids
+        if eff_ab <= 1e-4 and all(g <= 1e-4 for g in gates) and l_img_main >= 256 and l_ipad == 0:
+            return _get_post_release_1d_mask(l_tot, l_t, device, dtype)
+
+        gh, gw = infer_spatial_hw(l_img_main, [1, 1, h_ref, w_ref])
+        # Exact per-region gate tuple key (prevents sum-collision when one region ramps down & another up!)
+        g_key = tuple(round(float(g), 4) for g in gates)
         ab_key = int(round(eff_ab * 24.0))
-        key = (gh, gw, g_key, ab_key, str(device), str(dtype))
+        key = (gh, gw, l_t, l_ref, l_ipad, g_key, ab_key, str(device), str(dtype))
         cached = joint_bias_cache.get(key)
         if cached is not None:
             return cached
-        if len(joint_bias_cache) > 12:
-            joint_bias_cache.clear()
+        # 1-slot eviction so previous step's ~40 MB GPU tensor is freed immediately
+        joint_bias_cache.clear()
 
-        r_masks = _get_resized_masks(gh, gw, device)  # [K, l_img]
+        r_masks = _get_resized_masks(gh, gw, device)  # [K, l_img_main]
         r_weights = region_weights_cpu.to(device=device, dtype=torch.float32)
         r_gates = torch.tensor(gates, device=device, dtype=torch.float32)
         b_alpha, r_alphas = compute_normalized_attention_weights(
             r_masks, r_weights, r_gates, base_weight=base_weight
         )
-        jb = build_joint_regional_attention_bias(
+        # Filter anti-bleed strictly to foreground non-BG regions
+        ab_masks = r_masks[sorted(ab_eligible_indices)] if (eff_ab > 1e-4 and len(ab_eligible_indices) >= 2) else r_masks[:0]
+        ab_gates = [gates[i] for i in sorted(ab_eligible_indices)] if (eff_ab > 1e-4 and len(ab_eligible_indices) >= 2) else []
+
+        jb_core = build_joint_regional_attention_bias(
             token_spans=token_spans,
             total_txt_len=total_txt_len,
             base_alpha=b_alpha,
             reg_alphas=r_alphas,
-            active_region_masks=r_masks,
-            active_gates=gates,
-            anti_bleed_eff=eff_ab,
+            active_region_masks=ab_masks,
+            active_gates=ab_gates,
+            anti_bleed_eff=eff_ab if len(ab_eligible_indices) >= 2 else 0.0,
             txt_padding_mask=joint_pad_mask_cpu,
             dtype=dtype,
         )
-        joint_bias_cache[key] = jb
-        return jb
+        if l_t == total_txt_len and l_ref == 0 and l_ipad == 0:
+            joint_bias_cache[key] = jb_core
+            return jb_core
+
+        # Embed core `[total_txt_len + l_img_main]` into padded `[l_t + l_ref + l_img_main + l_ipad]`
+        full = torch.full((1, 1, l_tot, l_tot), _MASK_BLOCK_VAL, device=device, dtype=dtype)
+        c2 = jb_core[0, 0]
+        full[0, 0, :total_txt_len, :total_txt_len] = c2[:total_txt_len, :total_txt_len]
+        m_lo = l_t + l_ref
+        m_hi = m_lo + l_img_main
+        full[0, 0, :total_txt_len, m_lo:m_hi] = c2[:total_txt_len, total_txt_len:]
+        full[0, 0, m_lo:m_hi, :total_txt_len] = c2[total_txt_len:, :total_txt_len]
+        full[0, 0, m_lo:m_hi, m_lo:m_hi] = c2[total_txt_len:, total_txt_len:]
+        # Reference image tokens attend cleanly to base text + all image tokens
+        if l_ref > 0:
+            b_lo, b_hi = token_spans[0]
+            full[0, 0, l_t:m_lo, b_lo:b_hi] = 0.0
+            full[0, 0, b_lo:b_hi, l_t:m_lo] = 0.0
+            full[0, 0, l_t:m_lo, l_t:m_hi] = 0.0
+            full[0, 0, m_lo:m_hi, l_t:m_lo] = 0.0
+        # Keep self-diagonal 0.0 on any Z-Image text/image padding tokens
+        if l_t > total_txt_len:
+            pr = torch.arange(total_txt_len, l_t, device=device)
+            full[0, 0, pr, pr] = 0.0
+        if l_ipad > 0:
+            ir = torch.arange(m_hi, l_tot, device=device)
+            full[0, 0, ir, ir] = 0.0
+        joint_bias_cache[key] = full
+        return full
+
+    def _get_step_split_biases(
+        l_img_main: int,
+        h_ref: int,
+        w_ref: int,
+        gates: List[float],
+        device: torch.device,
+        dtype: torch.dtype,
+        eff_txt_len: int = 0,
+        ref_img_tokens: int = 0,
+        extra_img_pad: int = 0,
+    ) -> Tuple[torch.Tensor, torch.Tensor]:
+        l_t = max(total_txt_len, int(eff_txt_len))
+        gh, gw = infer_spatial_hw(l_img_main, [1, 1, h_ref, w_ref])
+        g_key = tuple(round(float(g), 4) for g in gates)
+        key = (gh, gw, l_t, int(ref_img_tokens), int(extra_img_pad), g_key, str(device), str(dtype))
+        cached = joint_split_cache.get(key)
+        if cached is not None:
+            return cached
+        joint_split_cache.clear()
+        r_masks = _get_resized_masks(gh, gw, device)
+        r_weights = region_weights_cpu.to(device=device, dtype=torch.float32)
+        r_gates = torch.tensor(gates, device=device, dtype=torch.float32)
+        b_alpha, r_alphas = compute_normalized_attention_weights(
+            r_masks, r_weights, r_gates, base_weight=base_weight
+        )
+        strips = _build_joint_split_biases(
+            token_spans=token_spans,
+            total_txt_len=total_txt_len,
+            eff_txt_len=l_t,
+            base_alpha=b_alpha,
+            reg_alphas=r_alphas,
+            txt_padding_mask=joint_pad_mask_cpu,
+            ref_img_tokens=ref_img_tokens,
+            extra_img_pad=extra_img_pad,
+            dtype=dtype,
+        )
+        joint_split_cache[key] = strips
+        return strips
+
+    def _reset_text_rope_slice(pe: torch.Tensor, eff_txt_len: int) -> torch.Tensor:
+        """Resets text RoPE frequencies for Region 1..K back to Base segment 0's starting positions."""
+        if not isinstance(pe, torch.Tensor) or len(token_spans) < 2:
+            return pe
+        b_lo, b_hi = token_spans[0]
+        base_len = b_hi - b_lo
+        if base_len <= 0:
+            return pe
+        # Support [B, H_or_1, L, ...] (dim 2) or [B, L, ...] (dim 1)
+        seq_dim = 2 if (pe.ndim >= 4 and pe.shape[2] >= eff_txt_len) else (1 if (pe.ndim >= 2 and pe.shape[1] >= eff_txt_len) else -1)
+        if seq_dim < 0:
+            return pe
+        pe_out = pe.clone()
+        for r_lo, r_hi in token_spans[1:]:
+            seg_len = r_hi - r_lo
+            if seg_len <= 0:
+                continue
+            copy_len = min(seg_len, base_len)
+            if seq_dim == 2:
+                pe_out[:, :, r_lo : r_lo + copy_len] = pe[:, :, b_lo : b_lo + copy_len]
+            else:
+                pe_out[:, r_lo : r_lo + copy_len] = pe[:, b_lo : b_lo + copy_len]
+        return pe_out
 
     def _build_batch_joint_mask(
         batch_size: int,
@@ -1314,29 +1786,62 @@ def apply_dit_regional_attention_patch(
         eff_ab: float,
         device: torch.device,
         dtype: torch.dtype,
+        eff_txt_len: int = 0,
+        ref_img_tokens: int = 0,
+        extra_img_pad: int = 0,
+        step_mask_cache: Optional[Dict[Tuple[Any, ...], torch.Tensor]] = None,
     ) -> Optional[torch.Tensor]:
-        l_img = l_total - total_txt_len
-        if l_img <= 0:
+        l_t = max(total_txt_len, int(eff_txt_len))
+        l_ref = max(0, int(ref_img_tokens))
+        l_ipad = max(0, int(extra_img_pad))
+        l_img_main = l_total - l_t - l_ref - l_ipad
+        if l_img_main <= 0:
             return existing_mask
-        cur_flags = (
-            list(cond_or_uncond)
-            if (cond_or_uncond and len(cond_or_uncond) == batch_size)
-            else [0] * batch_size
-        )
+        cur_flags = _expand_cond_or_uncond(cond_or_uncond, batch_size)
         if not any(f == 0 for f in cur_flags):
             return existing_mask
 
-        jb_single = _get_step_joint_bias(l_img, h_ref, w_ref, gates, eff_ab, device, dtype)  # [1, 1, L, L]
-        if all(f == 0 for f in cur_flags):
-            return _merge_additive_masks(existing_mask, jb_single, dtype)
+        m_key = (
+            id(existing_mask) if existing_mask is not None else 0,
+            batch_size,
+            l_total,
+            l_t,
+            l_ref,
+            l_ipad,
+            tuple(cur_flags),
+            str(device),
+            str(dtype),
+        )
+        if step_mask_cache is not None and m_key in step_mask_cache:
+            cached_em, cached_merged = step_mask_cache[m_key]
+            if cached_em is existing_mask:
+                return cached_merged
 
-        # Mixed cond/uncond batch with identical token count: apply regional mask strictly to cond items!
-        per_b = []
-        zeros_m = torch.zeros_like(jb_single)
-        for f in cur_flags:
-            per_b.append(jb_single if f == 0 else zeros_m)
-        jb_batch = torch.cat(per_b, dim=0)  # [B, 1, L, L]
-        return _merge_additive_masks(existing_mask, jb_batch, dtype)
+        jb_single = _get_step_joint_bias(
+            l_img_main,
+            h_ref,
+            w_ref,
+            gates,
+            eff_ab,
+            device,
+            dtype,
+            eff_txt_len=l_t,
+            ref_img_tokens=l_ref,
+            extra_img_pad=l_ipad,
+        )  # [1, 1, L_q, L_k]
+        if all(f == 0 for f in cur_flags):
+            merged = _merge_additive_masks(existing_mask, jb_single, dtype)
+        else:
+            per_b = []
+            zeros_m = torch.zeros_like(jb_single)
+            for f in cur_flags:
+                per_b.append(jb_single if f == 0 else zeros_m)
+            jb_batch = torch.cat(per_b, dim=0)  # [B, 1, L_q, L_k]
+            merged = _merge_additive_masks(existing_mask, jb_batch, dtype)
+
+        if step_mask_cache is not None:
+            step_mask_cache[m_key] = (existing_mask, merged)
+        return merged
 
     m_ref = weakref.ref(m)
 
@@ -1369,19 +1874,92 @@ def apply_dit_regional_attention_patch(
         h_ref, w_ref = int(x_in.shape[-2]), int(x_in.shape[-1])
         cond_or_uncond = to.get("cond_or_uncond", None)
 
+        # Account for Lumina 2 / Z-Image `pad_tokens_multiple` and `reference_image_num_tokens`
+        pad_mult = int(getattr(dm, "pad_tokens_multiple", 0) or 0)
+        eff_txt_len = total_txt_len + ((-total_txt_len) % pad_mult) if pad_mult > 1 else total_txt_len
+        h_p_step, w_p_step, t_f_step = _resolve_dit_patch_grid(dm, x_in)
+        raw_img_tokens = h_p_step * w_p_step * t_f_step
+        extra_img_pad = ((-raw_img_tokens) % pad_mult) if (backend_kind == "joint_lumina" and pad_mult > 1) else 0
+        ref_img_tokens = int(to.get("reference_image_num_tokens", 0) or 0)
+
+        active_ab_count = sum(1 for i, g in enumerate(gates) if g > 1e-4 and i in ab_eligible_indices)
         ab_gate = (
             evaluate_region_gate(t_prog, 0.0, anti_bleed_end, smooth_release_width)
-            if (anti_bleed_strength > 1e-4 and sum(1 for g in gates if g > 1e-4) >= 2)
+            if (anti_bleed_strength > 1e-4 and active_ab_count >= 2)
             else 0.0
         )
         ab_warmup = 0.0 if t_prog < 0.05 else min(1.0, (t_prog - 0.05) / 0.06)
         eff_ab = anti_bleed_strength * ab_gate * ab_warmup
 
+        # Step-scoped caches shared across all 20-60 blocks in this forward pass!
+        step_mask_cache: Dict[Tuple[Any, ...], torch.Tensor] = {}
+        step_rope_cache: Dict[int, torch.Tensor] = {}
+
         handles = []
         saved_forwards: List[Tuple[Any, Any]] = []
-        injected_patch_list: Optional[Tuple[list, Any]] = None
+        injected_patches: List[Tuple[list, Any]] = []
+        prev_attn_override = to.get("optimized_attention_override", None)
+        installed_lse_override = False
+        all_released = all(g <= 1e-4 for g in gates)
 
         try:
+            # Fast Online-LSE split override when anti_bleed_eff == 0 and active on real-sized images
+            if (
+                eff_ab <= 1e-4
+                and not all_released
+                and prev_attn_override is None
+                and raw_img_tokens >= 256
+                and backend_kind in ("joint_flux", "joint_krea2", "joint_lumina")
+            ):
+                def _lse_attn_override(orig_func, *a, **kw):
+                    # Signature: (q, k, v, heads, mask=None, ..., skip_reshape=False)
+                    if len(a) >= 4 and isinstance(a[0], torch.Tensor):
+                        q_t, k_t, v_t, heads_t = a[0], a[1], a[2], a[3]
+                        mask_arg = a[4] if len(a) >= 5 else kw.get("mask", None)
+                        skip_r = bool(kw.get("skip_reshape", False))
+                        l_seq = int(q_t.shape[2] if skip_r else q_t.shape[1])
+                        ref_n = int(to.get("reference_image_num_tokens", ref_img_tokens) or 0)
+                        l_main = l_seq - eff_txt_len - ref_n - extra_img_pad
+                        if mask_arg is None and l_main == raw_img_tokens:
+                            B_t = int(q_t.shape[0])
+                            c_flags = _expand_cond_or_uncond(to.get("cond_or_uncond", cond_or_uncond), B_t)
+                            if any(f == 0 for f in c_flags):
+                                txt_rows, img_txt = _get_step_split_biases(
+                                    l_main,
+                                    h_ref,
+                                    w_ref,
+                                    gates,
+                                    q_t.device,
+                                    q_t.dtype,
+                                    eff_txt_len=eff_txt_len,
+                                    ref_img_tokens=ref_n,
+                                    extra_img_pad=extra_img_pad,
+                                )
+                                if not skip_r:
+                                    dh = q_t.shape[2] // int(heads_t)
+                                    qh = q_t.view(B_t, l_seq, int(heads_t), dh).transpose(1, 2)
+                                    kh = k_t.view(B_t, l_seq, int(heads_t), dh).transpose(1, 2)
+                                    vh = v_t.view(B_t, l_seq, int(heads_t), dh).transpose(1, 2)
+                                else:
+                                    qh, kh, vh = q_t, k_t, v_t
+                                if all(f == 0 for f in c_flags):
+                                    out_h = joint_regional_online_lse_attention(qh, kh, vh, eff_txt_len, txt_rows, img_txt)
+                                else:
+                                    out_h = torch.empty_like(qh)
+                                    cond_idx = [i for i, f in enumerate(c_flags) if f == 0]
+                                    unc_idx = [i for i, f in enumerate(c_flags) if f != 0]
+                                    if cond_idx:
+                                        out_h[cond_idx] = joint_regional_online_lse_attention(
+                                            qh[cond_idx], kh[cond_idx], vh[cond_idx], eff_txt_len, txt_rows, img_txt
+                                        )
+                                    if unc_idx:
+                                        out_h[unc_idx] = F.scaled_dot_product_attention(qh[unc_idx], kh[unc_idx], vh[unc_idx])
+                                return out_h.transpose(1, 2).reshape(B_t, l_seq, -1)
+                    return orig_func(*a, **kw)
+
+                to["optimized_attention_override"] = _lse_attn_override
+                installed_lse_override = True
+
             # A. Krea 2: isolate `TextFusionTransformer` across segments + inject mask via `attn1_patch`
             if backend_kind == "joint_krea2" and hasattr(dm, "txtfusion"):
                 def _krea_txtfusion_pre_hook(mod, m_args, m_kwargs):
@@ -1396,7 +1974,9 @@ def apply_dit_regional_attention_patch(
             # B. Flux / Flux 2 / Krea 2: inject continuous additive mask via `transformer_options["patches"]["attn1_patch"]`
             if backend_kind in ("joint_flux", "joint_krea2"):
                 def _joint_attn1_patch(q, k, v, pe=None, attn_mask=None, extra_options={}):
-                    # q is [B, H, L_total, D]
+                    # When online-LSE override is handling unmasked attention, skip building dense 2D mask!
+                    if installed_lse_override and attn_mask is None:
+                        return {"q": q, "k": k, "v": v, "pe": pe, "attn_mask": None}
                     l_tot = int(q.shape[2])
                     img_slice = extra_options.get("img_slice", None)
                     if img_slice is not None and int(img_slice[0]) != total_txt_len:
@@ -1412,13 +1992,14 @@ def apply_dit_regional_attention_patch(
                         eff_ab=eff_ab,
                         device=q.device,
                         dtype=q.dtype,
+                        step_mask_cache=step_mask_cache,
                     )
                     return {"q": q, "k": k, "v": v, "pe": pe, "attn_mask": new_mask}
 
                 patches = to.setdefault("patches", {})
                 a1_list = patches.setdefault("attn1_patch", [])
                 a1_list.append(_joint_attn1_patch)
-                injected_patch_list = (a1_list, _joint_attn1_patch)
+                injected_patches.append((a1_list, _joint_attn1_patch))
 
             # C. Ideogram 4: inject continuous additive mask into every `layer.attention` via `forward_pre_hook`
             elif backend_kind == "joint_ideogram4" and hasattr(dm, "layers"):
@@ -1428,7 +2009,6 @@ def apply_dit_regional_attention_patch(
                         continue
 
                     def _ideo_attn_pre_hook(mod, m_args):
-                        # Ideogram4Attention.forward(self, x, attn_mask, freqs_cis, transformer_options={})
                         if len(m_args) < 2 or not isinstance(m_args[0], torch.Tensor):
                             return m_args
                         x_seq = m_args[0]
@@ -1445,13 +2025,44 @@ def apply_dit_regional_attention_patch(
                             eff_ab=eff_ab,
                             device=x_seq.device,
                             dtype=x_seq.dtype,
+                            step_mask_cache=step_mask_cache,
                         )
                         return (m_args[0], new_mask, *m_args[2:])
 
                     handles.append(attn_mod.register_forward_pre_hook(_ideo_attn_pre_hook))
 
-            # D. Qwen-Image: wrap `blk.attn.forward` (since upstream `attn1_patch` ignores returned `attn_mask`)
+            # D. Qwen-Image: reset per-region RoPE `txt_ids` + wrap `blk.attn.forward` (online-LSE fast path + free QKV)
             elif backend_kind == "joint_qwen" and hasattr(dm, "transformer_blocks"):
+                def _qwen_post_input_rope_reset(args_d):
+                    txt_ids = args_d.get("txt_ids", None)
+                    if (
+                        isinstance(txt_ids, torch.Tensor)
+                        and txt_ids.ndim >= 2
+                        and int(txt_ids.shape[1]) == total_txt_len
+                        and len(token_spans) >= 2
+                    ):
+                        b_lo, b_hi = token_spans[0]
+                        txt_start = int(txt_ids[0, b_lo, 0].item()) if txt_ids.ndim == 3 else int(txt_ids[0, b_lo].item())
+                        new_ids = txt_ids.clone()
+                        for r_lo, r_hi in token_spans[1:]:
+                            seg_l = r_hi - r_lo
+                            if seg_l <= 0:
+                                continue
+                            ramp = torch.arange(txt_start, txt_start + seg_l, device=txt_ids.device, dtype=txt_ids.dtype)
+                            if txt_ids.ndim == 3:
+                                new_ids[:, r_lo:r_hi, :] = ramp.view(1, seg_l, 1).expand(txt_ids.shape[0], seg_l, txt_ids.shape[2])
+                            else:
+                                new_ids[:, r_lo:r_hi] = ramp.view(1, seg_l).expand(txt_ids.shape[0], seg_l)
+                        out_d = dict(args_d)
+                        out_d["txt_ids"] = new_ids
+                        return out_d
+                    return args_d
+
+                patches = to.setdefault("patches", {})
+                pi_list = patches.setdefault("post_input", [])
+                pi_list.append(_qwen_post_input_rope_reset)
+                injected_patches.append((pi_list, _qwen_post_input_rope_reset))
+
                 for blk in dm.transformer_blocks:
                     attn_mod = getattr(blk, "attn", None)
                     if attn_mod is None or not hasattr(attn_mod, "to_q"):
@@ -1491,6 +2102,8 @@ def apply_dit_regional_attention_patch(
                             jq = torch.cat([txt_q, img_q], dim=2)
                             jk = torch.cat([txt_k, img_k], dim=2)
                             jv = torch.cat([txt_v, img_v], dim=2)
+                            # Free Qwen QKV split intermediates immediately to trim activation VRAM!
+                            del img_q, img_k, img_v, txt_q, txt_k, txt_v
 
                             base_mask = None
                             if encoder_hidden_states_mask is not None:
@@ -1507,24 +2120,64 @@ def apply_dit_regional_attention_patch(
                                     image_rotary_emb = out.get("pe", image_rotary_emb)
                                     base_mask = out.get("attn_mask", base_mask)
 
-                            joint_mask = _build_batch_joint_mask(
-                                batch_size=bs,
-                                l_total=seq_txt + seq_img,
-                                cond_or_uncond=transformer_options.get("cond_or_uncond", cond_or_uncond),
-                                existing_mask=base_mask,
-                                h_ref=h_ref,
-                                w_ref=w_ref,
-                                gates=gates,
-                                eff_ab=eff_ab,
-                                device=jq.device,
-                                dtype=jq.dtype,
-                            )
-
                             jq = apply_rope1(jq, image_rotary_emb)
                             jk = apply_rope1(jk, image_rotary_emb)
-                            j_out = optimized_attention_masked(
-                                jq, jk, jv, am.heads, joint_mask, transformer_options=transformer_options, skip_reshape=True
+
+                            ref_n = int(transformer_options.get("reference_image_num_tokens", ref_img_tokens) or 0)
+                            l_main = seq_img - ref_n
+                            c_flags = _expand_cond_or_uncond(transformer_options.get("cond_or_uncond", cond_or_uncond), bs)
+                            use_online_lse = (
+                                eff_ab <= 1e-4
+                                and not all_released
+                                and base_mask is None
+                                and l_main > 0
+                                and any(f == 0 for f in c_flags)
                             )
+                            if use_online_lse:
+                                txt_rows, img_txt = _get_step_split_biases(
+                                    l_main,
+                                    h_ref,
+                                    w_ref,
+                                    gates,
+                                    jq.device,
+                                    jq.dtype,
+                                    eff_txt_len=seq_txt,
+                                    ref_img_tokens=ref_n,
+                                )
+                                if all(f == 0 for f in c_flags):
+                                    j_out_h = joint_regional_online_lse_attention(jq, jk, jv, seq_txt, txt_rows, img_txt)
+                                else:
+                                    j_out_h = torch.empty_like(jq)
+                                    c_ids = [i for i, f in enumerate(c_flags) if f == 0]
+                                    u_ids = [i for i, f in enumerate(c_flags) if f != 0]
+                                    if c_ids:
+                                        j_out_h[c_ids] = joint_regional_online_lse_attention(
+                                            jq[c_ids], jk[c_ids], jv[c_ids], seq_txt, txt_rows, img_txt
+                                        )
+                                    if u_ids:
+                                        j_out_h[u_ids] = F.scaled_dot_product_attention(jq[u_ids], jk[u_ids], jv[u_ids])
+                                j_out = j_out_h.transpose(1, 2).reshape(bs, seq_txt + seq_img, -1)
+                            else:
+                                joint_mask = _build_batch_joint_mask(
+                                    batch_size=bs,
+                                    l_total=seq_txt + seq_img,
+                                    cond_or_uncond=transformer_options.get("cond_or_uncond", cond_or_uncond),
+                                    existing_mask=base_mask,
+                                    h_ref=h_ref,
+                                    w_ref=w_ref,
+                                    gates=gates,
+                                    eff_ab=eff_ab,
+                                    device=jq.device,
+                                    dtype=jq.dtype,
+                                    eff_txt_len=seq_txt,
+                                    ref_img_tokens=ref_n,
+                                    step_mask_cache=step_mask_cache,
+                                )
+                                j_out = optimized_attention_masked(
+                                    jq, jk, jv, am.heads, joint_mask, transformer_options=transformer_options, skip_reshape=True
+                                )
+                            del jq, jk, jv
+
                             txt_out = am.to_add_out(j_out[:, :seq_txt, :])
                             img_out = am.to_out[1](am.to_out[0](j_out[:, seq_txt:, :]))
                             return img_out, txt_out
@@ -1534,8 +2187,37 @@ def apply_dit_regional_attention_patch(
                     attn_mod.forward = _make_qwen_attn_fwd(attn_mod, orig_q_fwd)
                     saved_forwards.append((attn_mod, orig_q_fwd))
 
-            # E. Lumina 2 / NextDiT: inject continuous additive mask into `layer.attention` via `forward_pre_hook`
+            # E. Lumina 2 / Z-Image / NextDiT: isolate `context_refiner` + reset text RoPE + `pad_tokens_multiple` / ref tokens
             elif backend_kind == "joint_lumina" and hasattr(dm, "layers"):
+                ctx_refiner = getattr(dm, "context_refiner", None)
+                if ctx_refiner is not None:
+                    for cr_layer in ctx_refiner:
+                        cr_attn = getattr(cr_layer, "attention", cr_layer)
+
+                        def _lumina_ctx_refiner_pre_hook(mod, m_args):
+                            # JointTransformerBlock / JointAttention: (x, x_mask, freqs_cis, ...)
+                            if len(m_args) < 3 or not isinstance(m_args[0], torch.Tensor):
+                                return m_args
+                            x_c = m_args[0]
+                            l_c = int(x_c.shape[1])
+                            if l_c < total_txt_len:
+                                return m_args
+                            seg_m = _get_txt_segment_mask(x_c.device, x_c.dtype, eff_txt_len=l_c)
+                            new_m = _merge_additive_masks(m_args[1], seg_m, x_c.dtype)
+                            fc = m_args[2]
+                            if isinstance(fc, torch.Tensor):
+                                fc_key = (id(fc), l_c)
+                                cached_fc = step_rope_cache.get(fc_key)
+                                if cached_fc is not None and cached_fc[0] is fc:
+                                    fc_reset = cached_fc[1]
+                                else:
+                                    fc_reset = _reset_text_rope_slice(fc, l_c)
+                                    step_rope_cache[fc_key] = (fc, fc_reset)
+                                return (m_args[0], new_m, fc_reset, *m_args[3:])
+                            return (m_args[0], new_m, *m_args[2:])
+
+                        handles.append(cr_attn.register_forward_pre_hook(_lumina_ctx_refiner_pre_hook))
+
                 for layer in dm.layers:
                     attn_mod = getattr(layer, "attention", None)
                     if attn_mod is None:
@@ -1543,11 +2225,28 @@ def apply_dit_regional_attention_patch(
 
                     def _lumina_pre_hook(mod, m_args):
                         # JointAttention.forward(self, x, x_mask, freqs_cis, transformer_options={})
-                        if len(m_args) < 2 or not isinstance(m_args[0], torch.Tensor):
+                        if len(m_args) < 3 or not isinstance(m_args[0], torch.Tensor):
                             return m_args
                         x_seq = m_args[0]
-                        if int(x_seq.shape[1]) <= total_txt_len:
+                        if int(x_seq.shape[1]) <= eff_txt_len:
                             return m_args
+                        fc = m_args[2]
+                        if isinstance(fc, torch.Tensor):
+                            fc_key = (id(fc), eff_txt_len)
+                            cached_fc = step_rope_cache.get(fc_key)
+                            if cached_fc is not None and cached_fc[0] is fc:
+                                fc_reset = cached_fc[1]
+                            else:
+                                fc_reset = _reset_text_rope_slice(fc, eff_txt_len)
+                                step_rope_cache[fc_key] = (fc, fc_reset)
+                            fc_out = fc_reset
+                        else:
+                            fc_out = fc
+
+                        if installed_lse_override and m_args[1] is None:
+                            return (m_args[0], None, fc_out, *m_args[3:])
+
+                        cur_ref_n = int(to.get("reference_image_num_tokens", ref_img_tokens) or 0)
                         new_mask = _build_batch_joint_mask(
                             batch_size=int(x_seq.shape[0]),
                             l_total=int(x_seq.shape[1]),
@@ -1559,8 +2258,12 @@ def apply_dit_regional_attention_patch(
                             eff_ab=eff_ab,
                             device=x_seq.device,
                             dtype=x_seq.dtype,
+                            eff_txt_len=eff_txt_len,
+                            ref_img_tokens=cur_ref_n,
+                            extra_img_pad=extra_img_pad,
+                            step_mask_cache=step_mask_cache,
                         )
-                        return (m_args[0], new_mask, *m_args[2:])
+                        return (m_args[0], new_mask, fc_out, *m_args[3:])
 
                     handles.append(attn_mod.register_forward_pre_hook(_lumina_pre_hook))
 
@@ -1570,11 +2273,15 @@ def apply_dit_regional_attention_patch(
                 h.remove()
             for mod, orig_fn in saved_forwards:
                 mod.forward = orig_fn
-            if injected_patch_list is not None:
-                lst, fn = injected_patch_list
+            for lst, fn in injected_patches:
                 try:
                     lst.remove(fn)
                 except ValueError:
                     pass
+            if installed_lse_override:
+                if prev_attn_override is None:
+                    to.pop("optimized_attention_override", None)
+                else:
+                    to["optimized_attention_override"] = prev_attn_override
 
     return _attach_diffusion_model_wrapper(m, _joint_dit_wrapper)

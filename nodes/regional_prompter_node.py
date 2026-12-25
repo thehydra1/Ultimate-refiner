@@ -58,7 +58,16 @@ try:
     )
     from ..core.moss_layout import moss_draft_or_compiled_to_studio_state
     from ..core.regional_syntax import compose_region_masks, filter_active_regions
-    from .smart_loader_node import _list_folder_with_gguf, _load_clip_smart, _load_unet_smart
+    from .smart_loader_node import (
+        _get_cached_checkpoint,
+        _get_cached_clip,
+        _get_cached_unet,
+        _get_cached_vae,
+        _list_folder_with_gguf,
+        _load_clip_smart,
+        _load_unet_smart,
+        clear_smart_loader_caches,
+    )
 except ImportError:
     from core.regional_syntax import (
         ASPECT_RATIO_PRESETS,
@@ -84,7 +93,16 @@ except ImportError:
         resolve_dit_latent_spec,
     )
     from core.moss_layout import moss_draft_or_compiled_to_studio_state
-    from nodes.smart_loader_node import _list_folder_with_gguf, _load_clip_smart, _load_unet_smart
+    from nodes.smart_loader_node import (
+        _get_cached_checkpoint,
+        _get_cached_clip,
+        _get_cached_unet,
+        _get_cached_vae,
+        _list_folder_with_gguf,
+        _load_clip_smart,
+        _load_unet_smart,
+        clear_smart_loader_caches,
+    )
 
 CATEGORY_NAME = "Hydra's Refiner Nodes"
 
@@ -111,14 +129,31 @@ def _load_custom_presets() -> Dict[str, Any]:
 
 
 def _save_custom_presets(presets: Dict[str, Any]) -> None:
-    os.makedirs(os.path.dirname(_CUSTOM_PRESETS_PATH), exist_ok=True)
-    with open(_CUSTOM_PRESETS_PATH, "w", encoding="utf-8") as f:
-        json.dump(presets, f, indent=2)
+    import tempfile
+
+    parent = os.path.dirname(os.path.abspath(_CUSTOM_PRESETS_PATH))
+    os.makedirs(parent, exist_ok=True)
+    tmp_path = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w", encoding="utf-8", dir=parent, prefix=".regional_presets.", suffix=".tmp", delete=False
+        ) as f:
+            tmp_path = f.name
+            json.dump(presets, f, indent=2)
+        os.replace(tmp_path, _CUSTOM_PRESETS_PATH)
+        tmp_path = None
+    finally:
+        if tmp_path and os.path.exists(tmp_path):
+            try:
+                os.remove(tmp_path)
+            except OSError:
+                pass
 
 
 def _register_regional_api_routes() -> None:
     """Registers lightweight HTTP routes for saving/loading Studio custom layout presets."""
     try:
+        import asyncio
         from aiohttp import web
         from server import PromptServer
 
@@ -128,9 +163,10 @@ def _register_regional_api_routes() -> None:
 
         @server_inst.routes.get("/ultimate_refiner/regional_presets")
         async def _get_regional_presets(request):
+            custom = await asyncio.to_thread(_load_custom_presets)
             return web.json_response({
                 "builtin": LAYOUT_TEMPLATES,
-                "custom": _load_custom_presets(),
+                "custom": custom,
             })
 
         @server_inst.routes.post("/ultimate_refiner/regional_presets")
@@ -145,48 +181,33 @@ def _register_regional_api_routes() -> None:
             if not name:
                 return web.json_response({"error": "Preset name is required"}, status=400)
 
-            custom = _load_custom_presets()
-            if action == "delete":
-                custom.pop(name, None)
-            else:
-                regions = body.get("regions")
-                if not isinstance(regions, list):
-                    return web.json_response({"error": "regions list is required"}, status=400)
-                custom[name] = regions
-            _save_custom_presets(custom)
-            return web.json_response({"ok": True, "custom": custom})
+            def _update_presets():
+                custom = _load_custom_presets()
+                if action == "delete":
+                    custom.pop(name, None)
+                else:
+                    regions = body.get("regions")
+                    if not isinstance(regions, list):
+                        return None
+                    custom[name] = regions
+                _save_custom_presets(custom)
+                return custom
+
+            updated = await asyncio.to_thread(_update_presets)
+            if updated is None:
+                return web.json_response({"error": "regions list is required"}, status=400)
+            return web.json_response({"ok": True, "custom": updated})
 
         @server_inst.routes.get("/ultimate_refiner/loras")
         async def _get_available_loras(request):
-            try:
-                import folder_paths
-                loras = sorted(folder_paths.get_filename_list("loras"))
-            except Exception:
-                loras = []
-            return web.json_response({"loras": loras})
+            def _list_loras():
+                try:
+                    import folder_paths
+                    return sorted(folder_paths.get_filename_list("loras"))
+                except Exception:
+                    return []
 
-        # Workaround for aiohttp web.static 404 bug when custom_nodes folder names contain spaces/apostrophes
-        # (e.g. "Ultimate Refiner" or "Hydra's Refiner Nodes"): serve our own example_workflows cleanly!
-        pack_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-        pack_name = os.path.basename(pack_root)
-        workflows_dir = os.path.realpath(os.path.join(pack_root, "example_workflows"))
-        if os.path.isdir(workflows_dir) and any(ch in pack_name for ch in (" ", "'")):
-            escaped = re.escape(pack_name)
-            escaped = escaped.replace(r"\ ", "(?:%20| )").replace(r"\'", "(?:%27|')").replace("'", "(?:%27|')")
-            route_pat = f"/workflow_templates/{{pack_name:{escaped}}}/{{filename}}"
-
-            @server_inst.routes.get(route_pat)
-            async def _serve_our_workflow_templates(request):
-                fname = request.match_info.get("filename", "")
-                if not fname or "/" in fname or "\\" in fname or ".." in fname:
-                    return web.Response(status=404)
-                ext = os.path.splitext(fname)[1].lower()
-                if ext not in (".json", ".jpg", ".jpeg", ".png", ".webp"):
-                    return web.Response(status=404)
-                target = os.path.realpath(os.path.join(workflows_dir, fname))
-                if not target.startswith(workflows_dir + os.sep) or not os.path.isfile(target):
-                    return web.Response(status=404)
-                return web.FileResponse(target)
+            return web.json_response({"loras": await asyncio.to_thread(_list_loras)})
 
         server_inst._ur_regional_routes_registered = True
     except Exception:
@@ -198,33 +219,12 @@ _register_regional_api_routes()
 
 
 # ---------------------------------------------------------------------------
-# Cached Built-In Checkpoint & VAE Loaders (0.00s reuse across prompt edits)
+# Unified Cached Checkpoint, UNET, CLIP & VAE Loaders (Shared with Smart Loader)
 # ---------------------------------------------------------------------------
 
-_CKPT_CACHE: Dict[str, Any] = {"name": None, "model": None, "clip": None, "vae": None}
-_VAE_CACHE: Dict[str, Any] = {"name": None, "vae": None}
-
-
 def clear_regional_loader_caches() -> None:
-    _CKPT_CACHE.update({"name": None, "model": None, "clip": None, "vae": None})
-    _VAE_CACHE.update({"name": None, "vae": None})
-    try:
-        _DIT_UNET_CACHE.update({"key": None, "model": None})
-        _DIT_CLIP_CACHE.update({"key": None, "clip": None})
-    except NameError:
-        pass
-
-
-try:
-    from .smart_loader_node import register_unload_cleanup_callback as _register_unload_cleanup_callback
-except ImportError:
-    try:
-        from nodes.smart_loader_node import register_unload_cleanup_callback as _register_unload_cleanup_callback
-    except ImportError:
-        _register_unload_cleanup_callback = None
-
-if _register_unload_cleanup_callback is not None:
-    _register_unload_cleanup_callback(clear_regional_loader_caches)
+    """Clears the unified Smart Loader / Regional Studio model cache."""
+    clear_smart_loader_caches()
 
 CKPT_USE_WIRED = "None (Use Wired Model)"
 VAE_BAKED = "Baked VAE"
@@ -247,55 +247,39 @@ def _list_available_vaes() -> List[str]:
 
 
 def _load_checkpoint_cached(ckpt_name: str):
-    """Loads `(model, clip, vae)` with a 1-slot cache so prompt/mask edits never re-read disk."""
-    if _CKPT_CACHE["name"] == ckpt_name and _CKPT_CACHE["model"] is not None:
-        m = _CKPT_CACHE["model"].clone() if hasattr(_CKPT_CACHE["model"], "clone") else _CKPT_CACHE["model"]
-        c = _CKPT_CACHE["clip"].clone() if hasattr(_CKPT_CACHE["clip"], "clone") else _CKPT_CACHE["clip"]
-        return m, c, _CKPT_CACHE["vae"]
+    """Loads `(model, clip, vae)` via the shared `_SMART_LOADER_CACHE` (0 duplicate RAM copies)."""
+    def _do_load(name: str):
+        import folder_paths
+        import comfy.sd
 
-    # Release previous cached checkpoint cleanly before loading a new one
-    _CKPT_CACHE.update({"name": None, "model": None, "clip": None, "vae": None})
-    gc.collect()
-    if torch.cuda.is_available():
-        torch.cuda.empty_cache()
+        ckpt_path = folder_paths.get_full_path("checkpoints", name)
+        if not ckpt_path:
+            raise FileNotFoundError(f"Checkpoint not found: {name}")
+        loaded = comfy.sd.load_checkpoint_guess_config(
+            ckpt_path,
+            output_vae=True,
+            output_clip=True,
+            embedding_directory=folder_paths.get_folder_paths("embeddings"),
+        )
+        return loaded[0], loaded[1], loaded[2]
 
-    import folder_paths
-    import comfy.sd
-
-    ckpt_path = folder_paths.get_full_path("checkpoints", ckpt_name)
-    if not ckpt_path:
-        raise FileNotFoundError(f"Checkpoint not found: {ckpt_name}")
-
-    loaded = comfy.sd.load_checkpoint_guess_config(
-        ckpt_path,
-        output_vae=True,
-        output_clip=True,
-        embedding_directory=folder_paths.get_folder_paths("embeddings"),
-    )
-    base_m, base_c, base_v = loaded[0], loaded[1], loaded[2]
-    _CKPT_CACHE.update({"name": ckpt_name, "model": base_m, "clip": base_c, "vae": base_v})
-    m = base_m.clone() if hasattr(base_m, "clone") else base_m
-    c = base_c.clone() if hasattr(base_c, "clone") else base_c
-    return m, c, base_v
+    return _get_cached_checkpoint(ckpt_name, _do_load)
 
 
 def _load_vae_cached(vae_name: str):
-    """Loads an external VAE with a 1-slot cache."""
-    if _VAE_CACHE["name"] == vae_name and _VAE_CACHE["vae"] is not None:
-        return _VAE_CACHE["vae"]
+    """Loads an external VAE via the shared `_SMART_LOADER_CACHE`."""
+    def _do_load_vae(name: str):
+        import folder_paths
+        import comfy.sd
+        import comfy.utils
 
-    _VAE_CACHE.update({"name": None, "vae": None})
-    import folder_paths
-    import comfy.sd
-    import comfy.utils
+        vae_path = folder_paths.get_full_path("vae", name)
+        if not vae_path:
+            raise FileNotFoundError(f"VAE not found: {name}")
+        sd = comfy.utils.load_torch_file(vae_path)
+        return comfy.sd.VAE(sd=sd)
 
-    vae_path = folder_paths.get_full_path("vae", vae_name)
-    if not vae_path:
-        raise FileNotFoundError(f"VAE not found: {vae_name}")
-    sd = comfy.utils.load_torch_file(vae_path)
-    vae = comfy.sd.VAE(sd=sd)
-    _VAE_CACHE.update({"name": vae_name, "vae": vae})
-    return vae
+    return _get_cached_vae(vae_name, _do_load_vae)
 
 
 def _apply_clip_skip(clip, clip_skip: int):
@@ -703,11 +687,8 @@ class UltimateRefinerRegionalBinder:
 
 
 # ---------------------------------------------------------------------------
-# Cached Built-In DiT Diffusion Model & Text Encoder Loaders (0.00s reuse)
+# Cached Built-In DiT Diffusion Model & Text Encoder Loaders (Shared Cache)
 # ---------------------------------------------------------------------------
-
-_DIT_UNET_CACHE: Dict[str, Any] = {"key": None, "model": None}
-_DIT_CLIP_CACHE: Dict[str, Any] = {"key": None, "clip": None}
 
 DIT_UNET_USE_WIRED = "None (Use Wired Model)"
 DIT_CLIP_USE_WIRED = "None (Use Wired CLIP)"
@@ -766,38 +747,15 @@ def _list_available_clip_types() -> List[str]:
 
 def _load_dit_unet_cached(unet_name: str, weight_dtype: str = "default"):
     eff_dt = "gguf" if str(unet_name or "").lower().endswith(".gguf") else str(weight_dtype)
-    key = (str(unet_name), eff_dt)
-    if _DIT_UNET_CACHE["key"] == key and _DIT_UNET_CACHE["model"] is not None:
-        m = _DIT_UNET_CACHE["model"]
-        return m.clone() if hasattr(m, "clone") else m
-
-    _DIT_UNET_CACHE.update({"key": None, "model": None})
-    gc.collect()
-    if torch.cuda.is_available():
-        torch.cuda.empty_cache()
-
-    base_m = _load_unet_smart(unet_name, weight_dtype)
-    _DIT_UNET_CACHE.update({"key": key, "model": base_m})
-    return base_m.clone() if hasattr(base_m, "clone") else base_m
+    return _get_cached_unet(unet_name, eff_dt, lambda u, dt: _load_unet_smart(u, weight_dtype))
 
 
 def _load_dit_clip_cached(clip_name: str, clip_name_2: str = "None", clip_type: str = "qwen_image"):
     use_dual = bool(clip_name_2 and clip_name_2 not in ("None", DIT_CLIP_USE_WIRED))
     eff_c2 = str(clip_name_2) if use_dual else "None"
     is_gguf = str(clip_name or "").lower().endswith(".gguf") or (use_dual and eff_c2.lower().endswith(".gguf"))
-    key = (str(clip_name), eff_c2, str(clip_type), "gguf" if is_gguf else "std")
-    if _DIT_CLIP_CACHE["key"] == key and _DIT_CLIP_CACHE["clip"] is not None:
-        c = _DIT_CLIP_CACHE["clip"]
-        return c.clone() if hasattr(c, "clone") else c
-
-    _DIT_CLIP_CACHE.update({"key": None, "clip": None})
-    gc.collect()
-    if torch.cuda.is_available():
-        torch.cuda.empty_cache()
-
-    base_c = _load_clip_smart(clip_name, eff_c2, clip_type)
-    _DIT_CLIP_CACHE.update({"key": key, "clip": base_c})
-    return base_c.clone() if hasattr(base_c, "clone") else base_c
+    key = ("clip", str(clip_name), eff_c2, str(clip_type), "gguf" if is_gguf else "std")
+    return _get_cached_clip(key, lambda: _load_clip_smart(clip_name, eff_c2, clip_type))
 
 
 # ---------------------------------------------------------------------------

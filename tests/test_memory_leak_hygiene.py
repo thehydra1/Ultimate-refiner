@@ -295,3 +295,59 @@ def test_post_lora_patched_cache_reuses_uuid_and_evicts_cleanly():
 
     del m2, c2
     clear_smart_loader_caches()
+
+
+def test_smart_loader_mutual_eviction_and_studio_cache_invalidation():
+    """
+    Switching between SDXL ckpt and DiT unet/clip must mutually evict the opposite cache slot,
+    and switching checkpoints must also evict Inpaint Studio's `_STUDIO_PATCHED_CACHE`.
+    """
+    from core.inpaint_studio import _STUDIO_PATCHED_CACHE
+    from nodes.smart_loader_node import _get_cached_clip, _get_cached_unet
+
+    clear_smart_loader_caches()
+    m_ckpt, c_ckpt, _ = _get_cached_checkpoint("sdxl_a.safetensors", lambda n: (_StubModelPatcher(), _StubModelPatcher(), None))
+    _STUDIO_PATCHED_CACHE["studio_patched"] = (("sdxl_a.safetensors",), (m_ckpt, c_ckpt))
+    ckpt_wref = weakref.ref(_SMART_LOADER_CACHE["ckpt"][1][0])
+    del m_ckpt, c_ckpt
+
+    # Loading a DiT UNet must evict SDXL ckpt AND clear Studio patched cache!
+    m_unet = _get_cached_unet("anima.safetensors", "default", lambda n, d: _StubModelPatcher())
+    assert "ckpt" not in _SMART_LOADER_CACHE
+    assert "studio_patched" not in _STUDIO_PATCHED_CACHE
+    assert ckpt_wref() is None
+
+    c_dit = _get_cached_clip(("clip", "qwen.safetensors", "qwen_image", "std"), lambda: _StubModelPatcher())
+    unet_wref = weakref.ref(_SMART_LOADER_CACHE["unet"][1])
+    clip_wref = weakref.ref(_SMART_LOADER_CACHE["clip"][1])
+    del m_unet, c_dit
+
+    # Switching back to an SDXL ckpt must mutually evict BOTH unet and clip!
+    m_ckpt2, c_ckpt2, _ = _get_cached_checkpoint("sdxl_b.safetensors", lambda n: (_StubModelPatcher(), _StubModelPatcher(), None))
+    assert "unet" not in _SMART_LOADER_CACHE
+    assert "clip" not in _SMART_LOADER_CACHE
+    assert unet_wref() is None
+    assert clip_wref() is None
+    del m_ckpt2, c_ckpt2
+    clear_smart_loader_caches()
+
+
+def test_low_vram_guard_preserves_dynamic_offloading_on_compile(monkeypatch):
+    """On < 12 GB GPUs, apply_cached_torch_compile must NOT call clone(disable_dynamic=True)."""
+    clear_smart_loader_caches()
+    seen_disable_flags = []
+
+    class _TrackDynamicPatcher(_StubModelPatcher):
+        def clone(self, disable_dynamic=False):
+            seen_disable_flags.append(bool(disable_dynamic))
+            return super().clone(disable_dynamic=disable_dynamic)
+
+    monkeypatch.setattr("nodes.smart_loader_node._has_sufficient_vram_for_disable_dynamic", lambda min_total_gb=12.0: False)
+    p = _TrackDynamicPatcher()
+    apply_cached_torch_compile(
+        p,
+        compile_mode="Inductor (Default — Balanced & Hook-Safe)",
+        _compile_fn=lambda dm, **kw: dm,
+    )
+    assert seen_disable_flags == [False]
+    clear_smart_loader_caches()

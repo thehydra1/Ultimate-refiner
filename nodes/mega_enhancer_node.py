@@ -153,7 +153,7 @@ def _sdxl_advanced_inputs(preset_list: List[str], default_preset: str) -> Dict[s
         "detail_amount": (
             "FLOAT",
             {
-                "default": 0.14,
+                "default": 0.12,
                 "min": -1.0,
                 "max": 1.0,
                 "step": 0.01,
@@ -166,7 +166,7 @@ def _sdxl_advanced_inputs(preset_list: List[str], default_preset: str) -> Dict[s
         ),
         "dd_end": (
             "FLOAT",
-            {"default": 0.80, "min": 0.0, "max": 1.0, "step": 0.01, "tooltip": SETTING_OVERVIEWS["dd_end"]},
+            {"default": 0.78, "min": 0.0, "max": 1.0, "step": 0.01, "tooltip": SETTING_OVERVIEWS["dd_end"]},
         ),
         "dd_bias": (
             "FLOAT",
@@ -322,23 +322,23 @@ def _sdxl_advanced_inputs(preset_list: List[str], default_preset: str) -> Dict[s
         # --- 7. APG, Rescale CFG & Smart Auto-Balance ---
         "rescale_cfg_enabled": (
             "BOOLEAN",
-            {"default": True, "tooltip": SETTING_OVERVIEWS["rescale_cfg_enabled"]},
+            {"default": False, "tooltip": SETTING_OVERVIEWS["rescale_cfg_enabled"]},
         ),
         "guidance_mode": (
             GUIDANCE_MODES,
-            {"default": "APG + Rescale Hybrid", "tooltip": SETTING_OVERVIEWS["guidance_mode"]},
+            {"default": "Disabled", "tooltip": SETTING_OVERVIEWS["guidance_mode"]},
         ),
         "rescale_cfg_multiplier": (
             "FLOAT",
-            {"default": 0.72, "min": 0.0, "max": 1.0, "step": 0.01, "tooltip": SETTING_OVERVIEWS["rescale_cfg_multiplier"]},
+            {"default": 0.0, "min": 0.0, "max": 1.0, "step": 0.01, "tooltip": SETTING_OVERVIEWS["rescale_cfg_multiplier"]},
         ),
         "apg_eta": (
             "FLOAT",
-            {"default": 0.20, "min": 0.0, "max": 1.0, "step": 0.01, "tooltip": SETTING_OVERVIEWS["apg_eta"]},
+            {"default": 0.85, "min": 0.0, "max": 1.0, "step": 0.01, "tooltip": SETTING_OVERVIEWS["apg_eta"]},
         ),
         "smart_auto_balance": (
             "BOOLEAN",
-            {"default": True, "tooltip": SETTING_OVERVIEWS["smart_auto_balance"]},
+            {"default": False, "tooltip": SETTING_OVERVIEWS["smart_auto_balance"]},
         ),
         # --- 8. Visualizer Step Count ---
         "preview_steps": (
@@ -591,13 +591,17 @@ def _execute_refiner_pipeline(
         full_denoise_overrides=base_params_snapshot,
     )
 
-    # 7. Patch PAG and SAG (Step-window gated; always lock PAG to highpass on SDXL to prevent low-freq room/color drift & clutter!)
+    # 7. Patch PAG and SAG (Step-window gated; lock PAG to highpass on SDXL unless Bright & Airy explicitly disables it!)
     src_p = base_params_snapshot if base_params_snapshot is not None else params
-    use_pag_color_lock = bool(is_unet) or bool(src_p.get("pag_highpass_color_lock", False)) or (
-        bool(src_p.get("rescale_cfg_enabled", False))
-        and str(src_p.get("guidance_mode", "Disabled")) != "Disabled"
-        and float(src_p.get("rescale_cfg_multiplier", 0.0)) >= 0.45
-    )
+    lighting_str = str(src_p.get("lighting_mode", ""))
+    if lighting_str.startswith("Bright") and src_p.get("pag_highpass_color_lock") is False:
+        use_pag_color_lock = False
+    else:
+        use_pag_color_lock = bool(is_unet) or bool(src_p.get("pag_highpass_color_lock", False)) or (
+            bool(src_p.get("rescale_cfg_enabled", False))
+            and str(src_p.get("guidance_mode", "Disabled")) != "Disabled"
+            and float(src_p.get("rescale_cfg_multiplier", 0.0)) >= 0.45
+        )
     patched_model = apply_pag_and_sag(
         patched_model,
         pag_enabled=bool(params["pag_enabled"]),
@@ -676,7 +680,13 @@ def _execute_refiner_pipeline(
         full_denoise_overrides=base_params_snapshot,
     )
 
-    # 10. Prepare base & modified SIGMAS schedule
+    # 10. Prepare base & modified SIGMAS schedule and diagnostics from the active base parameters
+    # (base_params_snapshot when highres_bbox_reduction is Medium/High so HEALTH_REPORT, SIGMAS,
+    # and DIAGNOSTIC_GRAPH accurately reflect full-denoise base generation settings rather than
+    # partial-denoise tile reduction parameters).
+    report_params = dict(base_params_snapshot) if base_params_snapshot is not None else dict(params)
+    report_params["highres_bbox_reduction"] = highres_bbox_reduction
+
     if sigmas_opt is not None and len(sigmas_opt) >= 2:
         base_sigmas_tensor = sigmas_opt.clone().detach().float()
         effective_steps = len(base_sigmas_tensor) - 1
@@ -688,16 +698,18 @@ def _execute_refiner_pipeline(
 
     modified_sigmas_tensor, dd_schedule = modify_sigmas_tensor(
         base_sigmas_tensor,
-        enabled=bool(params["detail_daemon_enabled"]),
-        amount=float(params["detail_amount"]),
-        start=float(params["dd_start"]),
-        end=float(params["dd_end"]),
-        bias=float(params["dd_bias"]),
-        exponent=float(params["dd_exponent"]),
-        start_offset=float(params["dd_start_offset"]),
-        end_offset=float(params["dd_end_offset"]),
-        fade=float(params["dd_fade"]),
-        smooth=bool(params["dd_smooth"]),
+        enabled=bool(report_params["detail_daemon_enabled"]),
+        amount=float(report_params["detail_amount"]),
+        start=float(report_params["dd_start"]),
+        end=float(report_params["dd_end"]),
+        bias=float(report_params["dd_bias"]),
+        exponent=float(report_params["dd_exponent"]),
+        start_offset=float(report_params["dd_start_offset"]),
+        end_offset=float(report_params["dd_end_offset"]),
+        fade=float(report_params["dd_fade"]),
+        smooth=bool(report_params["dd_smooth"]),
+        is_flow_matching=is_flow_matching,
+        cfg_scale_override=float(report_params.get("dd_cfg_scale_override", 0.0)),
     )
 
     base_sigmas_np = base_sigmas_tensor.cpu().numpy().astype(np.float64)
@@ -716,16 +728,16 @@ def _execute_refiner_pipeline(
         base_sigmas=base_sigmas_np,
         modified_sigmas=mod_sigmas_np,
         dd_schedule=dd_schedule,
-        params=params,
+        params=report_params,
     )
 
-    report_str = format_health_report_string(diag, params)
+    report_str = format_health_report_string(diag, report_params)
     diagnostic_image = render_diagnostic_graph_tensor(
         base_sigmas=base_sigmas_np,
         modified_sigmas=mod_sigmas_np,
         dd_schedule=dd_schedule,
         diag=diag,
-        params=params,
+        params=report_params,
     )
 
     return (patched_model, modified_sigmas_tensor, diagnostic_image, report_str)
@@ -878,9 +890,9 @@ class SDXLMegaEnhancerAdvanced:
         preset: str = "SDXL Base Default",
         highres_bbox_reduction: str = UPSCALE_REDUCTION_MODES[2],
         detail_daemon_enabled: bool = True,
-        detail_amount: float = 0.14,
-        dd_start: float = 0.20,
-        dd_end: float = 0.80,
+        detail_amount: float = 0.12,
+        dd_start: float = 0.35,
+        dd_end: float = 0.78,
         dd_bias: float = 0.58,
         dd_exponent: float = 1.0,
         dd_start_offset: float = 0.0,
@@ -897,31 +909,31 @@ class SDXLMegaEnhancerAdvanced:
         weirdness_enabled: bool = False,
         weirdness_amount: float = 0.0,
         weirdness_end: float = 0.22,
-        attn_focus_enabled: bool = True,
+        attn_focus_enabled: bool = False,
         attn_focus_scale: float = 1.10,
-        attn_focus_start: float = 0.20,
+        attn_focus_start: float = 0.35,
         attn_focus_end: float = 0.85,
         pag_enabled: bool = True,
-        pag_scale: float = 1.20,
-        pag_start: float = 0.10,
-        pag_end: float = 0.75,
+        pag_scale: float = 0.50,
+        pag_start: float = 0.35,
+        pag_end: float = 0.60,
         sag_enabled: bool = False,
         sag_scale: float = 0.45,
         sag_blur_sigma: float = 2.0,
-        sag_start: float = 0.10,
-        sag_end: float = 0.70,
-        freeu_enabled: bool = True,
-        freeu_b1: float = 1.06,
-        freeu_b2: float = 1.12,
-        freeu_s1: float = 0.92,
-        freeu_s2: float = 0.30,
-        freeu_start: float = 0.0,
-        freeu_end: float = 0.45,
-        rescale_cfg_enabled: bool = True,
-        guidance_mode: str = "APG + Rescale Hybrid",
-        rescale_cfg_multiplier: float = 0.72,
-        apg_eta: float = 0.20,
-        smart_auto_balance: bool = True,
+        sag_start: float = 0.35,
+        sag_end: float = 0.60,
+        freeu_enabled: bool = False,
+        freeu_b1: float = 1.03,
+        freeu_b2: float = 1.02,
+        freeu_s1: float = 0.98,
+        freeu_s2: float = 0.85,
+        freeu_start: float = 0.35,
+        freeu_end: float = 0.50,
+        rescale_cfg_enabled: bool = False,
+        guidance_mode: str = "Disabled",
+        rescale_cfg_multiplier: float = 0.0,
+        apg_eta: float = 0.85,
+        smart_auto_balance: bool = False,
         preview_steps: int = 28,
         sigmas_opt: Optional[torch.Tensor] = None,
         spectral_dc_scale: float = 0.55,
@@ -1164,7 +1176,7 @@ class DiTMegaEnhancerAdvanced:
                 ),
                 "dd_start": (
                     "FLOAT",
-                    {"default": 0.18, "min": 0.0, "max": 1.0, "step": 0.01, "tooltip": SETTING_OVERVIEWS["dd_start"]},
+                    {"default": 0.35, "min": 0.0, "max": 1.0, "step": 0.01, "tooltip": SETTING_OVERVIEWS["dd_start"]},
                 ),
                 "dd_end": (
                     "FLOAT",
@@ -1240,7 +1252,7 @@ class DiTMegaEnhancerAdvanced:
                 # --- 3c. Step-Gated Attention Temperature Focus ---
                 "attn_focus_enabled": (
                     "BOOLEAN",
-                    {"default": True, "tooltip": SETTING_OVERVIEWS["attn_focus_enabled"]},
+                    {"default": False, "tooltip": SETTING_OVERVIEWS["attn_focus_enabled"]},
                 ),
                 "attn_focus_scale": (
                     "FLOAT",
@@ -1248,16 +1260,16 @@ class DiTMegaEnhancerAdvanced:
                 ),
                 "attn_focus_start": (
                     "FLOAT",
-                    {"default": 0.20, "min": 0.0, "max": 1.0, "step": 0.01, "tooltip": SETTING_OVERVIEWS["attn_focus_start"]},
+                    {"default": 0.35, "min": 0.0, "max": 1.0, "step": 0.01, "tooltip": SETTING_OVERVIEWS["attn_focus_start"]},
                 ),
                 "attn_focus_end": (
                     "FLOAT",
                     {"default": 0.85, "min": 0.0, "max": 1.0, "step": 0.01, "tooltip": SETTING_OVERVIEWS["attn_focus_end"]},
                 ),
-                # --- 4. PAG ---
+                # --- 4. PAG (Opt-in single-block DiT identity-V PAG; disabled by default for maximum speed) ---
                 "pag_enabled": (
                     "BOOLEAN",
-                    {"default": True, "tooltip": SETTING_OVERVIEWS["pag_enabled"]},
+                    {"default": False, "tooltip": SETTING_OVERVIEWS["pag_enabled"]},
                 ),
                 "pag_scale": (
                     "FLOAT",
@@ -1265,32 +1277,32 @@ class DiTMegaEnhancerAdvanced:
                 ),
                 "pag_start": (
                     "FLOAT",
-                    {"default": 0.12, "min": 0.0, "max": 1.0, "step": 0.01, "tooltip": SETTING_OVERVIEWS["pag_start"]},
+                    {"default": 0.35, "min": 0.0, "max": 1.0, "step": 0.01, "tooltip": SETTING_OVERVIEWS["pag_start"]},
                 ),
                 "pag_end": (
                     "FLOAT",
-                    {"default": 0.72, "min": 0.0, "max": 1.0, "step": 0.01, "tooltip": SETTING_OVERVIEWS["pag_end"]},
+                    {"default": 0.65, "min": 0.0, "max": 1.0, "step": 0.01, "tooltip": SETTING_OVERVIEWS["pag_end"]},
                 ),
                 # --- 5. APG, Rescale CFG & Smart Auto-Balance ---
                 "rescale_cfg_enabled": (
                     "BOOLEAN",
-                    {"default": True, "tooltip": SETTING_OVERVIEWS["rescale_cfg_enabled"]},
+                    {"default": False, "tooltip": SETTING_OVERVIEWS["rescale_cfg_enabled"]},
                 ),
                 "guidance_mode": (
                     GUIDANCE_MODES,
-                    {"default": "APG + Rescale Hybrid", "tooltip": SETTING_OVERVIEWS["guidance_mode"]},
+                    {"default": "Disabled", "tooltip": SETTING_OVERVIEWS["guidance_mode"]},
                 ),
                 "rescale_cfg_multiplier": (
                     "FLOAT",
-                    {"default": 0.70, "min": 0.0, "max": 1.0, "step": 0.01, "tooltip": SETTING_OVERVIEWS["rescale_cfg_multiplier"]},
+                    {"default": 0.0, "min": 0.0, "max": 1.0, "step": 0.01, "tooltip": SETTING_OVERVIEWS["rescale_cfg_multiplier"]},
                 ),
                 "apg_eta": (
                     "FLOAT",
-                    {"default": 0.22, "min": 0.0, "max": 1.0, "step": 0.01, "tooltip": SETTING_OVERVIEWS["apg_eta"]},
+                    {"default": 0.85, "min": 0.0, "max": 1.0, "step": 0.01, "tooltip": SETTING_OVERVIEWS["apg_eta"]},
                 ),
                 "smart_auto_balance": (
                     "BOOLEAN",
-                    {"default": True, "tooltip": SETTING_OVERVIEWS["smart_auto_balance"]},
+                    {"default": False, "tooltip": SETTING_OVERVIEWS["smart_auto_balance"]},
                 ),
                 # --- 6. Visualizer Step Count ---
                 "preview_steps": (
@@ -1370,7 +1382,7 @@ class DiTMegaEnhancerAdvanced:
         highres_bbox_reduction: str = UPSCALE_REDUCTION_MODES[2],
         detail_daemon_enabled: bool = True,
         detail_amount: float = 0.20,
-        dd_start: float = 0.18,
+        dd_start: float = 0.35,
         dd_end: float = 0.85,
         dd_bias: float = 0.56,
         dd_exponent: float = 1.0,
@@ -1388,19 +1400,19 @@ class DiTMegaEnhancerAdvanced:
         weirdness_enabled: bool = False,
         weirdness_amount: float = 0.0,
         weirdness_end: float = 0.22,
-        attn_focus_enabled: bool = True,
+        attn_focus_enabled: bool = False,
         attn_focus_scale: float = 1.10,
-        attn_focus_start: float = 0.20,
+        attn_focus_start: float = 0.35,
         attn_focus_end: float = 0.85,
-        pag_enabled: bool = True,
+        pag_enabled: bool = False,
         pag_scale: float = 1.00,
-        pag_start: float = 0.12,
-        pag_end: float = 0.72,
-        rescale_cfg_enabled: bool = True,
-        guidance_mode: str = "APG + Rescale Hybrid",
-        rescale_cfg_multiplier: float = 0.70,
-        apg_eta: float = 0.22,
-        smart_auto_balance: bool = True,
+        pag_start: float = 0.35,
+        pag_end: float = 0.65,
+        rescale_cfg_enabled: bool = False,
+        guidance_mode: str = "Disabled",
+        rescale_cfg_multiplier: float = 0.0,
+        apg_eta: float = 0.85,
+        smart_auto_balance: bool = False,
         preview_steps: int = 28,
         sigmas_opt: Optional[torch.Tensor] = None,
         dit_freeu_enabled: bool = False,

@@ -95,14 +95,21 @@ function extractActiveAtQuery(value, cursorPos) {
     };
 }
 
+function resolveWidgetTextarea(w) {
+    if (!w) return null;
+    if (w.inputEl?.tagName === "TEXTAREA") return w.inputEl;
+    if (w.element?.tagName === "TEXTAREA") return w.element;
+    return w.element?.querySelector?.("textarea") || null;
+}
+
 function attachKromossArtistAutocomplete(node, attempt = 0) {
-    if (!node || node._urKromossArtistACAttached) return;
+    if (!node || node._urKromossArtistACAttached || node._urRemoved) return;
     const artistsWidget = node.widgets?.find((w) => w.name === "artists");
     const fileWidget = node.widgets?.find((w) => w.name === "embeddings_file");
-    const ta = artistsWidget?.inputEl;
+    const ta = resolveWidgetTextarea(artistsWidget);
     if (!ta) {
         if (attempt < 10) {
-            setTimeout(() => attachKromossArtistAutocomplete(node, attempt + 1), 120);
+            node._urKaRetryTimer = setTimeout(() => attachKromossArtistAutocomplete(node, attempt + 1), 120);
         }
         return;
     }
@@ -112,6 +119,7 @@ function attachKromossArtistAutocomplete(node, attempt = 0) {
 
     let debounceTimer = null;
     let pollTimer = null;
+    let blurTimer = null;
     let currentHits = [];
     let activeIdx = 0;
     let activeSpan = null;
@@ -221,13 +229,12 @@ function attachKromossArtistAutocomplete(node, attempt = 0) {
         }
     }
 
-    ta.addEventListener("input", () => {
+    const onInput = () => {
         clearTimeout(debounceTimer);
         clearTimeout(pollTimer);
         debounceTimer = setTimeout(triggerSearch, 90);
-    });
-
-    ta.addEventListener("keydown", (e) => {
+    };
+    const onKeyDown = (e) => {
         if (!_popupEl || _popupEl.style.display !== "block" || !currentHits.length) return;
         if (e.key === "ArrowDown") {
             e.preventDefault();
@@ -246,12 +253,30 @@ function attachKromossArtistAutocomplete(node, attempt = 0) {
             e.preventDefault();
             hidePopup();
         }
-    });
-
-    ta.addEventListener("blur", () => {
+    };
+    const onBlur = () => {
         clearTimeout(pollTimer);
-        setTimeout(hidePopup, 150);
-    });
+        clearTimeout(blurTimer);
+        blurTimer = setTimeout(hidePopup, 150);
+    };
+
+    ta.addEventListener("input", onInput);
+    ta.addEventListener("keydown", onKeyDown);
+    ta.addEventListener("blur", onBlur);
+
+    const origOnRemoved = node.onRemoved;
+    node.onRemoved = function () {
+        this._urRemoved = true;
+        clearTimeout(this._urKaRetryTimer);
+        clearTimeout(debounceTimer);
+        clearTimeout(pollTimer);
+        clearTimeout(blurTimer);
+        ta.removeEventListener("input", onInput);
+        ta.removeEventListener("keydown", onKeyDown);
+        ta.removeEventListener("blur", onBlur);
+        hidePopup();
+        return origOnRemoved ? origOnRemoved.apply(this, arguments) : undefined;
+    };
 }
 
 app.registerExtension({

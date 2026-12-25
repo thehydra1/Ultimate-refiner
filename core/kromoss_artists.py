@@ -66,6 +66,14 @@ class ArtistVocab:
     by_lower: Dict[str, int]
     by_norm: Dict[str, int]
     ranked: List[Tuple[str, int]]  # (name, count) sorted by count desc, name asc
+    search_entries: List[Tuple[str, int, str, str]] = None  # type: ignore[assignment]
+
+    def __post_init__(self) -> None:
+        if self.search_entries is None:
+            self.search_entries = [
+                (name, count, name.lower(), _normalize_artist_key(name))
+                for name, count in self.ranked
+            ]
 
 
 class _ArtistTableCache:
@@ -191,6 +199,10 @@ def _parse_vocab_payload(raw: Any, source_path: str) -> ArtistVocab:
         ((name, int(counts.get(name, 0))) for name in artists),
         key=lambda item: (-item[1], item[0].lower()),
     )
+    search_entries = [
+        (name, count, name.lower(), _normalize_artist_key(name))
+        for name, count in ranked
+    ]
     return ArtistVocab(
         path=source_path,
         artists=artists,
@@ -198,6 +210,7 @@ def _parse_vocab_payload(raw: Any, source_path: str) -> ArtistVocab:
         by_lower=by_lower,
         by_norm=by_norm,
         ranked=ranked,
+        search_entries=search_entries,
     )
 
 
@@ -675,9 +688,7 @@ def search_artists(
 
     prefix_hits: List[Dict[str, Any]] = []
     sub_hits: List[Dict[str, Any]] = []
-    for name, count in vocab.ranked:
-        low = name.lower()
-        norm = _normalize_artist_key(name)
+    for name, count, low, norm in vocab.search_entries:
         if low.startswith(q_raw) or norm.startswith(q_norm):
             prefix_hits.append({"name": name, "count": count})
         elif q_raw in low or q_norm in norm:
@@ -817,18 +828,27 @@ def build_artist_prefix_vectors(
     bias_mapping: str = "linear",
     extra_bias: float = 0.0,
 ) -> Tuple[Optional[torch.Tensor], List[float]]:
-    """Builds `[K, D]` prefix embeddings on CPU float32 and per-token logit biases."""
+    """
+    Builds `[K, D]` prefix embeddings on CPU float32 and per-token logit biases.
+    - Artists with `:0` weight (`weight <= 1e-6`) are muted cleanly and dropped.
+    - `blend` mode uses weighted self-mean `sum(w_i^2) / sum(w_i)` so effective strength is
+      100% continuous across 1 -> N artists, equal weights, and `:0` muting!
+    """
     if not resolved or float(strength) <= 0.0:
         return None, []
 
-    ids = torch.tensor([r.index for r in resolved], dtype=torch.long)
+    active = [r for r in resolved if float(r.weight) > 1e-6]
+    if not active:
+        return None, []
+
+    ids = torch.tensor([r.index for r in active], dtype=torch.long)
     vecs = table.index_select(0, ids).float()  # [M, D]
-    weights = [float(r.weight) for r in resolved]
+    weights = [float(r.weight) for r in active]
     s = float(strength)
     m = str(mode or "concat").strip().lower()
 
     if m == "blend":
-        if len(resolved) == 1:
+        if len(active) == 1:
             bias = [compute_attention_bias(weights[0] * s, bias_mapping) + float(extra_bias)]
             return vecs, bias
         w_t = torch.tensor(weights, dtype=torch.float32).unsqueeze(-1)
@@ -837,7 +857,8 @@ def build_artist_prefix_vectors(
         norms = vecs.norm(dim=-1, keepdim=True)
         target_norm = (norms * w_t).sum(dim=0, keepdim=True) / w_sum
         mixed = mixed * (target_norm / mixed.norm(dim=-1, keepdim=True).clamp_min(1e-6))
-        bias = [compute_attention_bias(s, bias_mapping) + float(extra_bias)]
+        eff_blend_w = sum(w * w for w in weights) / max(1e-8, sum(weights))
+        bias = [compute_attention_bias(eff_blend_w * s, bias_mapping) + float(extra_bias)]
         return mixed, bias
 
     if m != "concat":
@@ -928,3 +949,15 @@ def inject_kromoss_artists_into_conditioning(
         out.append([new_cond, cond_dict])
 
     return out
+
+
+try:
+    from ..nodes.smart_loader_node import register_unload_cleanup_callback as _register_kromoss_cleanup
+except Exception:
+    try:
+        from nodes.smart_loader_node import register_unload_cleanup_callback as _register_kromoss_cleanup
+    except Exception:
+        _register_kromoss_cleanup = None
+
+if _register_kromoss_cleanup is not None:
+    _register_kromoss_cleanup(_CACHE.clear)

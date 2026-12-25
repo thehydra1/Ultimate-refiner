@@ -37,6 +37,30 @@ from .patchers import (
 )
 
 
+_COSINE_TILE_WEIGHT_CACHE: Dict[Tuple[Any, ...], torch.Tensor] = {}
+
+
+def clear_hybrid_hires_caches() -> None:
+    """Clears cached MultiDiffusion cosine weights (invoked on ComfyUI model unload / memory free)."""
+    _COSINE_TILE_WEIGHT_CACHE.clear()
+
+
+def _get_hires_processing_device(fallback_device: torch.device) -> torch.device:
+    if fallback_device.type != "cpu":
+        return fallback_device
+    try:
+        import comfy.model_management as mm  # type: ignore
+
+        dev = mm.get_torch_device()
+        if dev is not None and dev.type != "cpu":
+            return dev
+    except Exception:
+        pass
+    if torch.cuda.is_available():
+        return torch.device("cuda")
+    return fallback_device
+
+
 HIGHRES_MODES: List[str] = [
     "Auto (Single-Pass <= 2.1x, MultiDiffusion > 2.1x)",
     "Single-Pass Native (Zero Tiling / Zero Ghosting)",
@@ -223,21 +247,24 @@ def apply_halo_free_pre_sharpen(
     if has_upscale_model:
         s *= 0.35
     orig_dtype = image_4d.dtype
-    rgb = image_4d[..., :3].float().permute(0, 3, 1, 2)  # [B, 3, H, W]
-    y = 0.299 * rgb[:, 0:1] + 0.587 * rgb[:, 1:2] + 0.114 * rgb[:, 2:3]
-    y_blur = _gaussian_blur_2d(y, sigma=1.15)
-    detail = y - y_blur
-    # Soft-clip strong edges at +/-0.055 so ink outlines NEVER ring/halo!
-    detail_safe = torch.tanh(detail / 0.055) * 0.055
-    # Smooth luma-extreme guard: full 1.0 in midtones [0.14, 0.86], smoothstep rolloff to 0.0 at 0.0 / 1.0
-    lo_g = (y / 0.14).clamp(0.0, 1.0)
-    hi_g = ((1.0 - y) / 0.14).clamp(0.0, 1.0)
-    luma_guard = (lo_g * lo_g * (3.0 - 2.0 * lo_g)) * (hi_g * hi_g * (3.0 - 2.0 * hi_g))
-    delta = detail_safe * (s * 0.60) * luma_guard
-    rgb_out = (rgb + delta).clamp(0.0, 1.0).permute(0, 2, 3, 1)
+    orig_device = image_4d.device
+    proc_device = _get_hires_processing_device(orig_device)
+    with torch.inference_mode():
+        rgb = image_4d[..., :3].to(device=proc_device, dtype=torch.float32).permute(0, 3, 1, 2)  # [B, 3, H, W]
+        y = 0.299 * rgb[:, 0:1] + 0.587 * rgb[:, 1:2] + 0.114 * rgb[:, 2:3]
+        y_blur = _gaussian_blur_2d(y, sigma=1.15)
+        detail = y - y_blur
+        # Soft-clip strong edges at +/-0.055 so ink outlines NEVER ring/halo!
+        detail_safe = torch.tanh(detail / 0.055) * 0.055
+        # Smooth luma-extreme guard: full 1.0 in midtones [0.14, 0.86], smoothstep rolloff to 0.0 at 0.0 / 1.0
+        lo_g = (y / 0.14).clamp(0.0, 1.0)
+        hi_g = ((1.0 - y) / 0.14).clamp(0.0, 1.0)
+        luma_guard = (lo_g * lo_g * (3.0 - 2.0 * lo_g)) * (hi_g * hi_g * (3.0 - 2.0 * hi_g))
+        delta = detail_safe * (s * 0.60) * luma_guard
+        rgb_out = (rgb + delta).clamp_(0.0, 1.0).permute(0, 2, 3, 1).to(device=orig_device, dtype=orig_dtype)
     if image_4d.shape[-1] > 3:
-        rgb_out = torch.cat([rgb_out, image_4d[..., 3:].float()], dim=-1)
-    return rgb_out.to(dtype=orig_dtype)
+        rgb_out = torch.cat([rgb_out, image_4d[..., 3:].to(device=orig_device, dtype=orig_dtype)], dim=-1)
+    return rgb_out
 
 
 def align_sdxl_conditioning_size(
@@ -354,17 +381,12 @@ def apply_wavelet_color_match(
     if s <= 1e-4 or target_img.ndim != 4 or ref_img.ndim != 4:
         return target_img
     orig_dtype = target_img.dtype
+    orig_device = target_img.device
+    proc_device = _get_hires_processing_device(orig_device)
     B, H, W, C = target_img.shape
     c_rgb = min(3, C)
     if c_rgb < 3:
         return target_img
-
-    tgt = target_img[..., :3].float().permute(0, 3, 1, 2)  # [B, 3, H, W]
-    ref = ref_img[..., :3].to(device=tgt.device, dtype=torch.float32).permute(0, 3, 1, 2)
-    if ref.shape[0] != B:
-        ref = ref[:1].expand(B, -1, -1, -1)
-    if ref.shape[-2:] != (H, W):
-        ref = F.interpolate(ref, size=(H, W), mode="bilinear", align_corners=False)
 
     # BT.601 RGB -> YCbCr
     def _rgb_to_ycbcr(x: torch.Tensor):
@@ -374,37 +396,68 @@ def apply_wavelet_color_match(
         cr = 0.5 * r - 0.418688 * g - 0.081312 * b
         return y, torch.cat([cb, cr], dim=1)
 
-    tgt_y, tgt_c = _rgb_to_ycbcr(tgt)
-    ref_y, ref_c = _rgb_to_ycbcr(ref)
+    with torch.inference_mode():
+        tgt = target_img[..., :3].to(device=proc_device, dtype=torch.float32).permute(0, 3, 1, 2)  # [B, 3, H, W]
+        ref = ref_img[..., :3].to(device=proc_device, dtype=torch.float32).permute(0, 3, 1, 2)
+        if ref.shape[0] != B:
+            ref = ref[:1].expand(B, -1, -1, -1)
 
-    # 1. Wide low-frequency luminance lock (~20px full-res) with shadow/highlight soft-knee guard
-    h4, w4 = max(8, H // 4), max(8, W // 4)
-    tgt_y_lo = _gaussian_blur_2d(F.interpolate(tgt_y, size=(h4, w4), mode="area"), sigma=5.0)
-    ref_y_lo = _gaussian_blur_2d(F.interpolate(ref_y, size=(h4, w4), mode="area"), sigma=5.0)
-    delta_y = F.interpolate(ref_y_lo - tgt_y_lo, size=(H, W), mode="bilinear", align_corners=False)
-    # Prevent low-freq exposure shifts from clipping near-black shadows or near-white highlights
-    y_lo_guard = (tgt_y / 0.08).clamp(0.0, 1.0)
-    y_hi_guard = ((1.0 - tgt_y) / 0.08).clamp(0.0, 1.0)
-    y_guard = torch.where(delta_y < 0.0, y_lo_guard, y_hi_guard)
-    out_y = (tgt_y + delta_y * s * y_guard).clamp(0.0, 1.0)
+        h2, w2 = max(8, H // 2), max(8, W // 2)
+        h4, w4 = max(8, H // 4), max(8, W // 4)
 
-    # 2. Tighter mid-frequency chroma lock (~6px full-res) to protect small colored props & markings!
-    h2, w2 = max(8, H // 2), max(8, W // 2)
-    tgt_c_mid = _gaussian_blur_2d(F.interpolate(tgt_c, size=(h2, w2), mode="area"), sigma=3.0)
-    ref_c_mid = _gaussian_blur_2d(F.interpolate(ref_c, size=(h2, w2), mode="area"), sigma=3.0)
-    delta_c = F.interpolate(ref_c_mid - tgt_c_mid, size=(H, W), mode="bilinear", align_corners=False)
-    s_c = min(1.0, s * float(max(0.0, chroma_midfreq_ratio)))
-    out_c = tgt_c + delta_c * s_c
+        tgt_y, tgt_c = _rgb_to_ycbcr(tgt)
+        del tgt
 
-    # BT.601 YCbCr -> RGB
-    cb_o, cr_o = out_c[:, 0:1], out_c[:, 1:2]
-    r_o = out_y + 1.402 * cr_o
-    g_o = out_y - 0.344136 * cb_o - 0.714136 * cr_o
-    b_o = out_y + 1.772 * cb_o
-    out_rgb = torch.cat([r_o, g_o, b_o], dim=1).clamp(0.0, 1.0).permute(0, 2, 3, 1)
+        # Resize reference directly to `(h2, w2)` (avoids upscaling `ref` to full `(H, W)` only to downsample!)
+        if ref.shape[-2:] == (h2, w2):
+            ref_2 = ref
+        elif ref.shape[-2] >= h2 and ref.shape[-1] >= w2:
+            ref_2 = F.interpolate(ref, size=(h2, w2), mode="area")
+        else:
+            ref_2 = F.interpolate(ref, size=(h2, w2), mode="bilinear", align_corners=False)
+        del ref
+        ref_y_2, ref_c_2 = _rgb_to_ycbcr(ref_2)
+        del ref_2
+
+        # 1. Wide low-frequency luminance lock (~20px full-res) — single blur on `(ref - tgt)` by linearity!
+        tgt_y_4 = F.interpolate(tgt_y, size=(h4, w4), mode="area")
+        ref_y_4 = F.interpolate(ref_y_2, size=(h4, w4), mode="area")
+        del ref_y_2
+        delta_y_lo = _gaussian_blur_2d(ref_y_4 - tgt_y_4, sigma=5.0)
+        del ref_y_4, tgt_y_4
+        delta_y = F.interpolate(delta_y_lo, size=(H, W), mode="bilinear", align_corners=False)
+        del delta_y_lo
+        # Prevent low-freq exposure shifts from clipping near-black shadows or near-white highlights
+        y_lo_guard = (tgt_y / 0.08).clamp(0.0, 1.0)
+        y_hi_guard = ((1.0 - tgt_y) / 0.08).clamp(0.0, 1.0)
+        y_guard = torch.where(delta_y < 0.0, y_lo_guard, y_hi_guard)
+        out_y = (tgt_y + delta_y * s * y_guard).clamp_(0.0, 1.0)
+        del tgt_y, delta_y, y_lo_guard, y_hi_guard, y_guard
+
+        # 2. Tighter mid-frequency chroma lock (~6px full-res) — single blur on `(ref - tgt)` + gamut guard!
+        tgt_c_2 = F.interpolate(tgt_c, size=(h2, w2), mode="area")
+        delta_c_mid = _gaussian_blur_2d(ref_c_2 - tgt_c_2, sigma=3.0)
+        del ref_c_2, tgt_c_2
+        delta_c = F.interpolate(delta_c_mid, size=(H, W), mode="bilinear", align_corners=False)
+        del delta_c_mid
+        # Chroma gamut guard: attenuate chroma shifts near extreme black/white where YCbCr -> RGB clips
+        c_raw_g = torch.minimum((out_y / 0.12).clamp(0.0, 1.0), ((1.0 - out_y) / 0.12).clamp(0.0, 1.0))
+        c_guard = (c_raw_g * c_raw_g * (3.0 - 2.0 * c_raw_g)).clamp(min=0.10)
+        s_c = min(1.0, s * float(max(0.0, chroma_midfreq_ratio)))
+        out_c = tgt_c + delta_c * (s_c * c_guard)
+        del tgt_c, delta_c, c_raw_g, c_guard
+
+        # BT.601 YCbCr -> RGB
+        cb_o, cr_o = out_c[:, 0:1], out_c[:, 1:2]
+        r_o = out_y + 1.402 * cr_o
+        g_o = out_y - 0.344136 * cb_o - 0.714136 * cr_o
+        b_o = out_y + 1.772 * cb_o
+        out_rgb = torch.cat([r_o, g_o, b_o], dim=1).clamp_(0.0, 1.0).permute(0, 2, 3, 1).to(
+            device=orig_device, dtype=orig_dtype
+        )
     if C > 3:
-        out_rgb = torch.cat([out_rgb, target_img[..., 3:].float()], dim=-1)
-    return out_rgb.to(dtype=orig_dtype)
+        out_rgb = torch.cat([out_rgb, target_img[..., 3:].to(device=orig_device, dtype=orig_dtype)], dim=-1)
+    return out_rgb
 
 
 def is_model_v_prediction(model) -> bool:
@@ -453,18 +506,18 @@ def build_zsnr_safe_partial_sigmas(
     sched = str(scheduler or "").lower()
     if model_sampling is None or d >= 0.999 or d <= 1e-4:
         return None
-    if sched not in ("karras", "exponential"):
+    if sched not in ("karras", "exponential", "polyexponential"):
         return None
     try:
         s_max = float(getattr(model_sampling, "sigma_max", 14.614642))
         s_min = float(getattr(model_sampling, "sigma_min", 0.0291675))
     except Exception:
         return None
-    if not math.isfinite(s_max) or s_max <= 100.0:
+    if math.isnan(s_max) or (math.isfinite(s_max) and s_max <= 100.0):
         return None
 
-    safe_s_max = min(s_max, float(standard_sdxl_sigma_max))
-    safe_s_min = max(1e-4, min(s_min, safe_s_max * 0.1))
+    safe_s_max = float(standard_sdxl_sigma_max) if not math.isfinite(s_max) else min(s_max, float(standard_sdxl_sigma_max))
+    safe_s_min = max(1e-4, min(s_min if math.isfinite(s_min) else 0.0291675, safe_s_max * 0.1))
     st = max(1, int(steps))
     total_steps = max(st, int(st / max(1e-4, d)))
 
@@ -476,6 +529,7 @@ def build_zsnr_safe_partial_sigmas(
         sigmas = (max_inv_rho + ramp * (min_inv_rho - max_inv_rho)) ** rho
         sigmas = torch.cat([sigmas, torch.zeros(1, dtype=torch.float32)], dim=0)
     else:
+        # Both `exponential` and `polyexponential` (rho=1.0) follow log-linear decay
         sigmas = torch.linspace(math.log(safe_s_max), math.log(safe_s_min), total_steps, dtype=torch.float32).exp()
         sigmas = torch.cat([sigmas, torch.zeros(1, dtype=torch.float32)], dim=0)
 
@@ -645,22 +699,29 @@ def attach_frequency_structure_anchor(
     if strength <= 1e-4 and boost <= 1e-4:
         return model
 
-    z_ref_orig = z_ref.detach().float()
-    z_ref_scaled = z_ref_orig
+    z_ref_scaled = z_ref.detach().float()
+    z_ref_raw_holder: List[Optional[torch.Tensor]] = [z_ref_scaled]
+    scaled_done = False
     try:
         inner_m = model.get_model_object("model")
         if inner_m is not None and hasattr(inner_m, "process_latent_in"):
-            z_ref_scaled = inner_m.process_latent_in(z_ref_orig).float()
+            z_ref_scaled = inner_m.process_latent_in(z_ref_scaled).float()
+            scaled_done = True
         else:
             lf = model.get_model_object("latent_format")
             if lf is not None and hasattr(lf, "process_in"):
-                z_ref_scaled = lf.process_in(z_ref_orig).float()
+                z_ref_scaled = lf.process_in(z_ref_scaled).float()
+                scaled_done = True
     except Exception:
         pass
 
+    if scaled_done:
+        z_ref_raw_holder[0] = None
+
     blur_sigma = 2.0 * max(1.0, min(2.5, float(scale_ratio)))
     mid_sigma = 0.85
-    ref_cache: List[Any] = [z_ref_scaled.cpu(), False]
+    ref_cache: List[Any] = [z_ref_scaled.cpu(), scaled_done]
+    precomp_cache: Dict[Tuple[Any, ...], Dict[str, torch.Tensor]] = {}
     model_ref = weakref.ref(model)
 
     def structure_anchor_post_cfg(args: dict):
@@ -669,12 +730,15 @@ def attach_frequency_structure_anchor(
         model_options = args.get("model_options", {})
 
         if not ref_cache[1]:
+            raw_ref = z_ref_raw_holder[0]
             inner_m = args.get("model", None)
-            if inner_m is not None and hasattr(inner_m, "process_latent_in"):
+            if raw_ref is not None and inner_m is not None and hasattr(inner_m, "process_latent_in"):
                 try:
-                    ref_cache[0] = inner_m.process_latent_in(z_ref_orig.to(denoised.device)).float().cpu()
+                    ref_cache[0] = inner_m.process_latent_in(raw_ref.to(denoised.device)).float().cpu()
+                    precomp_cache.clear()
                 except Exception:
                     pass
+            z_ref_raw_holder[0] = None
             ref_cache[1] = True
 
         # Measure exact local progress [0.0 -> 1.0] along the Highres Fix schedule
@@ -702,6 +766,8 @@ def attach_frequency_structure_anchor(
         boost_active = (boost > 1e-4) and (0.25 <= local_prog <= 0.82)
 
         if (not anchor_active and not boost_active) or denoised.ndim not in (4, 5) or min(denoised.shape[-2:]) <= 6:
+            if local_prog >= max(eff_anchor_end, 0.82 if boost > 1e-4 else 0.0):
+                precomp_cache.clear()
             return denoised
 
         orig_dtype = denoised.dtype
@@ -712,27 +778,53 @@ def attach_frequency_structure_anchor(
         else:
             out_f32 = denoised.float()
 
-        ref_t = ref_cache[0].to(device=out_f32.device, dtype=torch.float32)
-        if ref_t.ndim == 5:
-            Br, Cr, Tr, Hr, Wr = ref_t.shape
-            ref_t = ref_t.permute(0, 2, 1, 3, 4).reshape(Br * Tr, Cr, Hr, Wr)
-        if ref_t.shape[-2:] != out_f32.shape[-2:]:
-            ref_t = F.interpolate(ref_t, size=out_f32.shape[-2:], mode="bilinear", align_corners=False)
-        if ref_t.shape[0] != out_f32.shape[0]:
-            ref_t = ref_t[:1].expand(out_f32.shape[0], -1, -1, -1)
+        cache_key = (tuple(out_f32.shape), out_f32.device)
+        ref_pre = precomp_cache.get(cache_key)
+        if ref_pre is None:
+            precomp_cache.clear()
+            ref_t = ref_cache[0].to(device=out_f32.device, dtype=torch.float32)
+            if ref_t.ndim == 5:
+                Br, Cr, Tr, Hr, Wr = ref_t.shape
+                ref_t = ref_t.permute(0, 2, 1, 3, 4).reshape(Br * Tr, Cr, Hr, Wr)
+            if ref_t.shape[-2:] != out_f32.shape[-2:]:
+                ref_t = F.interpolate(ref_t, size=out_f32.shape[-2:], mode="bilinear", align_corners=False)
+            if ref_t.shape[0] != out_f32.shape[0]:
+                ref_t = ref_t[:1].expand(out_f32.shape[0], -1, -1, -1)
+
+            ref_low = _gaussian_blur_2d(ref_t, sigma=blur_sigma)
+            ref_lp_mid = _gaussian_blur_2d(ref_t, sigma=mid_sigma)
+            ref_mid = ref_lp_mid - ref_low
+            edge_ref = _gaussian_blur_2d(ref_mid.abs().mean(dim=1, keepdim=True), sigma=1.4)
+            med_edge = torch.quantile(edge_ref.flatten(1), 0.60, dim=1, keepdim=True).view(-1, 1, 1, 1).clamp(min=1e-4)
+            smooth_bg = (1.0 - (edge_ref / (med_edge * 1.15)).clamp(0.0, 1.0)) ** 1.5
+            ref_dc = ref_t.mean(dim=(-2, -1), keepdim=True)
+            ref_pre = {
+                "ref_low": ref_low,
+                "ref_lp_mid": ref_lp_mid,
+                "ref_mid": ref_mid,
+                "edge_ref": edge_ref,
+                "smooth_bg": smooth_bg,
+                "ref_dc": ref_dc,
+            }
+            if anti_hallucination_midband:
+                ref_very_low = _gaussian_blur_2d(ref_t, sigma=blur_sigma * 2.0)
+                ref_struct = _gaussian_blur_2d((ref_lp_mid - ref_very_low).abs().mean(dim=1, keepdim=True), sigma=1.6)
+                med_struct = torch.quantile(ref_struct.flatten(1), 0.65, dim=1, keepdim=True).view(-1, 1, 1, 1).clamp(min=1e-4)
+                smooth_region = (1.0 - (ref_struct / (med_struct * 1.25 + 0.02)).clamp(0.0, 1.0)) ** 1.5
+                ref_pre["ref_struct"] = ref_struct
+                ref_pre["smooth_region"] = smooth_region
+            precomp_cache[cache_key] = ref_pre
+
+        ref_low = ref_pre["ref_low"]
+        ref_lp_mid = ref_pre["ref_lp_mid"]
+        ref_mid = ref_pre["ref_mid"]
+        edge_ref = ref_pre["edge_ref"]
+        smooth_bg = ref_pre["smooth_bg"]
 
         out_low = _gaussian_blur_2d(out_f32, sigma=blur_sigma)
-        ref_low = _gaussian_blur_2d(ref_t, sigma=blur_sigma)
-
         out_lp_mid = _gaussian_blur_2d(out_f32, sigma=mid_sigma)
-        ref_lp_mid = _gaussian_blur_2d(ref_t, sigma=mid_sigma)
         out_mid = out_lp_mid - out_low
-        ref_mid = ref_lp_mid - ref_low
         out_high = out_f32 - out_lp_mid
-
-        edge_ref = _gaussian_blur_2d(ref_mid.abs().mean(dim=1, keepdim=True), sigma=1.4)
-        med_edge = torch.quantile(edge_ref.flatten(1), 0.60, dim=1, keepdim=True).view(-1, 1, 1, 1).clamp(min=1e-4)
-        smooth_bg = (1.0 - (edge_ref / (med_edge * 1.15)).clamp(0.0, 1.0)) ** 1.5
         hallucination_mask = torch.zeros_like(smooth_bg)
 
         if anchor_active:
@@ -751,10 +843,8 @@ def attach_frequency_structure_anchor(
             creation_gate = ((edge_out - edge_ref * 1.12) / (edge_ref * 0.25 + 0.015)).clamp(0.0, 1.0)
 
             if anti_hallucination_midband:
-                ref_very_low = _gaussian_blur_2d(ref_t, sigma=blur_sigma * 2.0)
-                ref_struct = _gaussian_blur_2d((ref_lp_mid - ref_very_low).abs().mean(dim=1, keepdim=True), sigma=1.6)
-                med_struct = torch.quantile(ref_struct.flatten(1), 0.65, dim=1, keepdim=True).view(-1, 1, 1, 1).clamp(min=1e-4)
-                smooth_region = (1.0 - (ref_struct / (med_struct * 1.25 + 0.02)).clamp(0.0, 1.0)) ** 1.5
+                ref_struct = ref_pre["ref_struct"]
+                smooth_region = ref_pre["smooth_region"]
 
                 delta_low_mid = _gaussian_blur_2d((out_lp_mid - ref_lp_mid).abs().mean(dim=1, keepdim=True), sigma=1.2)
                 blob_gate = ((delta_low_mid - ref_struct * 0.85) / (ref_struct * 0.30 + 0.03)).clamp(0.0, 1.0)
@@ -801,7 +891,7 @@ def attach_frequency_structure_anchor(
         if anchor_active:
             w_dc = min(0.30, strength * float(dc_lock_ratio) * env_mac)
             if w_dc > 1e-4:
-                ref_dc = ref_t.mean(dim=(-2, -1), keepdim=True)
+                ref_dc = ref_pre["ref_dc"]
                 out_dc = out_new.mean(dim=(-2, -1), keepdim=True)
                 out_new = out_new + (ref_dc - out_dc) * w_dc
 
@@ -817,22 +907,32 @@ def _build_1d_tile_starts(total: int, tile: int, overlap: int, shift: int = 0) -
     """
     Computes 1D tile start coordinates covering `[0, total]` with guaranteed >= `overlap`
     between adjacent tiles and optional per-step cyclic shift `shift` so tile boundaries move
-    every denoising step without ever leaving uncovered margins!
+    every denoising step without ever leaving uncovered margins or near-duplicate edge tiles!
     """
     if total <= tile:
         return [0]
     stride = max(8, tile - max(4, min(overlap, tile // 2)))
+    min_gap = max(4, stride // 3)
     starts: List[int] = [0]
     # Add shifted interior anchor if shift > 0
     s_off = int(shift) % stride
-    cur = s_off if (s_off > 0 and s_off < stride) else stride
+    cur = max(min_gap, s_off) if (s_off > 0 and s_off < stride) else stride
     while cur + tile < total:
         if cur != starts[-1]:
             starts.append(cur)
         cur += stride
     last = total - tile
     if last != starts[-1]:
-        starts.append(last)
+        if len(starts) >= 2 and (last - starts[-1]) < min_gap:
+            if (last - starts[-2]) <= stride:
+                # Previous tile is redundant — dropping it saves a full tile pass while keeping >= overlap
+                starts[-1] = last
+            else:
+                # Re-center the penultimate tile between starts[-2] and last so both overlaps exceed `overlap`
+                starts[-1] = (starts[-2] + last) // 2
+                starts.append(last)
+        else:
+            starts.append(last)
     return sorted(set(starts))
 
 
@@ -849,10 +949,19 @@ def _make_cosine_tile_weight(
     device: torch.device,
 ) -> torch.Tensor:
     """
-    Builds a smooth raised-cosine (`sin^2`) feather weight `[1, 1, h, w]` that tapers smoothly
-    to `1e-3` ONLY along interior boundaries (where another overlapping tile exists), while
+    Builds (and caches) a smooth raised-cosine (`sin^2`) feather weight `[1, 1, h, w]` that tapers
+    smoothly to `1e-3` ONLY along interior boundaries (where another overlapping tile exists), while
     staying strictly `1.0` along outer canvas edges so borders never dim or drop weight!
     """
+    has_top = y0 > 0
+    has_bot = y1 < total_h
+    has_left = x0 > 0
+    has_right = x1 < total_w
+    key = (int(h), int(w), has_top, has_bot, has_left, has_right, int(feather), device)
+    cached = _COSINE_TILE_WEIGHT_CACHE.get(key)
+    if cached is not None:
+        return cached
+
     wy = torch.ones(h, device=device, dtype=torch.float32)
     wx = torch.ones(w, device=device, dtype=torch.float32)
     f_y = max(2, min(int(feather), h // 2))
@@ -863,16 +972,20 @@ def _make_cosine_tile_weight(
     ramp_x = torch.sin(torch.linspace(0.0, 0.5 * math.pi, f_x, device=device, dtype=torch.float32)) ** 2
     ramp_x = ramp_x.clamp(min=1e-3)
 
-    if y0 > 0:
+    if has_top:
         wy[:f_y] = wy[:f_y] * ramp_y
-    if y1 < total_h:
+    if has_bot:
         wy[-f_y:] = wy[-f_y:] * ramp_y.flip(0)
-    if x0 > 0:
+    if has_left:
         wx[:f_x] = wx[:f_x] * ramp_x
-    if x1 < total_w:
+    if has_right:
         wx[-f_x:] = wx[-f_x:] * ramp_x.flip(0)
 
-    return (wy[:, None] * wx[None, :]).view(1, 1, h, w)
+    mask = (wy[:, None] * wx[None, :]).view(1, 1, h, w)
+    if len(_COSINE_TILE_WEIGHT_CACHE) > 64:
+        _COSINE_TILE_WEIGHT_CACHE.clear()
+    _COSINE_TILE_WEIGHT_CACHE[key] = mask
+    return mask
 
 
 def _slice_conditioning_dict_for_tile(
@@ -883,8 +996,9 @@ def _slice_conditioning_dict_for_tile(
     x1: int,
     H_lat: int,
     W_lat: int,
+    tile_adm_tail: Optional[torch.Tensor] = None,
 ) -> dict:
-    """Safely slices any spatial tensors (`control`, `concat_latent_image`, etc.) inside `c` for a 4D or 5D latent tile."""
+    """Safely slices any spatial tensors (`c_concat`) and aligns SDXL tile-size `c_adm` (`y`) for a tile."""
     if not isinstance(c_dict, dict):
         return c_dict
     c_tile = dict(c_dict)
@@ -892,6 +1006,11 @@ def _slice_conditioning_dict_for_tile(
     c_concat = c_tile.get("c_concat", None)
     if isinstance(c_concat, torch.Tensor) and c_concat.ndim in (4, 5) and c_concat.shape[-2:] == (H_lat, W_lat):
         c_tile["c_concat"] = c_concat[..., y0:y1, x0:x1]
+    if tile_adm_tail is not None:
+        y_val = c_tile.get("y", None)
+        if isinstance(y_val, torch.Tensor) and y_val.ndim == 2 and y_val.shape[1] == 2816:
+            tail = tile_adm_tail.to(device=y_val.device, dtype=y_val.dtype).expand(y_val.shape[0], -1)
+            c_tile["y"] = torch.cat([y_val[:, :1280], tail], dim=1)
     return c_tile
 
 
@@ -926,6 +1045,37 @@ def attach_latent_multidiffusion_wrapper(
 
     existing_wrapper = model.model_options.get("model_function_wrapper", None)
     step_state: Dict[str, Any] = {"last_sigma": None, "step_idx": 0}
+    model_ref = weakref.ref(model)
+    adm_tail_cache: Dict[Tuple[int, int], Optional[torch.Tensor]] = {}
+
+    def _get_tile_adm_tail(th_lat: int, tw_lat: int) -> Optional[torch.Tensor]:
+        t_h_px = int(th_lat * k)
+        t_w_px = int(tw_lat * k)
+        key = (t_h_px, t_w_px)
+        if key in adm_tail_cache:
+            return adm_tail_cache[key]
+        tail: Optional[torch.Tensor] = None
+        try:
+            m_obj = model_ref()
+            inner_m = getattr(m_obj, "model", None) if m_obj is not None else None
+            embedder = getattr(inner_m, "embedder", None)
+            if embedder is not None and callable(embedder) and int(getattr(inner_m, "adm_channels", 0) or 0) == 2816:
+                with torch.no_grad():
+                    parts = [
+                        embedder(torch.tensor([float(t_h_px)])),
+                        embedder(torch.tensor([float(t_w_px)])),
+                        embedder(torch.tensor([0.0])),
+                        embedder(torch.tensor([0.0])),
+                        embedder(torch.tensor([float(t_h_px)])),
+                        embedder(torch.tensor([float(t_w_px)])),
+                    ]
+                    flat = torch.flatten(torch.cat(parts)).unsqueeze(0)
+                    if flat.shape[1] == 1536:
+                        tail = flat.detach().cpu()
+        except Exception:
+            tail = None
+        adm_tail_cache[key] = tail
+        return tail
 
     def multidiffusion_unet_wrapper(apply_model_fn, args_dict):
         input_x = args_dict["input"]
@@ -1001,9 +1151,11 @@ def attach_latent_multidiffusion_wrapper(
                 wsum_sharp[..., y0:y1, x0:x1] += w_sharp
 
         # Check if we can batch multiple uniform-sized tiles together (fast on A100/H100/5090!)
+        # Divide `max_tile_batch` by outer `B` so `B > 1` (or CFG-batched inputs) never multiplies VRAM!
         # Note: if `c` contains a ControlNet (`control`), run 1 tile at a time for safety.
         has_spatial_ctrl = isinstance(c, dict) and (c.get("control", None) is not None)
-        eff_batch = 1 if has_spatial_ctrl else max_tile_batch
+        eff_batch = 1 if has_spatial_ctrl else max(1, max_tile_batch // max(1, B))
+        tile_adm_tail = _get_tile_adm_tail(th, tw) if (isinstance(c, dict) and isinstance(c.get("y", None), torch.Tensor)) else None
 
         for start_i in range(0, len(coords), eff_batch):
             chunk = coords[start_i : start_i + eff_batch]
@@ -1012,7 +1164,9 @@ def attach_latent_multidiffusion_wrapper(
             if n_tiles == 1:
                 y0, y1, x0, x1 = chunk[0]
                 x_tile = input_x[..., y0:y1, x0:x1].contiguous()
-                c_tile = _slice_conditioning_dict_for_tile(c, y0, y1, x0, x1, H_lat, W_lat)
+                c_tile = _slice_conditioning_dict_for_tile(
+                    c, y0, y1, x0, x1, H_lat, W_lat, tile_adm_tail=tile_adm_tail
+                )
                 tile_args = {"input": x_tile, "timestep": timestep, "c": c_tile, "cond_or_uncond": args_dict.get("cond_or_uncond", [0])}
                 if existing_wrapper is not None:
                     out_tile = existing_wrapper(apply_model_fn, tile_args)
@@ -1024,12 +1178,26 @@ def attach_latent_multidiffusion_wrapper(
                 x_batch = torch.cat(
                     [input_x[..., y0:y1, x0:x1] for (y0, y1, x0, x1) in chunk], dim=0
                 ).contiguous()
-                t_batch = timestep.repeat(n_tiles) if isinstance(timestep, torch.Tensor) else timestep
+                if isinstance(timestep, torch.Tensor):
+                    if timestep.ndim == 0:
+                        t_batch = timestep
+                    elif timestep.shape[0] == 1 and B > 1:
+                        t_batch = timestep.expand((B,) + timestep.shape[1:]).repeat(
+                            (n_tiles,) + (1,) * (timestep.ndim - 1)
+                        )
+                    else:
+                        t_batch = timestep.repeat((n_tiles,) + (1,) * (timestep.ndim - 1))
+                else:
+                    t_batch = timestep
 
                 c_batch: Dict[str, Any] = {}
                 for ck, cv in (c.items() if isinstance(c, dict) else []):
                     if ck == "c_concat" and isinstance(cv, torch.Tensor) and cv.ndim in (4, 5) and cv.shape[-2:] == (H_lat, W_lat):
                         c_batch[ck] = torch.cat([cv[..., y0:y1, x0:x1] for (y0, y1, x0, x1) in chunk], dim=0)
+                    elif ck == "y" and tile_adm_tail is not None and isinstance(cv, torch.Tensor) and cv.ndim == 2 and cv.shape[1] == 2816:
+                        tail = tile_adm_tail.to(device=cv.device, dtype=cv.dtype).expand(cv.shape[0], -1)
+                        y_tile = torch.cat([cv[:, :1280], tail], dim=1)
+                        c_batch[ck] = y_tile.repeat(n_tiles, 1) if cv.shape[0] == B else y_tile
                     elif isinstance(cv, torch.Tensor) and cv.ndim >= 1 and cv.shape[0] == B:
                         c_batch[ck] = cv.repeat((n_tiles,) + (1,) * (cv.ndim - 1))
                     elif ck == "transformer_options" and isinstance(cv, dict):
@@ -1059,23 +1227,31 @@ def attach_latent_multidiffusion_wrapper(
 
         merged_smooth = accum_low / wsum_low.clamp(min=1e-6)
         if frequency_split_blend and accum_sharp is not None and wsum_sharp is not None:
-            # Whole-canvas frequency-split Partition-of-Unity merge:
-            # - Low-freq structure/lighting comes from smooth raised-cosine `merged_smooth` (zero seams!)
-            # - High-freq micro-texture comes from cubic winner-take-most `merged_sharp` (zero overlap blur!)
-            # - Reconstructs any consistent field to exact float32 precision with zero tile-border reflections!
+            # Whole-canvas frequency-split Partition-of-Unity merge using 1 linear blur:
+            # G(merged_smooth) + (merged_sharp - G(merged_sharp)) == merged_sharp + G(merged_smooth - merged_sharp)
             merged_sharp = accum_sharp / wsum_sharp.clamp(min=1e-6)
             if is_5d:
                 ms_4d = merged_smooth.permute(0, 2, 1, 3, 4).reshape(B * T, C, H_lat, W_lat)
                 mh_4d = merged_sharp.permute(0, 2, 1, 3, 4).reshape(B * T, C, H_lat, W_lat)
-                merged_4d = _gaussian_blur_2d(ms_4d, sigma=1.5) + (mh_4d - _gaussian_blur_2d(mh_4d, sigma=1.5))
+                merged_4d = mh_4d + _gaussian_blur_2d(ms_4d - mh_4d, sigma=1.5)
                 merged_f = merged_4d.reshape(B, T, C, H_lat, W_lat).permute(0, 2, 1, 3, 4).contiguous()
             else:
-                merged_lo = _gaussian_blur_2d(merged_smooth, sigma=1.5)
-                merged_hi = merged_sharp - _gaussian_blur_2d(merged_sharp, sigma=1.5)
-                merged_f = merged_lo + merged_hi
+                merged_f = merged_sharp + _gaussian_blur_2d(merged_smooth - merged_sharp, sigma=1.5)
         else:
             merged_f = merged_smooth
         return merged_f.to(dtype=input_x.dtype)
 
     model.set_model_unet_function_wrapper(multidiffusion_unet_wrapper)
     return model
+
+
+try:
+    from ..nodes.smart_loader_node import register_unload_cleanup_callback as _register_hires_cleanup
+except Exception:
+    try:
+        from nodes.smart_loader_node import register_unload_cleanup_callback as _register_hires_cleanup
+    except Exception:
+        _register_hires_cleanup = None
+
+if _register_hires_cleanup is not None:
+    _register_hires_cleanup(clear_hybrid_hires_caches)

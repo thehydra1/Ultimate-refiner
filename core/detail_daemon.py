@@ -8,6 +8,8 @@ Portions of schedule evaluation adapted from sd-webui-detail-daemon
 """
 
 import math
+import threading
+import weakref
 from typing import Optional, Tuple, Dict, Any
 import numpy as np
 import torch
@@ -275,6 +277,8 @@ def modify_sigmas_tensor(
     end_offset: float = 0.0,
     fade: float = 0.0,
     smooth: bool = True,
+    is_flow_matching: bool = False,
+    cfg_scale_override: float = 0.0,
 ) -> Tuple[torch.Tensor, np.ndarray]:
     """
     Applies the Detail Daemon schedule to a 1D `SIGMAS` tensor of length `N + 1`.
@@ -299,8 +303,10 @@ def modify_sigmas_tensor(
         smooth=smooth,
     )
 
+    default_mult = 2.5 if is_flow_matching else 3.0
+    cfg_mult = float(cfg_scale_override) if float(cfg_scale_override) > 0.0 else default_mult
     for i in range(num_steps):
-        mult = float(dd_schedule[i]) * 0.1 * 3.0
+        mult = float(dd_schedule[i]) * 0.1 * cfg_mult
         mult = max(-0.45, min(0.45, mult))
         factor = max(0.05, 1.0 - mult)
         sigmas_clone[i] = sigmas_clone[i] * factor
@@ -308,57 +314,139 @@ def modify_sigmas_tensor(
     return sigmas_clone, dd_schedule
 
 
-_SIGMAS_CPU_CACHE: Dict[Tuple[int, int], torch.Tensor] = {}
+class _TensorIdentityWeakRef(weakref.ref):
+    """Weak reference hashing & comparing strictly by object identity (never calls Tensor.__eq__)."""
+
+    __slots__ = ("_obj_id",)
+
+    def __new__(cls, ob, callback=None):
+        self = super().__new__(cls, ob, callback)
+        self._obj_id = id(ob)
+        return self
+
+    def __hash__(self) -> int:
+        return self._obj_id
+
+    def __eq__(self, other: object) -> bool:
+        if self is other:
+            return True
+        if not isinstance(other, weakref.ref):
+            return False
+        a = self()
+        b = other()
+        return a is not None and a is b
+
+
+class _TensorIdentityWeakKeyDict(weakref.WeakKeyDictionary):
+    """WeakKeyDictionary safe for multi-element torch.Tensor keys (avoids Tensor.__eq__ RuntimeError & id() ABA)."""
+
+    def get(self, key, default=None):
+        try:
+            wr = _TensorIdentityWeakRef(key)
+        except TypeError:
+            return default
+        return self.data.get(wr, default)
+
+    def __getitem__(self, key):
+        return self.data[_TensorIdentityWeakRef(key)]
+
+    def __setitem__(self, key, value):
+        self.data[_TensorIdentityWeakRef(key, self._remove)] = value
+
+    def __delitem__(self, key):
+        del self.data[_TensorIdentityWeakRef(key)]
+
+    def __contains__(self, key) -> bool:
+        try:
+            wr = _TensorIdentityWeakRef(key)
+        except TypeError:
+            return False
+        return wr in self.data
+
+    def pop(self, key, *args):
+        return self.data.pop(_TensorIdentityWeakRef(key), *args)
+
+
+_SIGMAS_CPU_CACHE: "weakref.WeakKeyDictionary[torch.Tensor, Tuple[int, torch.Tensor]]" = _TensorIdentityWeakKeyDict()
+_SIGMAS_CPU_LOCK = threading.Lock()
 _DEVICE_GEN_CACHE: Dict[Any, torch.Generator] = {}
+_DEVICE_GEN_LOCK = threading.Lock()
 _FREQ_FILTER_CACHE: Dict[Tuple[Any, str, int, int, float], torch.Tensor] = {}
 
 
-def _get_cached_sigmas_cpu(sample_sigmas: torch.Tensor) -> torch.Tensor:
+def clear_detail_daemon_caches() -> None:
+    """Clears cached GPU/CPU tensors and RNG generators on ComfyUI model unload / VRAM free."""
+    _DD_SCHEDULE_CACHE.clear()
+    with _SIGMAS_CPU_LOCK:
+        _SIGMAS_CPU_CACHE.clear()
+    with _DEVICE_GEN_LOCK:
+        _DEVICE_GEN_CACHE.clear()
+    _FREQ_FILTER_CACHE.clear()
+
+
+def _get_cached_sigmas_cpu(
+    sample_sigmas: torch.Tensor,
+    transformer_options: Optional[dict] = None,
+) -> torch.Tensor:
     """
-    Returns a CPU float32 copy of `sample_sigmas`, cached by `(id, len, _version)` so
-    GPU-to-CPU schedule transfers happen at most once per generation instead of per step/block.
+    Returns a CPU float32 copy of `sample_sigmas`, using step-scoped `transformer_options["_ur_sigmas_cpu"]`
+    and a `WeakKeyDictionary` keyed by the tensor object itself (eliminating raw `id()` ABA reuse bugs).
     """
     if not sample_sigmas.is_cuda and sample_sigmas.dtype == torch.float32:
         return sample_sigmas
-    key = (
-        id(sample_sigmas),
-        int(sample_sigmas.numel()),
-        int(sample_sigmas._version) if (not sample_sigmas.is_inference()) else 0,
-    )
-    cached = _SIGMAS_CPU_CACHE.get(key)
-    if cached is None:
-        cached = sample_sigmas.detach().to(device="cpu", dtype=torch.float32)
-        if len(_SIGMAS_CPU_CACHE) > 64:
-            _SIGMAS_CPU_CACHE.clear()
-        _SIGMAS_CPU_CACHE[key] = cached
+
+    ver = int(sample_sigmas._version) if (not sample_sigmas.is_inference()) else 0
+    if isinstance(transformer_options, dict):
+        scoped = transformer_options.get("_ur_sigmas_cpu")
+        if scoped is not None and scoped[0] is sample_sigmas and scoped[1] == ver:
+            return scoped[2]
+
+    with _SIGMAS_CPU_LOCK:
+        try:
+            entry = _SIGMAS_CPU_CACHE.get(sample_sigmas)
+        except TypeError:
+            entry = None
+        if entry is not None and entry[0] == ver:
+            cached = entry[1]
+        else:
+            cached = sample_sigmas.detach().to(device="cpu", dtype=torch.float32)
+            try:
+                _SIGMAS_CPU_CACHE[sample_sigmas] = (ver, cached)
+            except TypeError:
+                pass
+
+    if isinstance(transformer_options, dict):
+        transformer_options["_ur_sigmas_cpu"] = (sample_sigmas, ver, cached)
     return cached
 
 
 def _seeded_randn(shape: Tuple[int, ...], device: torch.device, seed: int) -> torch.Tensor:
     """
     Generates deterministic float32 Gaussian noise directly on `device` when supported,
-    eliminating per-step CPU `torch.randn` -> PCIe `.to(device)` synchronization stalls.
+    thread-safe via `_DEVICE_GEN_LOCK`, eliminating per-step CPU -> PCIe stalls.
     """
-    try:
-        gen = _DEVICE_GEN_CACHE.get(device)
-        if gen is None:
-            gen = torch.Generator(device=device)
-            _DEVICE_GEN_CACHE[device] = gen
-        gen.manual_seed(int(seed))
-        return torch.randn(shape, generator=gen, device=device, dtype=torch.float32)
-    except Exception:
-        gen = _DEVICE_GEN_CACHE.get("cpu")
-        if gen is None:
-            gen = torch.Generator(device="cpu")
-            _DEVICE_GEN_CACHE["cpu"] = gen
-        gen.manual_seed(int(seed))
-        return torch.randn(shape, generator=gen, dtype=torch.float32).to(device)
+    with _DEVICE_GEN_LOCK:
+        try:
+            gen = _DEVICE_GEN_CACHE.get(device)
+            if gen is None:
+                gen = torch.Generator(device=device)
+                _DEVICE_GEN_CACHE[device] = gen
+            gen.manual_seed(int(seed))
+            return torch.randn(shape, generator=gen, device=device, dtype=torch.float32)
+        except Exception:
+            gen = _DEVICE_GEN_CACHE.get("cpu")
+            if gen is None:
+                gen = torch.Generator(device="cpu")
+                _DEVICE_GEN_CACHE["cpu"] = gen
+            gen.manual_seed(int(seed))
+            return torch.randn(shape, generator=gen, dtype=torch.float32).to(device)
 
 
 def is_partial_denoise_schedule(
     sample_sigmas: Optional[torch.Tensor],
     s_max: float = 14.614642,
     is_flow_matching: bool = False,
+    transformer_options: Optional[dict] = None,
 ) -> bool:
     """
     Returns True when `sample_sigmas` represents a partial-denoise schedule
@@ -368,7 +456,7 @@ def is_partial_denoise_schedule(
     if sample_sigmas is None or not isinstance(sample_sigmas, torch.Tensor) or len(sample_sigmas) <= 2:
         return False
     try:
-        sigs_cpu = _get_cached_sigmas_cpu(sample_sigmas)
+        sigs_cpu = _get_cached_sigmas_cpu(sample_sigmas, transformer_options=transformer_options)
         first_sig = float(sigs_cpu[0])
         s_max_f = float(s_max)
         # Full-denoise Flow-Matching schedules start at sigma == 1.0 (1.0 * s_max), whereas shifted
@@ -418,10 +506,11 @@ def estimate_step_progress_from_sigma(
     sample_sigmas: Optional[torch.Tensor] = None,
     s_max: Optional[float] = None,
     s_min: Optional[float] = None,
+    transformer_options: Optional[dict] = None,
 ) -> float:
     """
     Maps a current scalar `sigma_val` during sampling to normalized progress `t` in [0.0, 1.0].
-    - On full-denoise schedules (`sample_sigmas[0] >= s_max * 0.78`), uses the exact cached index
+    - On full-denoise schedules (`sample_sigmas[0] >= min(s_max, 14.614642) * 0.78`), uses the exact cached index
       position in `[0.0, 1.0]`.
     - On partial-denoise schedules (e.g., USDU / BasicScheduler with `denoise = 0.45` or `0.30`),
       maps the truncated schedule across `[t_start_global, 1.0]` so early-step genesis hooks
@@ -445,7 +534,7 @@ def estimate_step_progress_from_sigma(
 
     if sample_sigmas is not None and isinstance(sample_sigmas, torch.Tensor) and len(sample_sigmas) > 2:
         try:
-            sigs_cpu = _get_cached_sigmas_cpu(sample_sigmas)
+            sigs_cpu = _get_cached_sigmas_cpu(sample_sigmas, transformer_options=transformer_options)
             active_sigs = sigs_cpu[:-1]
             n_steps = len(active_sigs)
             deltas = (active_sigs - sigma_val).abs()
@@ -453,7 +542,11 @@ def estimate_step_progress_from_sigma(
             local_t = float(max(0.0, min(1.0, idx / float(max(1, n_steps - 1)))))
 
             first_sig = float(active_sigs[0])
-            full_thresh = (s_max_val * 0.985) if (is_flow_matching or s_max_val <= 1.05) else (s_max_val * 0.78)
+            full_thresh = (
+                (s_max_val * 0.985)
+                if (is_flow_matching or s_max_val <= 1.05)
+                else (min(s_max_val, 14.614642) * 0.78)
+            )
             if first_sig >= full_thresh:
                 return local_t
 
@@ -506,22 +599,22 @@ def _high_pass_fourier_noise(
     n_unique = (B // 2) if (B > 2 and B % 2 == 0) else 1
     raw_noise = _seeded_randn((n_unique,) + mid_shape + (H, W), like_tensor.device, step_seed)
 
-    key = (like_tensor.device, "hp", H, W, 0.25)
+    key = (like_tensor.device, "hp_rfft", H, W, 0.25)
     hp_mask = _FREQ_FILTER_CACHE.get(key)
     if hp_mask is None:
-        crow, ccol = H // 2, W // 2
         radius_h = max(1, int(H * 0.25))
         radius_w = max(1, int(W * 0.25))
-        m = torch.ones((1, 1, H, W), device=like_tensor.device, dtype=torch.float32)
-        m[..., crow - radius_h : crow + radius_h, ccol - radius_w : ccol + radius_w] = 0.0
-        hp_mask = torch.fft.ifftshift(m, dim=(-2, -1))
+        fy_idx = torch.fft.fftfreq(H, d=1.0 / float(H), device=like_tensor.device).abs().view(1, 1, H, 1)
+        fx_idx = torch.fft.rfftfreq(W, d=1.0 / float(W), device=like_tensor.device).abs().view(1, 1, 1, W // 2 + 1)
+        low_box = (fy_idx < float(radius_h)) & (fx_idx < float(radius_w))
+        hp_mask = (~low_box).to(torch.float32)
         if len(_FREQ_FILTER_CACHE) > 64:
             _FREQ_FILTER_CACHE.clear()
         _FREQ_FILTER_CACHE[key] = hp_mask
 
-    mask_view = hp_mask.view((1,) * (like_tensor.ndim - 2) + (H, W))
-    freq = torch.fft.fftn(raw_noise, dim=(-2, -1))
-    hp_spatial = torch.fft.ifftn(freq * mask_view, dim=(-2, -1)).real
+    mask_view = hp_mask.view((1,) * (like_tensor.ndim - 2) + (H, W // 2 + 1))
+    freq = torch.fft.rfftn(raw_noise, dim=(-2, -1))
+    hp_spatial = torch.fft.irfftn(freq * mask_view, s=(H, W), dim=(-2, -1))
 
     std = hp_spatial.std(dim=(-2, -1), keepdim=True).clamp(min=1e-6)
     hp_normalized = (hp_spatial - hp_spatial.mean(dim=(-2, -1), keepdim=True)) / std
@@ -552,33 +645,40 @@ def _band_pass_fourier_noise(
     mid_shape = tuple(like_tensor.shape[1:-2])
     raw_noise = _seeded_randn((1,) + mid_shape + (H, W), like_tensor.device, step_seed)
 
-    key = (like_tensor.device, "bp", H, W, 0.42)
+    key = (like_tensor.device, "bp_rfft", H, W, 0.42)
     bp_mask = _FREQ_FILTER_CACHE.get(key)
     if bp_mask is None:
-        crow, ccol = H // 2, W // 2
         inner_h, inner_w = max(1, int(H * 0.12)), max(1, int(W * 0.12))
         outer_h, outer_w = max(inner_h + 1, int(H * 0.42)), max(inner_w + 1, int(W * 0.42))
-        m = torch.zeros((1, 1, H, W), device=like_tensor.device, dtype=torch.float32)
-        m[..., max(0, crow - outer_h) : min(H, crow + outer_h), max(0, ccol - outer_w) : min(W, ccol + outer_w)] = 1.0
-        m[..., max(0, crow - inner_h) : min(H, crow + inner_h), max(0, ccol - inner_w) : min(W, ccol + inner_w)] = 0.0
-        bp_mask = torch.fft.ifftshift(m, dim=(-2, -1))
+        fy_idx = torch.fft.fftfreq(H, d=1.0 / float(H), device=like_tensor.device).abs().view(1, 1, H, 1)
+        fx_idx = torch.fft.rfftfreq(W, d=1.0 / float(W), device=like_tensor.device).abs().view(1, 1, 1, W // 2 + 1)
+        in_outer = (fy_idx <= float(outer_h)) & (fx_idx <= float(outer_w))
+        in_inner = (fy_idx < float(inner_h)) & (fx_idx < float(inner_w))
+        bp_mask = (in_outer & (~in_inner)).to(torch.float32)
         if len(_FREQ_FILTER_CACHE) > 64:
             _FREQ_FILTER_CACHE.clear()
         _FREQ_FILTER_CACHE[key] = bp_mask
 
-    mask_view = bp_mask.view((1,) * (like_tensor.ndim - 2) + (H, W))
-    freq = torch.fft.fftn(raw_noise, dim=(-2, -1))
-    bp_spatial = torch.fft.ifftn(freq * mask_view, dim=(-2, -1)).real
+    mask_view = bp_mask.view((1,) * (like_tensor.ndim - 2) + (H, W // 2 + 1))
+    freq = torch.fft.rfftn(raw_noise, dim=(-2, -1))
+    bp_spatial = torch.fft.irfftn(freq * mask_view, s=(H, W), dim=(-2, -1))
 
     std = bp_spatial.std(dim=(-2, -1), keepdim=True).clamp(min=1e-6)
     bp_normalized = (bp_spatial - bp_spatial.mean(dim=(-2, -1), keepdim=True)) / std
 
-    # Apply a smooth center-weighted spatial envelope so CADS mid-band pose drift nudges the main subject
+    # Apply a cached smooth center-weighted spatial envelope so CADS mid-band pose drift nudges the main subject
     # without seeding 40-120px mid-frequency blobs in the outer background/corners!
-    cy_grid = torch.linspace(-1.0, 1.0, H, device=like_tensor.device, dtype=torch.float32).view(1, 1, H, 1)
-    cx_grid = torch.linspace(-1.0, 1.0, W, device=like_tensor.device, dtype=torch.float32).view(1, 1, 1, W)
-    r2 = cy_grid * cy_grid + cx_grid * cx_grid
-    center_env = (0.15 + 0.85 * torch.exp(-1.6 * r2)).view((1,) * (like_tensor.ndim - 2) + (H, W))
+    env_key = (like_tensor.device, "bp_env", H, W, 1.6)
+    center_env_4d = _FREQ_FILTER_CACHE.get(env_key)
+    if center_env_4d is None:
+        cy_grid = torch.linspace(-1.0, 1.0, H, device=like_tensor.device, dtype=torch.float32).view(1, 1, H, 1)
+        cx_grid = torch.linspace(-1.0, 1.0, W, device=like_tensor.device, dtype=torch.float32).view(1, 1, 1, W)
+        r2 = cy_grid * cy_grid + cx_grid * cx_grid
+        center_env_4d = 0.15 + 0.85 * torch.exp(-1.6 * r2)
+        if len(_FREQ_FILTER_CACHE) > 64:
+            _FREQ_FILTER_CACHE.clear()
+        _FREQ_FILTER_CACHE[env_key] = center_env_4d
+    center_env = center_env_4d.view((1,) * (like_tensor.ndim - 2) + (H, W))
     bp_normalized = bp_normalized * center_env
 
     return bp_normalized.expand_as(like_tensor).to(orig_dtype)
@@ -606,11 +706,11 @@ def _spectral_pink_noise(
     mid_shape = tuple(like_tensor.shape[1:-2])
     raw_noise = _seeded_randn((1,) + mid_shape + (H, W), like_tensor.device, step_seed)
 
-    key = (like_tensor.device, "pink", H, W, round(float(alpha), 4))
+    key = (like_tensor.device, "pink_rfft", H, W, round(float(alpha), 4))
     inv_f = _FREQ_FILTER_CACHE.get(key)
     if inv_f is None:
         fy = torch.fft.fftfreq(H, device=like_tensor.device, dtype=torch.float32).view(1, 1, H, 1)
-        fx = torch.fft.fftfreq(W, device=like_tensor.device, dtype=torch.float32).view(1, 1, 1, W)
+        fx = torch.fft.rfftfreq(W, device=like_tensor.device, dtype=torch.float32).view(1, 1, 1, W // 2 + 1)
         radius = torch.sqrt(fy * fy + fx * fx)
         inv_f = 1.0 / (radius.clamp(min=1.0 / float(max(H, W))) ** float(alpha))
         inv_f[..., 0, 0] = 0.0
@@ -618,9 +718,9 @@ def _spectral_pink_noise(
             _FREQ_FILTER_CACHE.clear()
         _FREQ_FILTER_CACHE[key] = inv_f
 
-    mask_view = inv_f.view((1,) * (like_tensor.ndim - 2) + (H, W))
-    freq = torch.fft.fftn(raw_noise, dim=(-2, -1))
-    pink_spatial = torch.fft.ifftn(freq * mask_view, dim=(-2, -1)).real
+    mask_view = inv_f.view((1,) * (like_tensor.ndim - 2) + (H, W // 2 + 1))
+    freq = torch.fft.rfftn(raw_noise, dim=(-2, -1))
+    pink_spatial = torch.fft.irfftn(freq * mask_view, s=(H, W), dim=(-2, -1))
     std = pink_spatial.std(dim=(-2, -1), keepdim=True).clamp(min=1e-6)
     pink_norm = (pink_spatial - pink_spatial.mean(dim=(-2, -1), keepdim=True)) / std
     return pink_norm.expand_as(like_tensor).to(orig_dtype)
@@ -725,6 +825,7 @@ def apply_detail_daemon_model_patch(
     weirdness_end: float = 0.22,
     is_flow_matching: bool = False,
     full_denoise_overrides: Optional[Dict[str, Any]] = None,
+    is_hires_polish: bool = False,
 ):
     """
     Patches a ComfyUI `ModelPatcher` via `set_model_unet_function_wrapper` to execute:
@@ -765,26 +866,54 @@ def apply_detail_daemon_model_patch(
     s_max = 1.0 if is_flow_matching else 14.614642
     s_min = 0.001 if is_flow_matching else 0.0291675
     is_v_pred = False
+    is_edm = False
+    is_cosmos_rflow = False
+    is_x0_pred = False
+    sigma_data = 1.0
     try:
         ms = model.get_model_object("model_sampling")
         if ms is not None:
             smx = getattr(ms, "sigma_max", None)
             smn = getattr(ms, "sigma_min", None)
+            sd_attr = getattr(ms, "sigma_data", None)
             if smx is not None:
                 s_max = float(smx.detach().reshape(-1)[0]) if isinstance(smx, torch.Tensor) else float(smx)
             if smn is not None:
                 s_min = float(smn.detach().reshape(-1)[0]) if isinstance(smn, torch.Tensor) else float(smn)
+            if sd_attr is not None:
+                sigma_data = float(sd_attr.detach().reshape(-1)[0]) if isinstance(sd_attr, torch.Tensor) else float(sd_attr)
+                sigma_data = max(1e-5, sigma_data)
             try:
                 import comfy.model_sampling  # type: ignore
 
-                if isinstance(ms, comfy.model_sampling.V_PREDICTION):
+                if hasattr(comfy.model_sampling, "EDM") and isinstance(ms, comfy.model_sampling.EDM):
+                    is_edm = True
                     is_v_pred = True
+                elif isinstance(ms, comfy.model_sampling.V_PREDICTION):
+                    is_v_pred = True
+                if hasattr(comfy.model_sampling, "COSMOS_RFLOW") and isinstance(ms, comfy.model_sampling.COSMOS_RFLOW):
+                    is_cosmos_rflow = True
+                if hasattr(comfy.model_sampling, "X0") and isinstance(ms, comfy.model_sampling.X0):
+                    is_x0_pred = True
+                if hasattr(comfy.model_sampling, "IMG_TO_IMG_FLOW") and isinstance(ms, comfy.model_sampling.IMG_TO_IMG_FLOW):
+                    is_x0_pred = True
             except Exception:
                 pass
-            if not is_v_pred:
-                ms_name = type(ms).__name__.lower()
-                if "v_pred" in ms_name or "vpred" in ms_name:
+            ms_name = type(ms).__name__.lower()
+            if not is_edm and "edm" in ms_name and "continuous" not in ms_name and "discrete" not in ms_name:
+                is_edm = True
+                is_v_pred = True
+            elif not is_edm and hasattr(ms, "calculate_denoised"):
+                # Detect mock/custom EDM subclasses by class name
+                if any("edm" == base.__name__.lower() for base in type(ms).__mro__):
+                    is_edm = True
                     is_v_pred = True
+            if not is_v_pred and ("v_pred" in ms_name or "vpred" in ms_name):
+                is_v_pred = True
+            if not is_cosmos_rflow and ("cosmos_rflow" in ms_name or "cosmosrflow" in ms_name):
+                is_cosmos_rflow = True
+            if not is_x0_pred and (ms_name == "x0" or "img_to_img_flow" in ms_name):
+                is_x0_pred = True
     except Exception:
         pass
 
@@ -795,10 +924,9 @@ def apply_detail_daemon_model_patch(
         sigma_eff: torch.Tensor,
     ) -> torch.Tensor:
         """
-        Recovers the UNet's exact v-prediction output from `denoised_eff` evaluated at `sigma_eff`
-        and reconstructs `denoised` using `V_PREDICTION` coefficients (`c_skip`, `c_out`) at `sigma_true`.
-        Prevents lying-sigma from inflating `c_skip = 1/(sigma_eff^2 + 1)` by +30–60% on V-Pred models
-        (which otherwise leaks raw un-denoised Gaussian noise into x_0 and spawns background clutter).
+        Recovers the model's exact v-prediction / EDM output from `denoised_eff` evaluated at `sigma_eff`
+        and reconstructs `denoised` using exact `(c_skip, c_out)` at `sigma_true` (honoring `sigma_data`
+        and EDM's `+` vs V-Prediction's `-` sign convention).
         """
         orig_dtype = denoised_eff.dtype
         s_t = sigma_true.float().view(sigma_true.shape[:1] + (1,) * (denoised_eff.ndim - 1)).clamp(min=1e-5)
@@ -806,12 +934,16 @@ def apply_detail_daemon_model_patch(
         x_f = x_used.float()
         d_f = denoised_eff.float()
 
-        c_skip_e = 1.0 / (s_e * s_e + 1.0)
-        c_out_e = -s_e / torch.sqrt(s_e * s_e + 1.0)
+        sd = sigma_data
+        sd2 = sd * sd
+        sign = 1.0 if is_edm else -1.0
+
+        c_skip_e = sd2 / (s_e * s_e + sd2)
+        c_out_e = (sign * s_e * sd) / torch.sqrt(s_e * s_e + sd2)
         v_pred = (d_f - x_f * c_skip_e) / c_out_e
 
-        c_skip_t = 1.0 / (s_t * s_t + 1.0)
-        c_out_t = -s_t / torch.sqrt(s_t * s_t + 1.0)
+        c_skip_t = sd2 / (s_t * s_t + sd2)
+        c_out_t = (sign * s_t * sd) / torch.sqrt(s_t * s_t + sd2)
         return (x_f * c_skip_t + v_pred * c_out_t).to(dtype=orig_dtype)
 
     def detail_daemon_unet_wrapper(apply_model_fn, args_dict):
@@ -819,20 +951,27 @@ def apply_detail_daemon_model_patch(
         timestep = args_dict["timestep"]
         c = args_dict["c"]
 
+        transformer_options = c.get("transformer_options", {}) if isinstance(c, dict) else {}
+        if (not is_hires_polish) and bool(transformer_options.get("_ur_bypass_base_dd", False)):
+            if existing_wrapper is not None:
+                return existing_wrapper(apply_model_fn, args_dict)
+            return apply_model_fn(input_x, timestep, **c)
+
         try:
             sigma_val = float(timestep.detach().reshape(-1)[0])
         except Exception:
             sigma_val = 1.0
 
-        transformer_options = c.get("transformer_options", {}) if isinstance(c, dict) else {}
         is_fast_guidance_pass = bool(transformer_options.get("_ur_fast_guidance_pass", False))
         in_tiled_upscaler = bool(transformer_options.get("_ur_in_tiled_upscaler", False))
         sample_sigmas = transformer_options.get("sample_sigmas", None)
         has_sigmas = sample_sigmas is not None and isinstance(sample_sigmas, torch.Tensor) and len(sample_sigmas) > 2
         is_partial = in_tiled_upscaler or is_partial_denoise_schedule(
-            sample_sigmas, s_max=s_max, is_flow_matching=is_flow_matching
+            sample_sigmas, s_max=s_max, is_flow_matching=is_flow_matching, transformer_options=transformer_options
         )
-        use_fd = bool(fd) and has_sigmas and (not is_partial)
+        # Unified fallback across all Refiner hooks: when sample_sigmas is absent (custom samplers),
+        # keep full-denoise base settings instead of silently falling back to partial-denoise reduction.
+        use_fd = bool(fd) and (not is_partial)
 
         cur_amount = fd_amount if use_fd else amount
         cur_start = fd_start if use_fd else start
@@ -853,11 +992,12 @@ def apply_detail_daemon_model_patch(
             sample_sigmas=sample_sigmas,
             s_max=s_max,
             s_min=s_min,
+            transformer_options=transformer_options,
         )
         local_t_prog = t_progress
         if has_sigmas:
             try:
-                sigs_cpu = _get_cached_sigmas_cpu(sample_sigmas)
+                sigs_cpu = _get_cached_sigmas_cpu(sample_sigmas, transformer_options=transformer_options)
                 active_sigs = sigs_cpu[:-1]
                 n_steps = max(1, len(active_sigs))
                 idx = int((active_sigs - sigma_val).abs().argmin())
@@ -870,7 +1010,21 @@ def apply_detail_daemon_model_patch(
             n_steps = 1
 
         if isinstance(transformer_options, dict):
-            transformer_options["_ur_step_info"] = (sigma_val, t_progress, local_t_prog, is_partial, has_sigmas)
+            step_sig_obj = transformer_options.get("sigmas", timestep)
+            step_sig_ver = (
+                int(step_sig_obj._version)
+                if (isinstance(step_sig_obj, torch.Tensor) and not step_sig_obj.is_inference())
+                else 0
+            )
+            transformer_options["_ur_step_info"] = (
+                sigma_val,
+                t_progress,
+                local_t_prog,
+                is_partial,
+                has_sigmas,
+                step_sig_obj,
+                step_sig_ver,
+            )
 
         dd_adjustment = 0.0
         if enabled and abs(cur_amount) > 1e-7:
@@ -1041,14 +1195,37 @@ def apply_detail_daemon_model_patch(
                     out_den = modified_x + (out_den - modified_x) / scale_factor
 
             if hf_delta is not None and not bool(transformer_options.get("_ur_hf_legacy_leak", False)):
-                if is_v_pred:
+                if is_x0_pred:
+                    pass  # X0 / IMG_TO_IMG_FLOW predict x0 directly (c_skip == 0)
+                elif is_v_pred or is_edm:
                     s_t = timestep.float().view(timestep.shape[:1] + (1,) * (out_den.ndim - 1))
-                    c_skip_t = (1.0 / (s_t * s_t + 1.0)).to(dtype=out_den.dtype)
+                    sd2 = sigma_data * sigma_data
+                    c_skip_t = (sd2 / (s_t * s_t + sd2)).to(dtype=out_den.dtype)
                     out_den = out_den - hf_delta * c_skip_t
-                elif not is_flow_matching:
+                elif is_cosmos_rflow:
+                    s_t = timestep.float().view(timestep.shape[:1] + (1,) * (out_den.ndim - 1)).clamp(min=0.0)
+                    c_skip_t = (1.0 / (s_t + 1.0)).to(dtype=out_den.dtype)
+                    out_den = out_den - hf_delta * c_skip_t
+                else:
+                    # EPS (c_skip = 1.0) and Flow-Matching CONST (c_skip = 1.0)
                     out_den = out_den - hf_delta
 
         return out_den
 
+    detail_daemon_unet_wrapper._ur_is_detail_daemon_wrapper = True  # type: ignore[attr-defined]
+    detail_daemon_unet_wrapper._ur_is_hires_polish = bool(is_hires_polish)  # type: ignore[attr-defined]
+    detail_daemon_unet_wrapper._ur_prev_wrapper = existing_wrapper  # type: ignore[attr-defined]
     model.set_model_unet_function_wrapper(detail_daemon_unet_wrapper)
     return model
+
+
+try:
+    from ..nodes.smart_loader_node import register_unload_cleanup_callback as _register_dd_cleanup
+except Exception:
+    try:
+        from nodes.smart_loader_node import register_unload_cleanup_callback as _register_dd_cleanup
+    except Exception:
+        _register_dd_cleanup = None
+
+if _register_dd_cleanup is not None:
+    _register_dd_cleanup(clear_detail_daemon_caches)

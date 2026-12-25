@@ -22,6 +22,7 @@ try:
     from ..core.smart_detailer import (
         CROP_SIZE_PRESETS,
         DETAILER_TARGET_PRESETS,
+        SAM3_LORA_NONE_CHOICE,
         SAM3_NONE_CHOICE,
         DetectionRegion,
         build_seamless_blend_mask,
@@ -29,6 +30,7 @@ try:
         detect_regions_sam3,
         detections_from_mask,
         discover_sam3_checkpoints,
+        discover_sam3_loras,
         render_detection_preview,
         resolve_crop_size_px,
     )
@@ -40,6 +42,7 @@ try:
         attach_highres_cfg_decay,
     )
     from ..core.detail_daemon import apply_detail_daemon_model_patch
+    from ..core.inpaint_studio import apply_differential_diffusion_patch
     from ..core.patchers import detect_model_architecture
     from ..core.upscale_utils import (
         SAMPLER_LIST,
@@ -60,6 +63,7 @@ except ImportError:
     from core.smart_detailer import (
         CROP_SIZE_PRESETS,
         DETAILER_TARGET_PRESETS,
+        SAM3_LORA_NONE_CHOICE,
         SAM3_NONE_CHOICE,
         DetectionRegion,
         build_seamless_blend_mask,
@@ -67,6 +71,7 @@ except ImportError:
         detect_regions_sam3,
         detections_from_mask,
         discover_sam3_checkpoints,
+        discover_sam3_loras,
         render_detection_preview,
         resolve_crop_size_px,
     )
@@ -78,6 +83,7 @@ except ImportError:
         attach_highres_cfg_decay,
     )
     from core.detail_daemon import apply_detail_daemon_model_patch
+    from core.inpaint_studio import apply_differential_diffusion_patch
     from core.patchers import detect_model_architecture
     from core.upscale_utils import (
         SAMPLER_LIST,
@@ -110,6 +116,12 @@ SMART_DETAILER_SEARCH_ALIASES = [
     "Eye Detailer",
     "Paw Detailer",
     "Furry Detailer",
+]
+
+
+DETAILER_MASK_MODES: List[str] = [
+    "Soft Context Blend (Default)",
+    "Tight Silhouette (Smart Mask + Differential Diffusion)",
 ]
 
 
@@ -307,6 +319,34 @@ class UltimateRefinerSmartDetailer:
                     "SAMPLER",
                     {"tooltip": "Optional ComfyUI custom SAMPLER override (e.g. from RES4LYF or KSamplerSelect)."},
                 ),
+                "sam3_lora_opt": (
+                    discover_sam3_loras(),
+                    {
+                        "default": SAM3_LORA_NONE_CHOICE,
+                        "tooltip": "Optional trained SAM 3.1 LoRA adapter from models/sams/loras/ (e.g. Furry/Anthro/Fantasy fine-tune). Leave None for Base SAM 3.1.",
+                    },
+                ),
+                "sam3_lora_strength_opt": (
+                    "FLOAT",
+                    {
+                        "default": 0.75,
+                        "min": 0.0,
+                        "max": 1.5,
+                        "step": 0.05,
+                        "tooltip": "Strength of the optional SAM 3.1 LoRA adapter (0.0 = exact Base SAM 3.1; 0.75 = recommended balanced Furry/General sweet spot).",
+                    },
+                ),
+                "mask_mode_opt": (
+                    DETAILER_MASK_MODES,
+                    {
+                        "default": DETAILER_MASK_MODES[0],
+                        "tooltip": (
+                            "Soft Context Blend: standard smooth feather inside the crop. "
+                            "Tight Silhouette (Smart Mask + Differential Diffusion): refines SAM 3.1's pixel silhouette "
+                            "and applies Differential Diffusion masked inpainting so surrounding hair, clothes, and background stay untouched."
+                        ),
+                    },
+                ),
             },
         }
 
@@ -336,6 +376,9 @@ class UltimateRefinerSmartDetailer:
         detail_negative_opt: Any = None,
         mask_opt: Optional[torch.Tensor] = None,
         custom_sampler: Any = None,
+        sam3_lora_opt: str = SAM3_LORA_NONE_CHOICE,
+        sam3_lora_strength_opt: float = 0.75,
+        mask_mode_opt: str = DETAILER_MASK_MODES[0],
         # Test dependency injection hooks
         _detector_override_fn: Optional[Callable] = None,
         _sample_override_fn: Optional[Callable] = None,
@@ -347,6 +390,7 @@ class UltimateRefinerSmartDetailer:
         eff_pos = detail_positive_opt if detail_positive_opt is not None else positive
         eff_neg = detail_negative_opt if detail_negative_opt is not None else negative
         target_long_side = resolve_crop_size_px(crop_size)
+        tight_silhouette = str(mask_mode_opt or "").startswith("Tight Silhouette")
 
         # Prepare clean partial-denoise-safe model clone ONCE (no circular references!)
         work_model = None
@@ -362,16 +406,13 @@ class UltimateRefinerSmartDetailer:
 
         align_mult = max(32, _get_spatial_alignment_multiple(model, vae, is_unet=is_unet)) if vae is not None else 32
 
-        out_images: List[torch.Tensor] = []
-        out_masks: List[torch.Tensor] = []
-        out_previews: List[torch.Tensor] = []
-
+        # Phase 1: SAM3-first batching across ALL B frames so SAM3 runs back-to-back without
+        # VRAM ping-pong against SDXL/DiT when B > 1!
+        all_detections: List[List[DetectionRegion]] = []
+        all_previews: List[torch.Tensor] = []
+        t_det_start = time.perf_counter()
         for b in range(B):
-            frame_hwc = img_4d[b].clone()
-            union_mask = torch.zeros((H, W), dtype=torch.float32)
-
-            # 1. Detect regions via external mask_opt OR single-pass native SAM 3.1
-            t_det_start = time.perf_counter()
+            frame_ref = img_4d[b]
             detections: List[DetectionRegion] = []
             if mask_opt is not None:
                 m_in = mask_opt
@@ -391,23 +432,37 @@ class UltimateRefinerSmartDetailer:
                 detections = detections_from_mask(m_b, max_detections=int(max_detections))
             elif _detector_override_fn is not None or (sam3_model and sam3_model != SAM3_NONE_CHOICE):
                 detections = detect_regions_sam3(
-                    image_hwc=frame_hwc,
+                    image_hwc=frame_ref,
                     sam3_name=str(sam3_model),
                     target_area=str(target_area),
                     custom_hint=str(custom_hint),
                     confidence=float(confidence),
                     max_detections=int(max_detections),
+                    sam3_lora_name=str(sam3_lora_opt),
+                    sam3_lora_strength=float(sam3_lora_strength_opt),
+                    refine_masks=tight_silhouette,
+                    keep_resident=(b < B - 1),
                     _detector_override_fn=_detector_override_fn,
                 )
-            else:
+            elif b == 0:
                 logging.info(
                     "[Ultimate Refiner Smart Detailer] No SAM3 model selected and no mask_opt wired; passing image through."
                 )
 
-            t_det_s = time.perf_counter() - t_det_start
-            preview_hwc = render_detection_preview(frame_hwc, detections)
+            all_detections.append(detections)
+            all_previews.append(render_detection_preview(frame_ref, detections))
+        t_det_total_s = time.perf_counter() - t_det_start
 
-            # 2. Detail each detected crop & composite seamlessly back onto `frame_hwc`
+        # Phase 2: Detail each detected crop across all frames with SDXL/DiT resident on GPU
+        out_images: List[torch.Tensor] = []
+        out_masks: List[torch.Tensor] = []
+        out_previews: List[torch.Tensor] = all_previews
+
+        for b in range(B):
+            frame_hwc = img_4d[b].clone()
+            union_mask = torch.zeros((H, W), dtype=torch.float32)
+            detections = all_detections[b]
+
             t_sample_start = time.perf_counter()
             detailed_count = 0
             last_work_wh = (0, 0)
@@ -437,17 +492,19 @@ class UltimateRefinerSmartDetailer:
                     detailed_count += 1
                     last_work_wh = (work_w, work_h)
                     scale_up = float(max(work_w, work_h)) / float(max(1, max(crop_w, crop_h)))
+                    # Scale pre-sharpen smoothly to 0.0 when crop is 1:1 or downscaled (scale_up <= 1.05)
+                    sharpen_mult = max(0.0, min(1.0, (scale_up - 1.05) / 0.35))
 
                     # Extract original crop [1, crop_h, crop_w, 3] and supersample cleanly to work_w x work_h
                     orig_crop = frame_hwc[iy1:iy2, ix1:ix2, :3].unsqueeze(0)
                     # Only invoke 4x neural upscaler when the crop genuinely needs >=1.35x blow-up and is <=640px
-                    # (avoids wasteful 3200x3200 4x compute on crops that are already near 1024px!)
                     use_neural_up = (upscale_model is not None) and (scale_up >= 1.35) and (max(crop_w, crop_h) <= 640)
                     if use_neural_up:
                         work_crop = _upscale_with_optional_model(
                             orig_crop, work_w, work_h, upscale_model=upscale_model
                         )
-                        work_crop = apply_halo_free_pre_sharpen(work_crop, strength=0.14)
+                        if sharpen_mult > 1e-4:
+                            work_crop = apply_halo_free_pre_sharpen(work_crop, strength=0.14 * sharpen_mult)
                     else:
                         work_crop = (
                             F.interpolate(
@@ -461,7 +518,22 @@ class UltimateRefinerSmartDetailer:
                             .permute(0, 2, 3, 1)
                             .contiguous()
                         )
-                        work_crop = apply_halo_free_pre_sharpen(work_crop, strength=0.20)
+                        if sharpen_mult > 1e-4:
+                            work_crop = apply_halo_free_pre_sharpen(work_crop, strength=0.20 * sharpen_mult)
+
+                    # Build border-faded seamless blend mask (skipping fade on edges touching full image boundary!)
+                    crop_mask_hw = det.mask[iy1:iy2, ix1:ix2] if det.mask is not None else None
+                    local_xyxy = (det.x1 - ix1, det.y1 - iy1, det.x2 - ix1, det.y2 - iy1)
+                    touch_edges = (ix1 == 0, ix2 == W, iy1 == 0, iy2 == H)
+                    blend_mask = build_seamless_blend_mask(
+                        crop_mask_hw=crop_mask_hw,
+                        det_local_xyxy=local_xyxy,
+                        crop_h=crop_h,
+                        crop_w=crop_w,
+                        feather_frac=0.10 if tight_silhouette else 0.15,
+                        tight_silhouette=tight_silhouette,
+                        touch_edges=touch_edges,
+                    )  # [1, crop_h, crop_w, 1]
 
                     pos_crop = align_sdxl_conditioning_size(eff_pos, work_w, work_h)
                     neg_crop = align_sdxl_conditioning_size(eff_neg, work_w, work_h)
@@ -485,6 +557,21 @@ class UltimateRefinerSmartDetailer:
                         crop_model = work_model.clone() if hasattr(work_model, "clone") else work_model
                         if is_flow_matching:
                             z_in = _align_latent_rank_to_model(crop_model, z_in)
+                        latent_noise_mask = None
+                        if tight_silhouette:
+                            crop_model = apply_differential_diffusion_patch(crop_model)
+                            lat_h, lat_w = int(z_in.shape[-2]), int(z_in.shape[-1])
+                            bm_nchw = blend_mask.permute(0, 3, 1, 2).float()
+                            ds_mode = "area" if (lat_h <= crop_h and lat_w <= crop_w) else "bilinear"
+                            ds_kw = {} if ds_mode == "area" else {"align_corners": False}
+                            latent_noise_mask = F.interpolate(
+                                bm_nchw,
+                                size=(lat_h, lat_w),
+                                mode=ds_mode,
+                                **ds_kw,
+                            ).clamp(0.0, 1.0)
+                            if z_in.ndim == 5:
+                                latent_noise_mask = latent_noise_mask.unsqueeze(2)
                         if float(cfg) > (1.15 if is_flow_matching else 1.5):
                             crop_model = attach_highres_cfg_decay(crop_model, cfg_decay=0.12)
                         crop_model = apply_detail_daemon_model_patch(
@@ -501,16 +588,20 @@ class UltimateRefinerSmartDetailer:
                             smooth=True,
                             is_flow_matching=is_flow_matching,
                         )
-                        crop_model = attach_frequency_structure_anchor(
-                            crop_model,
-                            z_ref=z_in,
-                            anchor_strength=0.35,
-                            scale_ratio=max(1.2, float(work_w) / float(max(1, crop_w))),
-                            end_progress=0.55,
-                            dc_lock_ratio=0.22,
-                            anti_hallucination_midband=False,
-                            dit_detail_boost=0.12 if is_flow_matching else 0.0,
-                        )
+                        # Taper structure anchor smoothly above denoise > 0.45 so high-denoise redraws aren't fought
+                        anchor_taper = max(0.0, min(1.0, (0.75 - float(denoise)) / 0.30))
+                        eff_anchor = 0.35 * anchor_taper
+                        if eff_anchor > 1e-4:
+                            crop_model = attach_frequency_structure_anchor(
+                                crop_model,
+                                z_ref=z_in,
+                                anchor_strength=eff_anchor,
+                                scale_ratio=max(1.2, float(work_w) / float(max(1, crop_w))),
+                                end_progress=0.55,
+                                dc_lock_ratio=0.22,
+                                anti_hallucination_midband=False,
+                                dit_detail_boost=0.12 if is_flow_matching else 0.0,
+                            )
                         if is_flow_matching:
                             z_out = _sample_dit_hybrid_latent(
                                 model=crop_model,
@@ -526,6 +617,7 @@ class UltimateRefinerSmartDetailer:
                                 macro_noise_suppression=0.15,
                                 custom_sampler=custom_sampler,
                                 custom_sigmas=None,
+                                noise_mask=latent_noise_mask,
                             )
                         else:
                             z_out = _sample_hybrid_latent(
@@ -542,14 +634,13 @@ class UltimateRefinerSmartDetailer:
                                 macro_noise_suppression=0.15,
                                 custom_sampler=custom_sampler,
                                 custom_sigmas=None,
+                                noise_mask=latent_noise_mask,
                             )
                         refined_work = _vae_decode_batch(vae, z_out, tiled_decode=False)
 
                     refined_work = _normalize_image_tensor_4d(refined_work).detach().float().cpu().clamp(0.0, 1.0)
 
                     # Resize detailed crop cleanly back to exact native `(crop_h, crop_w)`
-                    # If the native highres crop is larger than our diffusion bucket (>1.15x) and an
-                    # upscale_model is wired, use it for razor-sharp paste-back instead of soft bicubic!
                     paste_scale = float(max(crop_w, crop_h)) / float(max(1, max(work_w, work_h)))
                     if upscale_model is not None and paste_scale >= 1.15 and _sample_override_fn is None:
                         refined_crop = _upscale_with_optional_model(
@@ -577,17 +668,6 @@ class UltimateRefinerSmartDetailer:
                             strength=float(color_lock),
                         ).clamp(0.0, 1.0)
 
-                    # Build strict border-faded seamless blend mask
-                    crop_mask_hw = det.mask[iy1:iy2, ix1:ix2] if det.mask is not None else None
-                    local_xyxy = (det.x1 - ix1, det.y1 - iy1, det.x2 - ix1, det.y2 - iy1)
-                    blend_mask = build_seamless_blend_mask(
-                        crop_mask_hw=crop_mask_hw,
-                        det_local_xyxy=local_xyxy,
-                        crop_h=crop_h,
-                        crop_w=crop_w,
-                        feather_frac=0.15,
-                    )  # [1, crop_h, crop_w, 1]
-
                     composited = orig_crop * (1.0 - blend_mask) + refined_crop * blend_mask
                     frame_hwc[iy1:iy2, ix1:ix2, :3] = composited[0].clamp(0.0, 1.0)
                     union_mask[iy1:iy2, ix1:ix2] = torch.maximum(
@@ -596,7 +676,7 @@ class UltimateRefinerSmartDetailer:
                 t_sample_s = time.perf_counter() - t_sample_start
                 logging.info(
                     "[Ultimate Refiner Smart Detailer] detect=%.2fs | detailed=%d/%d region(s) in %.2fs (work=%dx%d, steps=%d)",
-                    t_det_s, detailed_count, len(detections), t_sample_s, last_work_wh[0], last_work_wh[1], int(steps),
+                    t_det_total_s, detailed_count, len(detections), t_sample_s, last_work_wh[0], last_work_wh[1], int(steps),
                 )
             elif detections:
                 # Denoise == 0 (preview/mask-only inspection mode)
@@ -610,7 +690,6 @@ class UltimateRefinerSmartDetailer:
 
             out_images.append(frame_hwc)
             out_masks.append(union_mask)
-            out_previews.append(preview_hwc)
 
         final_img = torch.stack(out_images, dim=0).to(device=orig_device)
         final_mask = torch.stack(out_masks, dim=0).to(device=orig_device)

@@ -19,8 +19,20 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 
 try:
     from ..core.regional_engine import _load_lora_file_cached
+    from .smart_loader_node import register_unload_cleanup_callback
 except ImportError:
     from core.regional_engine import _load_lora_file_cached
+    from nodes.smart_loader_node import register_unload_cleanup_callback
+
+
+_TRIGGER_WORDS_CACHE: Dict[Tuple[str, int, int, int], List[str]] = {}
+
+
+def clear_trigger_words_cache() -> None:
+    _TRIGGER_WORDS_CACHE.clear()
+
+
+register_unload_cleanup_callback(clear_trigger_words_cache)
 
 
 CATEGORY_NAME = "Hydra's Refiner Nodes"
@@ -88,18 +100,31 @@ def _resolve_lora_full_path(lora_name: str) -> Optional[str]:
 
 def extract_safetensors_trigger_words(file_path: Optional[str], max_tags: int = 3) -> List[str]:
     """
-    Reads ONLY the lightweight JSON header of a `.safetensors` file (zero weight loading)
-    and extracts trigger words from standard metadata fields:
-    1. Explicit trigger fields (`modelspec.trigger_phrase`, `trigger_words`, `ss_trigger_word`, `trigger_word`)
-    2. Fallback: top highest-frequency non-generic tags from Kohya/AI-Toolkit `ss_tag_frequency`.
+    Reads ONLY the lightweight JSON header of a `.safetensors` file (zero weight loading,
+    cached by `(abspath, mtime_ns, size)`) and extracts trigger words from standard metadata:
+    1. Explicit trigger fields (`modelspec.trigger_phrase`, `trigger_words`, `ss_trigger_word`,
+       `trigger_word`, `activation text`) — preserved completely without 3-tag truncation.
+    2. Fallback: top `max_tags` highest-frequency non-generic tags from Kohya/AI-Toolkit
+       `ss_tag_frequency` (with underscore->space normalization before boilerplate filtering).
     """
     if not file_path or not isinstance(file_path, str) or not os.path.isfile(file_path):
         return []
     if not file_path.lower().endswith(".safetensors"):
         return []
 
+    abs_path = os.path.abspath(file_path)
     try:
-        with open(file_path, "rb") as f:
+        st = os.stat(abs_path)
+        cache_key = (abs_path, int(st.st_mtime_ns), int(st.st_size), int(max_tags))
+    except OSError:
+        return []
+
+    cached = _TRIGGER_WORDS_CACHE.get(cache_key)
+    if cached is not None:
+        return list(cached)
+
+    try:
+        with open(abs_path, "rb") as f:
             header_len_bytes = f.read(8)
             if len(header_len_bytes) < 8:
                 return []
@@ -127,7 +152,7 @@ def extract_safetensors_trigger_words(file_path: Optional[str], max_tags: int = 
             seen.add(key)
             found.append(clean)
 
-    # 1. Explicit trigger metadata keys
+    # 1. Explicit trigger metadata keys (do NOT truncate explicit trigger_phrase at 3!)
     for k in ("modelspec.trigger_phrase", "trigger_words", "ss_trigger_word", "trigger_word", "activation text"):
         val = meta.get(k)
         if isinstance(val, str) and val.strip():
@@ -151,40 +176,48 @@ def extract_safetensors_trigger_words(file_path: Optional[str], max_tags: int = 
                     _add_token(item)
 
     if found:
-        return found[:max_tags]
-
-    # 2. Fallback: Kohya / sd-scripts `ss_tag_frequency`
-    tag_freq_raw = meta.get("ss_tag_frequency")
-    if isinstance(tag_freq_raw, str) and tag_freq_raw.strip():
-        try:
-            tag_freq = json.loads(tag_freq_raw)
-        except Exception:
-            tag_freq = None
-    elif isinstance(tag_freq_raw, dict):
-        tag_freq = tag_freq_raw
+        result = found[:24]
     else:
-        tag_freq = None
+        # 2. Fallback: Kohya / sd-scripts `ss_tag_frequency`
+        tag_freq_raw = meta.get("ss_tag_frequency")
+        if isinstance(tag_freq_raw, str) and tag_freq_raw.strip():
+            try:
+                tag_freq = json.loads(tag_freq_raw)
+            except Exception:
+                tag_freq = None
+        elif isinstance(tag_freq_raw, dict):
+            tag_freq = tag_freq_raw
+        else:
+            tag_freq = None
 
-    if isinstance(tag_freq, dict):
-        agg: Dict[str, int] = {}
-        for sub in tag_freq.values():
-            if not isinstance(sub, dict):
-                continue
-            for tag, cnt in sub.items():
-                if not isinstance(tag, str):
+        if isinstance(tag_freq, dict):
+            agg: Dict[str, int] = {}
+            for sub in tag_freq.values():
+                if not isinstance(sub, dict):
                     continue
-                t_clean = tag.strip()
-                if not t_clean or t_clean.lower() in _GENERIC_FREQ_TAGS:
-                    continue
-                try:
-                    agg[t_clean] = agg.get(t_clean, 0) + int(cnt)
-                except Exception:
-                    pass
-        ranked = sorted(agg.items(), key=lambda kv: (-kv[1], kv[0]))
-        for tag, _ in ranked[:max_tags]:
-            _add_token(tag)
+                for tag, cnt in sub.items():
+                    if not isinstance(tag, str):
+                        continue
+                    t_clean = tag.strip()
+                    t_norm = t_clean.lower().replace("_", " ")
+                    if not t_clean or t_norm in _GENERIC_FREQ_TAGS:
+                        continue
+                    try:
+                        agg[t_clean] = agg.get(t_clean, 0) + int(cnt)
+                    except Exception:
+                        pass
+            ranked = sorted(agg.items(), key=lambda kv: (-kv[1], kv[0]))
+            for tag, _ in ranked[:max_tags]:
+                _add_token(tag)
+        result = found[:max_tags]
 
-    return found[:max_tags]
+    # Evict stale mtime entries for same path and cap cache size
+    for old_k in [k for k in _TRIGGER_WORDS_CACHE if k[0] == abs_path and k[3] == int(max_tags)]:
+        _TRIGGER_WORDS_CACHE.pop(old_k, None)
+    if len(_TRIGGER_WORDS_CACHE) >= 256:
+        _TRIGGER_WORDS_CACHE.clear()
+    _TRIGGER_WORDS_CACHE[cache_key] = list(result)
+    return list(result)
 
 
 class UltimateRefinerLoraStacker:

@@ -114,6 +114,135 @@ function getConfig() {
 // Fast Indexed Tag Store (supports 1/2/3/4-column Danbooru & e621 CSVs)
 // ---------------------------------------------------------------------------
 
+function _parseCsvLineFast(raw) {
+    if (raw.indexOf('"') === -1) {
+        return raw.split(",");
+    }
+    const fields = [];
+    let cur = "";
+    let inQuote = false;
+    for (let c = 0; c < raw.length; c++) {
+        const ch = raw[c];
+        if (ch === '"') {
+            if (inQuote && raw[c + 1] === '"') {
+                cur += '"';
+                c++;
+            } else {
+                inQuote = !inQuote;
+            }
+        } else if (ch === "," && !inQuote) {
+            fields.push(cur);
+            cur = "";
+        } else {
+            cur += ch;
+        }
+    }
+    fields.push(cur);
+    return fields;
+}
+
+const _CSV_WORKER_SRC = `
+self.onmessage = function(ev) {
+    const texts = ev.data || [];
+    const mapByLower = new Map();
+    for (let t = 0; t < texts.length; t++) {
+        const csvText = texts[t];
+        if (!csvText) continue;
+        const lines = csvText.split(/\\r?\\n/);
+        for (let i = 0; i < lines.length; i++) {
+            const raw = lines[i].trim();
+            if (!raw) continue;
+            let fields;
+            if (raw.indexOf('"') === -1) {
+                fields = raw.split(",");
+            } else {
+                fields = [];
+                let cur = "";
+                let inQuote = false;
+                for (let c = 0; c < raw.length; c++) {
+                    const ch = raw[c];
+                    if (ch === '"') {
+                        if (inQuote && raw[c + 1] === '"') { cur += '"'; c++; }
+                        else inQuote = !inQuote;
+                    } else if (ch === "," && !inQuote) {
+                        fields.push(cur); cur = "";
+                    } else {
+                        cur += ch;
+                    }
+                }
+                fields.push(cur);
+            }
+            const tag = (fields[0] || "").trim();
+            if (!tag) continue;
+            const lower = tag.toLowerCase();
+            if (lower === "tag" || lower === "name") continue;
+            let cat = 0, count = 0, aliasRaw = "";
+            if (fields.length >= 4) {
+                cat = parseInt(fields[1], 10) || 0;
+                count = parseInt(fields[2], 10) || 0;
+                aliasRaw = fields[3] || "";
+            } else if (fields.length === 3) {
+                const f1 = parseInt(fields[1], 10);
+                const f2 = parseInt(fields[2], 10);
+                if (Number.isFinite(f1) && Number.isFinite(f2)) { cat = f1; count = f2; }
+                else if (Number.isFinite(f1)) { count = f1; }
+            } else if (fields.length === 2) {
+                count = parseInt(fields[1], 10) || 0;
+            }
+            const aliases = aliasRaw
+                ? aliasRaw.split(",").map((a) => a.trim().toLowerCase()).filter(Boolean)
+                : [];
+            const prev = mapByLower.get(lower);
+            if (prev) {
+                if (count > prev.count) { prev.count = count; prev.cat = cat; }
+                if (aliases.length) {
+                    const set = new Set(prev.aliases);
+                    for (let a = 0; a < aliases.length; a++) set.add(aliases[a]);
+                    prev.aliases = Array.from(set);
+                }
+            } else {
+                mapByLower.set(lower, { tag, lower, cat, count, aliases });
+            }
+        }
+    }
+    const arr = Array.from(mapByLower.values());
+    arr.sort((a, b) => (b.count - a.count) || (a.tag.length - b.tag.length));
+    self.postMessage(arr);
+};
+`;
+
+function _parseCsvTextsInWorker(texts) {
+    return new Promise((resolve, reject) => {
+        if (typeof Worker !== "function" || typeof Blob !== "function" || typeof URL?.createObjectURL !== "function") {
+            reject(new Error("Web Worker unavailable"));
+            return;
+        }
+        const blob = new Blob([_CSV_WORKER_SRC], { type: "application/javascript" });
+        const url = URL.createObjectURL(blob);
+        let worker;
+        try {
+            worker = new Worker(url);
+        } catch (err) {
+            URL.revokeObjectURL(url);
+            reject(err);
+            return;
+        }
+        const cleanup = () => {
+            try { worker.terminate(); } catch {}
+            URL.revokeObjectURL(url);
+        };
+        worker.onmessage = (ev) => {
+            cleanup();
+            resolve(ev.data || []);
+        };
+        worker.onerror = (err) => {
+            cleanup();
+            reject(err);
+        };
+        worker.postMessage(texts);
+    });
+}
+
 class TagIndexStore {
     constructor() {
         /** @type {Array<{tag: string, lower: string, cat: number, count: number, aliases: string[]}>} */
@@ -191,22 +320,41 @@ class TagIndexStore {
         this.loadingPromise = (async () => {
             const st = await this.fetchStatus();
             const files = this._selectFilesForSource(st?.files || [], cfg.source);
-            const mapByLower = new Map();
-
-            for (const f of files) {
-                try {
-                    const res = await api.fetchApi(
-                        `/ultimate_refiner/autocomplete/file?name=${encodeURIComponent(f.name)}`,
-                        { cache: "no-cache" }
-                    );
-                    if (!res || !res.ok) continue;
-                    const text = await res.text();
-                    this._parseCsvIntoMap(text, mapByLower);
-                } catch {}
+            if (!files.length) {
+                this.entries = [];
+                this.prefix2 = new Map();
+                this.aliasPrefix2 = new Map();
+                this.loadedSourceKey = cfg.source;
+                return 0;
             }
 
-            const arr = Array.from(mapByLower.values());
-            arr.sort((a, b) => (b.count - a.count) || (a.tag.length - b.tag.length));
+            // Fetch all installed tag CSVs in parallel via Promise.all
+            const texts = await Promise.all(
+                files.map(async (f) => {
+                    try {
+                        const res = await api.fetchApi(
+                            `/ultimate_refiner/autocomplete/file?name=${encodeURIComponent(f.name)}`,
+                            { cache: "no-cache" }
+                        );
+                        return res && res.ok ? await res.text() : "";
+                    } catch {
+                        return "";
+                    }
+                })
+            );
+
+            let arr = null;
+            try {
+                arr = await _parseCsvTextsInWorker(texts);
+            } catch {
+                const mapByLower = new Map();
+                for (const text of texts) {
+                    if (text) this._parseCsvIntoMap(text, mapByLower);
+                }
+                arr = Array.from(mapByLower.values());
+                arr.sort((a, b) => (b.count - a.count) || (a.tag.length - b.tag.length));
+            }
+
             this.entries = arr;
             this._buildIndexes();
             this.loadedSourceKey = cfg.source;
@@ -226,27 +374,8 @@ class TagIndexStore {
             const raw = lines[i].trim();
             if (!raw) continue;
 
-            // Fast CSV line parser (handles quoted alias field without heavy regexes)
-            const fields = [];
-            let cur = "";
-            let inQuote = false;
-            for (let c = 0; c < raw.length; c++) {
-                const ch = raw[c];
-                if (ch === '"') {
-                    if (inQuote && raw[c + 1] === '"') {
-                        cur += '"';
-                        c++;
-                    } else {
-                        inQuote = !inQuote;
-                    }
-                } else if (ch === "," && !inQuote) {
-                    fields.push(cur);
-                    cur = "";
-                } else {
-                    cur += ch;
-                }
-            }
-            fields.push(cur);
+            // Fast non-quoted split(",") path with quoted fallback
+            const fields = _parseCsvLineFast(raw);
 
             const tag = (fields[0] || "").trim();
             if (!tag || tag.toLowerCase() === "tag" || tag.toLowerCase() === "name") continue;
@@ -403,34 +532,50 @@ const MIRROR_PROPS = [
     "textAlign", "textTransform", "textIndent", "letterSpacing", "wordSpacing", "tabSize",
 ];
 
+let _pooledMirrorDiv = null;
+let _pooledMirrorText = null;
+let _pooledMirrorSpan = null;
+let _lastMirrorEl = null;
+let _lastMirrorWidth = -1;
+
 function getTextareaCaretViewportRect(el) {
     const rect = el.getBoundingClientRect();
     const cs = window.getComputedStyle(el);
-    const mirror = document.createElement("div");
-    const ms = mirror.style;
-    ms.position = "fixed";
-    ms.visibility = "hidden";
-    ms.pointerEvents = "none";
-    ms.whiteSpace = "pre-wrap";
-    ms.wordWrap = "break-word";
-    ms.top = "0px";
-    ms.left = "-9999px";
-    for (const prop of MIRROR_PROPS) {
-        ms[prop] = cs[prop];
+    if (!_pooledMirrorDiv || !_pooledMirrorDiv.isConnected) {
+        _pooledMirrorDiv = document.createElement("div");
+        const ms = _pooledMirrorDiv.style;
+        ms.position = "fixed";
+        ms.visibility = "hidden";
+        ms.pointerEvents = "none";
+        ms.whiteSpace = "pre-wrap";
+        ms.wordWrap = "break-word";
+        ms.top = "0px";
+        ms.left = "-9999px";
+        ms.contain = "layout style";
+        _pooledMirrorText = document.createTextNode("");
+        _pooledMirrorSpan = document.createElement("span");
+        _pooledMirrorDiv.append(_pooledMirrorText, _pooledMirrorSpan);
+        document.body.appendChild(_pooledMirrorDiv);
+        _lastMirrorEl = null;
+    }
+    if (_lastMirrorEl !== el || _lastMirrorWidth !== el.offsetWidth) {
+        const ms = _pooledMirrorDiv.style;
+        for (let i = 0; i < MIRROR_PROPS.length; i++) {
+            const prop = MIRROR_PROPS[i];
+            ms[prop] = cs[prop];
+        }
+        _lastMirrorEl = el;
+        _lastMirrorWidth = el.offsetWidth;
     }
     const pos = el.selectionEnd ?? el.value.length;
-    mirror.textContent = el.value.substring(0, pos);
-    const span = document.createElement("span");
-    span.textContent = el.value.substring(pos) || ".";
-    mirror.appendChild(span);
-    document.body.appendChild(mirror);
+    _pooledMirrorText.nodeValue = el.value.substring(0, pos);
+    _pooledMirrorSpan.textContent = el.value.substring(pos, pos + 1) || ".";
 
     const lineH = parseFloat(cs.lineHeight) || (parseFloat(cs.fontSize) * 1.35) || 18;
     const scaleX = el.offsetWidth > 0 ? (rect.width / el.offsetWidth) : 1;
     const scaleY = el.offsetHeight > 0 ? (rect.height / el.offsetHeight) : 1;
-    const caretLeft = rect.left + (span.offsetLeft - el.scrollLeft) * scaleX;
-    const caretTop = rect.top + (span.offsetTop - el.scrollTop) * scaleY;
-    document.body.removeChild(mirror);
+    const caretLeft = rect.left + (_pooledMirrorSpan.offsetLeft - el.scrollLeft) * scaleX;
+    const caretTop = rect.top + (_pooledMirrorSpan.offsetTop - el.scrollTop) * scaleY;
     return {
         left: Math.max(8, Math.min(window.innerWidth - 280, caretLeft)),
         top: caretTop,
@@ -677,11 +822,22 @@ function ensureAutocompleteStyles() {
 // Textarea Autocomplete Controller
 // ---------------------------------------------------------------------------
 
+let _pysssssCachedVal = null;
+let _pysssssCheckedAt = 0;
+
 function isPysssssActiveInDOM() {
+    if (_pysssssCachedVal === true) return true;
+    const now = performance.now();
+    if (_pysssssCachedVal !== null && now - _pysssssCheckedAt < 15000) {
+        return _pysssssCachedVal;
+    }
+    _pysssssCheckedAt = now;
     try {
         const entries = performance?.getEntriesByType?.("resource") || [];
-        return entries.some((e) => /\/autocompleter\.js(?:[?#].*)?$/i.test(e?.name || ""));
+        _pysssssCachedVal = entries.some((e) => /\/autocompleter\.js(?:[?#].*)?$/i.test(e?.name || ""));
+        return _pysssssCachedVal;
     } catch {
+        _pysssssCachedVal = false;
         return false;
     }
 }
@@ -697,9 +853,10 @@ class BuiltInTagAutoComplete {
         this.items = [];
         this.selectedIdx = 0;
         this.activeTerm = "";
+        this._debounceTimer = null;
 
         this._onKeyDown = this._handleKeyDown.bind(this);
-        this._onInput = this._handleInput.bind(this);
+        this._onInput = this._scheduleInput.bind(this);
         this._onBlur = () => setTimeout(() => this.hide(), 160);
         this._onClick = () => this.hide();
 
@@ -707,6 +864,15 @@ class BuiltInTagAutoComplete {
         this.el.addEventListener("input", this._onInput);
         this.el.addEventListener("blur", this._onBlur);
         this.el.addEventListener("click", this._onClick);
+    }
+
+    destroy() {
+        this.hide();
+        this.el.removeEventListener("keydown", this._onKeyDown, true);
+        this.el.removeEventListener("input", this._onInput);
+        this.el.removeEventListener("blur", this._onBlur);
+        this.el.removeEventListener("click", this._onClick);
+        if (this.el._urBuiltInAc === this) delete this.el._urBuiltInAc;
     }
 
     _shouldRun() {
@@ -772,6 +938,19 @@ class BuiltInTagAutoComplete {
         }
     }
 
+    _scheduleInput() {
+        if (this._debounceTimer) {
+            clearTimeout(this._debounceTimer);
+            this._debounceTimer = null;
+        }
+        // Debounce search cleanly (prevents frame drops on 500-tag prompt pastes & rapid typing)
+        const delayMs = this.el.value.length > 1500 ? 60 : 28;
+        this._debounceTimer = setTimeout(() => {
+            this._debounceTimer = null;
+            this._handleInput();
+        }, delayMs);
+    }
+
     async _handleInput() {
         if (!this._shouldRun()) {
             this.hide();
@@ -799,12 +978,16 @@ class BuiltInTagAutoComplete {
     }
 
     _select(idx) {
-        this.selectedIdx = idx;
         const children = this.dropdown.children;
-        for (let i = 0; i < children.length; i++) {
-            children[i].classList.toggle("selected", i === idx);
+        const prev = this.selectedIdx;
+        if (prev >= 0 && prev < children.length && prev !== idx) {
+            children[prev].classList.remove("selected");
         }
-        children[idx]?.scrollIntoView?.({ block: "nearest" });
+        this.selectedIdx = idx;
+        if (idx >= 0 && idx < children.length) {
+            children[idx].classList.add("selected");
+            children[idx].scrollIntoView?.({ block: "nearest" });
+        }
     }
 
     _commitSelected() {
@@ -901,6 +1084,10 @@ class BuiltInTagAutoComplete {
     }
 
     hide() {
+        if (this._debounceTimer) {
+            clearTimeout(this._debounceTimer);
+            this._debounceTimer = null;
+        }
         this.visible = false;
         this.items = [];
         this.dropdown.remove();
@@ -1055,11 +1242,27 @@ async function openTagManagerModal() {
 
             const info = document.createElement("div");
             info.style.flex = "1";
-            info.innerHTML = `
-                <div style="font-weight:600;font-size:12.5px;">${p.label} ${existing ? `<span style="color:#4ade80;font-size:11px;">● Installed (${existing.tag_count.toLocaleString()} tags)</span>` : `<span style="color:#64748b;font-size:11px;">○ Not downloaded</span>`}</div>
-                <div style="font-size:11px;color:#94a3b8;margin-top:2px;">${p.description}</div>
-                <a class="ur-ac-mgr-url" style="margin-top:2px;" href="${p.url}" target="_blank" rel="noopener noreferrer">${p.url}</a>
-            `;
+            const titleLine = document.createElement("div");
+            titleLine.style.cssText = "font-weight:600;font-size:12.5px;";
+            titleLine.appendChild(document.createTextNode(`${p.label || ""} `));
+            const badge = document.createElement("span");
+            badge.style.cssText = existing ? "color:#4ade80;font-size:11px;" : "color:#64748b;font-size:11px;";
+            badge.textContent = existing
+                ? `● Installed (${Number(existing.tag_count || 0).toLocaleString()} tags)`
+                : "○ Not downloaded";
+            titleLine.appendChild(badge);
+            const descLine = document.createElement("div");
+            descLine.style.cssText = "font-size:11px;color:#94a3b8;margin-top:2px;";
+            descLine.textContent = String(p.description || "");
+            const urlLink = document.createElement("a");
+            urlLink.className = "ur-ac-mgr-url";
+            urlLink.style.marginTop = "2px";
+            urlLink.target = "_blank";
+            urlLink.rel = "noopener noreferrer";
+            const safeHref = /^https?:\/\//i.test(String(p.url || "")) ? String(p.url) : "#";
+            urlLink.href = safeHref;
+            urlLink.textContent = String(p.url || "");
+            info.append(titleLine, descLine, urlLink);
 
             const dlBtn = document.createElement("button");
             dlBtn.className = "ur-ac-mgr-btn primary";
@@ -1199,7 +1402,12 @@ async function openTagManagerModal() {
                 const kb = (f.size_bytes / 1024).toFixed(0);
                 const label = document.createElement("div");
                 label.style.fontSize = "12px";
-                label.innerHTML = `<strong>${f.name}</strong> <span style="color:#94a3b8;">· ${f.tag_count.toLocaleString()} lines · ${kb} KB</span>`;
+                const nameStrong = document.createElement("strong");
+                nameStrong.textContent = String(f.name || "");
+                const metaSpan = document.createElement("span");
+                metaSpan.style.color = "#94a3b8";
+                metaSpan.textContent = ` · ${Number(f.tag_count || 0).toLocaleString()} lines · ${kb} KB`;
+                label.append(nameStrong, metaSpan);
                 const delBtn = document.createElement("button");
                 delBtn.className = "ur-ac-mgr-btn danger";
                 delBtn.textContent = "Delete";
@@ -1339,6 +1547,7 @@ if (!window.__urTagAutocomplete) {
                     },
                     defaultValue: "",
                 });
+                let lastSourceVal = readSetting("Source", DEFAULT_SETTINGS.source);
                 settingsApi.addSetting({
                     id: LS_PREFIX + "Source",
                     name: "Tag Autocomplete: Active Tag List",
@@ -1348,8 +1557,14 @@ if (!window.__urTagAutocomplete) {
                     defaultValue: DEFAULT_SETTINGS.source,
                     tooltip: "Choose which installed local CSV tag lists to search.",
                     onChange: (v) => {
+                        const changed = v !== lastSourceVal;
+                        lastSourceVal = v;
                         writeLocalSetting("Source", v);
-                        tagStore.ensureLoaded(true);
+                        // Avoid eager CSV fetch/parse during ComfyUI startup (addSetting invokes onChange on boot);
+                        // only reload immediately when the user actively switches sources after load!
+                        if (changed && tagStore.hasWords()) {
+                            tagStore.ensureLoaded(true);
+                        }
                     },
                 });
                 settingsApi.addSetting({
@@ -1412,10 +1627,16 @@ if (!window.__urTagAutocomplete) {
                 });
             }
 
-            // Warm local tag index asynchronously (does nothing if user hasn't downloaded any CSV yet)
-            setTimeout(() => {
-                tagStore.ensureLoaded(false);
-            }, 600);
+            // Lazy-load tag CSVs on first prompt <textarea> focus (zero eager startup main-thread parse!
+            // Do NOT use { once: true } because clicking any button/input fires focusin before a textarea!)
+            const onFirstTextareaFocus = (e) => {
+                if (e?.target?.tagName !== "TEXTAREA") return;
+                document.removeEventListener("focusin", onFirstTextareaFocus, true);
+                if (getConfig().enabled && !tagStore.hasWords()) {
+                    tagStore.ensureLoaded(false);
+                }
+            };
+            document.addEventListener("focusin", onFirstTextareaFocus, true);
         },
     });
 }

@@ -368,36 +368,39 @@ def extract_region_bbox_px(
     width: int,
     height: int,
     region_mask: Optional[Any] = None,
+    has_external_mask: bool = False,
 ) -> List[int]:
     """
     Extracts tight `[x1, y1, x2, y2]` pixel bounding box from a Studio region
-    (`rect`, `polygon`, `brush`, or an external 2D `region_mask` tensor).
+    (`rect`, `polygon`, `brush`, or an external SAM2/custom 2D `region_mask` tensor).
     Guaranteed to lie within `[0, width] x [0, height]` with >= 2px size.
     """
-    w_px = max(16, int(width))
-    h_px = max(16, int(height))
+    w_px = _align_dim_16(int(width))
+    h_px = _align_dim_16(int(height))
 
     shape = str(region.get("shape", "rect")).lower()
     x1_n, y1_n, x2_n, y2_n = None, None, None, None
 
-    # 1. Tight bbox from polygon vertices when shape is polygon
-    if shape == "polygon":
-        poly = region.get("polygon") or []
-        if isinstance(poly, list) and len(poly) >= 3:
-            xs = [float(p[0]) for p in poly if isinstance(p, (list, tuple)) and len(p) >= 2]
-            ys = [float(p[1]) for p in poly if isinstance(p, (list, tuple)) and len(p) >= 2]
-            if xs and ys:
-                x1_n, x2_n = min(xs), max(xs)
-                y1_n, y2_n = min(ys), max(ys)
-
-    # 2. Tight bbox from rasterized/external mask when brush or external mask is provided
-    if (x1_n is None) and region_mask is not None and (shape == "brush" or shape not in ("rect", "polygon")):
+    # 0. External SAM2 / custom mask takes top priority over rect/polygon defaults!
+    use_mask_bbox = (
+        region_mask is not None
+        and (
+            bool(has_external_mask)
+            or shape == "brush"
+            or shape not in ("rect", "polygon")
+            or ("rect" not in region and "polygon" not in region)
+        )
+    )
+    if use_mask_bbox:
         try:
             m = region_mask.detach().cpu()
             if m.ndim > 2:
                 m = m.reshape(-1, m.shape[-2], m.shape[-1])[0]
             mh, mw = int(m.shape[0]), int(m.shape[1])
-            nz = (m > 0.05).nonzero(as_tuple=False)
+            thresh = 0.20 if has_external_mask else 0.05
+            nz = (m > thresh).nonzero(as_tuple=False)
+            if nz.numel() == 0 and thresh > 0.05:
+                nz = (m > 0.05).nonzero(as_tuple=False)
             if nz.numel() > 0:
                 y_min = float(nz[:, 0].min().item()) / float(max(1, mh))
                 y_max = float(nz[:, 0].max().item() + 1) / float(max(1, mh))
@@ -407,7 +410,17 @@ def extract_region_bbox_px(
         except Exception:
             pass
 
-    # 3. Fallback / standard rect
+    # 1. Tight bbox from polygon vertices when shape is polygon
+    if (x1_n is None) and shape == "polygon":
+        poly = region.get("polygon") or []
+        if isinstance(poly, list) and len(poly) >= 3:
+            xs = [float(p[0]) for p in poly if isinstance(p, (list, tuple)) and len(p) >= 2]
+            ys = [float(p[1]) for p in poly if isinstance(p, (list, tuple)) and len(p) >= 2]
+            if xs and ys:
+                x1_n, x2_n = min(xs), max(xs)
+                y1_n, y2_n = min(ys), max(ys)
+
+    # 2. Fallback / standard rect
     if x1_n is None:
         rc = region.get("rect") if isinstance(region.get("rect"), dict) else {}
         rx = float(rc.get("x", 0.0))
@@ -435,7 +448,7 @@ def extract_region_bbox_px(
 
 
 def _align_dim_16(v: int) -> int:
-    return max(16, (int(v) // 16) * 16)
+    return max(16, int(round(float(v) / 16.0)) * 16)
 
 
 def studio_state_to_moss_draft(
@@ -444,6 +457,7 @@ def studio_state_to_moss_draft(
     height: Optional[int] = None,
     active_regions: Optional[List[Dict[str, Any]]] = None,
     region_masks: Optional[List[Any]] = None,
+    external_mask_indices: Optional[set] = None,
 ) -> Dict[str, Any]:
     """
     Converts a Regional Studio state dictionary into a MOSS-Image `abs`/`xyxy`
@@ -485,7 +499,8 @@ def studio_state_to_moss_draft(
             continue
 
         mask_t = region_masks[idx] if (region_masks is not None and idx < len(region_masks)) else None
-        bbox_px = extract_region_bbox_px(reg, eff_w, eff_h, region_mask=mask_t)
+        is_ext_mask = bool(external_mask_indices and idx in external_mask_indices)
+        bbox_px = extract_region_bbox_px(reg, eff_w, eff_h, region_mask=mask_t, has_external_mask=is_ext_mask)
         item: Dict[str, Any] = {
             "label": lbl,
             "caption": pos_txt,
@@ -538,6 +553,7 @@ def compile_studio_state_to_moss_prompt(
     height: Optional[int] = None,
     active_regions: Optional[List[Dict[str, Any]]] = None,
     region_masks: Optional[List[Any]] = None,
+    external_mask_indices: Optional[set] = None,
 ) -> Tuple[str, Dict[str, Any]]:
     """Builds a MOSS `abs`/`xyxy` draft from Studio state and compiles it to model-ready text/JSON."""
     draft = studio_state_to_moss_draft(
@@ -546,6 +562,7 @@ def compile_studio_state_to_moss_prompt(
         height=height,
         active_regions=active_regions,
         region_masks=region_masks,
+        external_mask_indices=external_mask_indices,
     )
     compiled = compile_moss_layout_draft(draft)
     return compiled, draft
@@ -778,50 +795,71 @@ def _strip_think_and_fences(raw_text: str) -> Tuple[str, str]:
     return txt, thinking
 
 
-def _extract_json_object(text_in: str) -> Optional[Dict[str, Any]]:
-    """Extracts the first balanced JSON object from `text_in`."""
-    s = str(text_in or "").strip()
-    if not s:
-        return None
+_TRAILING_COMMA_RE = re.compile(r",\s*([}\]])")
+
+
+def _try_loads_json_dict(text: str) -> Optional[Dict[str, Any]]:
     try:
-        obj = json.loads(s)
+        obj = json.loads(text)
         if isinstance(obj, dict):
             return obj
     except Exception:
         pass
-
-    start = s.find("{")
-    if start < 0:
-        return None
-    depth = 0
-    in_str = False
-    esc = False
-    for i in range(start, len(s)):
-        ch = s[i]
-        if esc:
-            esc = False
-            continue
-        if ch == "\\" and in_str:
-            esc = True
-            continue
-        if ch == '"':
-            in_str = not in_str
-            continue
-        if in_str:
-            continue
-        if ch == "{":
-            depth += 1
-        elif ch == "}":
-            depth -= 1
-            if depth == 0:
-                candidate = s[start : i + 1]
-                try:
-                    obj = json.loads(candidate)
-                    if isinstance(obj, dict):
-                        return obj
-                except Exception:
-                    return None
+    try:
+        cleaned = _TRAILING_COMMA_RE.sub(r"\1", text)
+        obj = json.loads(cleaned)
+        if isinstance(obj, dict):
+            return obj
+    except Exception:
+        pass
     return None
+
+
+def _extract_json_object(text_in: str) -> Optional[Dict[str, Any]]:
+    """Extracts the first valid balanced JSON object from `text_in` (tolerating trailing commas & leading prose)."""
+    s = str(text_in or "").strip()
+    if not s:
+        return None
+    direct = _try_loads_json_dict(s)
+    if direct is not None:
+        return direct
+
+    search_from = 0
+    while True:
+        start = s.find("{", search_from)
+        if start < 0:
+            return None
+        depth = 0
+        in_str = False
+        esc = False
+        matched = False
+        for i in range(start, len(s)):
+            ch = s[i]
+            if esc:
+                esc = False
+                continue
+            if ch == "\\" and in_str:
+                esc = True
+                continue
+            if ch == '"':
+                in_str = not in_str
+                continue
+            if in_str:
+                continue
+            if ch == "{":
+                depth += 1
+            elif ch == "}":
+                depth -= 1
+                if depth == 0:
+                    candidate = s[start : i + 1]
+                    parsed = _try_loads_json_dict(candidate)
+                    if parsed is not None:
+                        return parsed
+                    search_from = i + 1
+                    matched = True
+                    break
+        if not matched:
+            return None
 
 
 def _normalize_label(raw_label: Any) -> str:
@@ -836,6 +874,17 @@ def _normalize_label(raw_label: Any) -> str:
 
 
 def _clamp_abs_box(raw_box: Any, width: int, height: int) -> List[float]:
+    if isinstance(raw_box, dict):
+        if all(k in raw_box for k in ("x1", "y1", "x2", "y2")):
+            raw_box = [raw_box["x1"], raw_box["y1"], raw_box["x2"], raw_box["y2"]]
+        elif all(k in raw_box for k in ("x_min", "y_min", "x_max", "y_max")):
+            raw_box = [raw_box["x_min"], raw_box["y_min"], raw_box["x_max"], raw_box["y_max"]]
+        elif all(k in raw_box for k in ("x", "y", "w", "h")):
+            try:
+                rx, ry = float(raw_box["x"]), float(raw_box["y"])
+                raw_box = [rx, ry, rx + float(raw_box["w"]), ry + float(raw_box["h"])]
+            except Exception:
+                raw_box = None
     if not isinstance(raw_box, (list, tuple)) or len(raw_box) != 4:
         return [0.0, 0.0, float(width), float(height)]
     vals: List[float] = []
@@ -912,8 +961,8 @@ def parse_and_repair_llm_moss_output(
 
     # Layout JSON repair
     if locked_draft is not None:
-        eff_w = int(locked_draft["width"])
-        eff_h = int(locked_draft["height"])
+        eff_w = _align_dim_16(int(locked_draft["width"]))
+        eff_h = _align_dim_16(int(locked_draft["height"]))
 
     raw_summary = obj.get("summary") if isinstance(obj.get("summary"), dict) else {}
     sum_cap = str(raw_summary.get("caption") or obj.get("caption") or "").strip()

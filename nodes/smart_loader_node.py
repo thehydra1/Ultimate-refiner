@@ -14,8 +14,11 @@ import gc
 import json
 import logging
 import os
+import re
 import struct
+import threading
 import weakref
+from collections import OrderedDict
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 try:
@@ -75,23 +78,76 @@ TORCH_COMPILE_MODES = [
     "Off",
     "Inductor (Default — Balanced & Hook-Safe)",
     "Inductor (UNet + VAE — Maximum Speed)",
+    "Inductor (Max Autotune — Blackwell / Fast Repeat)",
+    "Inductor (DiT Per-Block — Safe Offload)",
 ]
 
 _UR_COMPILE_KEY = "ur_torch_compile"
+_LOADER_CACHE_LOCK = threading.RLock()
+_LOADER_CACHE_GEN = 0
 _COMPILED_MODEL_CACHE: "weakref.WeakKeyDictionary[Any, Dict[Tuple[Any, ...], Any]]" = weakref.WeakKeyDictionary()
 _COMPILED_VAE_CACHE: "weakref.WeakKeyDictionary[Any, Any]" = weakref.WeakKeyDictionary()
+_COMPILED_DIT_BLOCKS_CACHE: "weakref.WeakKeyDictionary[Any, List[Tuple[Any, str, int, Any]]]" = weakref.WeakKeyDictionary()
 
 # 1-slot in-memory loader caches (max 1 active entry per loader type so switching checkpoints
 # immediately drops the previous model with zero VRAM leak, while editing prompts or LoRAs
 # reuses the exact same BaseModel object — avoiding disk reloads AND preserving torch.compile!).
 _SMART_LOADER_CACHE: Dict[str, Tuple[Any, Any]] = {}
+_NEG_PROMPT_CACHE: "OrderedDict[Tuple[Any, ...], Any]" = OrderedDict()
+_NEG_PROMPT_CACHE_MAX = 4
+_SAFETENSORS_META_CACHE: Dict[Tuple[str, int, int], Dict[str, Any]] = {}
 _UNLOAD_CLEANUP_CALLBACKS: List[Callable[[], None]] = []
+_MODEL_SWITCH_CALLBACKS: List[Callable[[], None]] = []
+
+
+def _restore_compiled_vaes_and_dit_blocks() -> None:
+    for fsm in list(_COMPILED_VAE_CACHE.keys()):
+        try:
+            orig_dec = getattr(fsm, "_ur_orig_decoder", None)
+            if orig_dec is not None:
+                if getattr(orig_dec, "_compiled_call_impl", None) is not None:
+                    setattr(orig_dec, "_compiled_call_impl", None)
+                setattr(fsm, "decoder", orig_dec)
+        except Exception:
+            pass
+    for dm, saved in list(_COMPILED_DIT_BLOCKS_CACHE.items()):
+        for entry in saved:
+            try:
+                container, attr, idx, orig_blk = entry[:4]
+                in_place = bool(entry[4]) if len(entry) >= 5 else False
+                if in_place:
+                    if getattr(orig_blk, "_compiled_call_impl", None) is not None:
+                        setattr(orig_blk, "_compiled_call_impl", None)
+                else:
+                    container[idx] = orig_blk
+            except Exception:
+                pass
+
+
+def _notify_model_switch() -> None:
+    for cb in list(_MODEL_SWITCH_CALLBACKS):
+        try:
+            cb()
+        except Exception:
+            pass
+
+
+def register_model_switch_callback(cb: Callable[[], None]) -> None:
+    if cb not in _MODEL_SWITCH_CALLBACKS:
+        _MODEL_SWITCH_CALLBACKS.append(cb)
 
 
 def clear_smart_loader_caches() -> None:
-    _SMART_LOADER_CACHE.clear()
-    _COMPILED_MODEL_CACHE.clear()
-    _COMPILED_VAE_CACHE.clear()
+    global _LOADER_CACHE_GEN
+    with _LOADER_CACHE_LOCK:
+        _LOADER_CACHE_GEN += 1
+        _restore_compiled_vaes_and_dit_blocks()
+        _SMART_LOADER_CACHE.clear()
+        _COMPILED_MODEL_CACHE.clear()
+        _COMPILED_VAE_CACHE.clear()
+        _COMPILED_DIT_BLOCKS_CACHE.clear()
+        _NEG_PROMPT_CACHE.clear()
+        _SAFETENSORS_META_CACHE.clear()
 
 
 def _install_comfy_unload_hook() -> None:
@@ -109,6 +165,13 @@ def _install_comfy_unload_hook() -> None:
         return
 
     def _ur_wrapped_unload_all_models(*args, **kwargs):
+        # Clear Ultimate Refiner caches (SmartLoader, SAM3, Inpaint Studio, GPU masks) BEFORE
+        # orig_fn() so ComfyUI unloads and reclaims 100% of VRAM on the very FIRST /free!
+        for cb in list(_UNLOAD_CLEANUP_CALLBACKS):
+            try:
+                cb()
+            except Exception:
+                pass
         try:
             return orig_fn(*args, **kwargs)
         finally:
@@ -117,6 +180,16 @@ def _install_comfy_unload_hook() -> None:
                     cb()
                 except Exception:
                     pass
+            gc.collect()
+            try:
+                mm.soft_empty_cache(force=True)
+            except TypeError:
+                try:
+                    mm.soft_empty_cache()
+                except Exception:
+                    pass
+            except Exception:
+                pass
 
     setattr(_ur_wrapped_unload_all_models, "_ur_unload_hook_installed", True)
     setattr(_ur_wrapped_unload_all_models, "_ur_orig_unload_all_models", orig_fn)
@@ -142,67 +215,92 @@ def _clone_if_possible(obj: Any) -> Any:
 
 
 def _get_cached_checkpoint(ckpt_name: str, loader_fn: Callable[[str], Tuple[Any, Any, Any]]) -> Tuple[Any, Any, Any]:
+    global _LOADER_CACHE_GEN
     _install_comfy_unload_hook()
     key = ("ckpt", str(ckpt_name))
-    cached = _SMART_LOADER_CACHE.get("ckpt")
-    if cached is not None and cached[0] == key:
-        ld_m, ld_c, ld_v = cached[1]
-        return _clone_if_possible(ld_m), _clone_if_possible(ld_c), ld_v
-    cached = None
-    if "ckpt" in _SMART_LOADER_CACHE or "patched" in _SMART_LOADER_CACHE:
+    with _LOADER_CACHE_LOCK:
+        cached = _SMART_LOADER_CACHE.get("ckpt")
+        if cached is not None and cached[0] == key:
+            ld_m, ld_c, ld_v = cached[1]
+            return _clone_if_possible(ld_m), _clone_if_possible(ld_c), ld_v
+        cached = None
+        # Mutually evict DiT unet/clip + patched + negative prompt caches + Studio cache BEFORE loading!
+        had_any = any(k in _SMART_LOADER_CACHE for k in ("ckpt", "unet", "clip", "patched"))
         _SMART_LOADER_CACHE.pop("patched", None)
         _SMART_LOADER_CACHE.pop("ckpt", None)
-        gc.collect()
-    loaded = loader_fn(ckpt_name)
-    _SMART_LOADER_CACHE["ckpt"] = (key, loaded)
-    ld_m, ld_c, ld_v = loaded
-    return _clone_if_possible(ld_m), _clone_if_possible(ld_c), ld_v
+        _SMART_LOADER_CACHE.pop("unet", None)
+        _SMART_LOADER_CACHE.pop("clip", None)
+        _NEG_PROMPT_CACHE.clear()
+        _notify_model_switch()
+        if had_any:
+            gc.collect()
+        loaded = loader_fn(ckpt_name)
+        _LOADER_CACHE_GEN += 1
+        _SMART_LOADER_CACHE["ckpt"] = (key, loaded)
+        ld_m, ld_c, ld_v = loaded
+        return _clone_if_possible(ld_m), _clone_if_possible(ld_c), ld_v
 
 
 def _get_cached_unet(unet_name: str, weight_dtype: str, loader_fn: Callable[[str, str], Any]) -> Any:
+    global _LOADER_CACHE_GEN
     _install_comfy_unload_hook()
     key = ("unet", str(unet_name), str(weight_dtype))
-    cached = _SMART_LOADER_CACHE.get("unet")
-    if cached is not None and cached[0] == key:
-        return _clone_if_possible(cached[1])
-    cached = None
-    if "unet" in _SMART_LOADER_CACHE or "patched" in _SMART_LOADER_CACHE:
+    with _LOADER_CACHE_LOCK:
+        cached = _SMART_LOADER_CACHE.get("unet")
+        if cached is not None and cached[0] == key:
+            return _clone_if_possible(cached[1])
+        cached = None
+        # Mutually evict SDXL ckpt + patched + Studio cache BEFORE loading new DiT UNET!
+        had_any = any(k in _SMART_LOADER_CACHE for k in ("unet", "ckpt", "patched"))
         _SMART_LOADER_CACHE.pop("patched", None)
         _SMART_LOADER_CACHE.pop("unet", None)
-        gc.collect()
-    loaded = loader_fn(unet_name, weight_dtype)
-    _SMART_LOADER_CACHE["unet"] = (key, loaded)
-    return _clone_if_possible(loaded)
+        _SMART_LOADER_CACHE.pop("ckpt", None)
+        _notify_model_switch()
+        if had_any:
+            gc.collect()
+        loaded = loader_fn(unet_name, weight_dtype)
+        _LOADER_CACHE_GEN += 1
+        _SMART_LOADER_CACHE["unet"] = (key, loaded)
+        return _clone_if_possible(loaded)
 
 
 def _get_cached_clip(cache_key: Tuple[Any, ...], loader_fn: Callable[[], Any]) -> Any:
+    global _LOADER_CACHE_GEN
     _install_comfy_unload_hook()
-    cached = _SMART_LOADER_CACHE.get("clip")
-    if cached is not None and cached[0] == cache_key:
-        return _clone_if_possible(cached[1])
-    cached = None
-    if "clip" in _SMART_LOADER_CACHE or "patched" in _SMART_LOADER_CACHE:
+    with _LOADER_CACHE_LOCK:
+        cached = _SMART_LOADER_CACHE.get("clip")
+        if cached is not None and cached[0] == cache_key:
+            return _clone_if_possible(cached[1])
+        cached = None
+        # Mutually evict SDXL ckpt + patched + neg prompt + Studio cache BEFORE loading new CLIP!
+        had_any = any(k in _SMART_LOADER_CACHE for k in ("clip", "ckpt", "patched"))
         _SMART_LOADER_CACHE.pop("patched", None)
         _SMART_LOADER_CACHE.pop("clip", None)
-        gc.collect()
-    loaded = loader_fn()
-    _SMART_LOADER_CACHE["clip"] = (cache_key, loaded)
-    return _clone_if_possible(loaded)
+        _SMART_LOADER_CACHE.pop("ckpt", None)
+        _NEG_PROMPT_CACHE.clear()
+        _notify_model_switch()
+        if had_any:
+            gc.collect()
+        loaded = loader_fn()
+        _LOADER_CACHE_GEN += 1
+        _SMART_LOADER_CACHE["clip"] = (cache_key, loaded)
+        return _clone_if_possible(loaded)
 
 
 def _get_cached_vae(vae_name: str, loader_fn: Callable[[str], Any]) -> Any:
     _install_comfy_unload_hook()
     key = ("vae", str(vae_name))
-    cached = _SMART_LOADER_CACHE.get("vae")
-    if cached is not None and cached[0] == key:
-        return cached[1]
-    cached = None
-    if "vae" in _SMART_LOADER_CACHE:
-        _SMART_LOADER_CACHE.pop("vae", None)
-        gc.collect()
-    loaded = loader_fn(vae_name)
-    _SMART_LOADER_CACHE["vae"] = (key, loaded)
-    return loaded
+    with _LOADER_CACHE_LOCK:
+        cached = _SMART_LOADER_CACHE.get("vae")
+        if cached is not None and cached[0] == key:
+            return cached[1]
+        cached = None
+        if "vae" in _SMART_LOADER_CACHE:
+            _SMART_LOADER_CACHE.pop("vae", None)
+            gc.collect()
+        loaded = loader_fn(vae_name)
+        _SMART_LOADER_CACHE["vae"] = (key, loaded)
+        return loaded
 
 
 def _get_cached_patched_model_clip(
@@ -216,17 +314,19 @@ def _get_cached_patched_model_clip(
     Immediately evicts the previous patched clone on any LoRA/weight/checkpoint change.
     """
     _install_comfy_unload_hook()
-    cached = _SMART_LOADER_CACHE.get("patched")
-    if cached is not None and cached[0] == cache_key:
-        pm, pc = cached[1]
+    with _LOADER_CACHE_LOCK:
+        cached = _SMART_LOADER_CACHE.get("patched")
+        if cached is not None and cached[0] == cache_key:
+            pm, pc = cached[1]
+            return _clone_if_possible(pm), _clone_if_possible(pc)
+        cached = None
+        if "patched" in _SMART_LOADER_CACHE:
+            _SMART_LOADER_CACHE.pop("patched", None)
+            _NEG_PROMPT_CACHE.clear()
+            gc.collect()
+        pm, pc = apply_fn()
+        _SMART_LOADER_CACHE["patched"] = (cache_key, (pm, pc))
         return _clone_if_possible(pm), _clone_if_possible(pc)
-    cached = None
-    if "patched" in _SMART_LOADER_CACHE:
-        _SMART_LOADER_CACHE.pop("patched", None)
-        gc.collect()
-    pm, pc = apply_fn()
-    _SMART_LOADER_CACHE["patched"] = (cache_key, (pm, pc))
-    return _clone_if_possible(pm), _clone_if_possible(pc)
 
 
 def _skip_transformer_options_guards(guard_entries):
@@ -238,6 +338,10 @@ def _resolve_torch_compile_plan(compile_mode: str) -> Optional[Dict[str, Any]]:
     low = s.lower()
     if not low or "inductor" not in low:
         return None
+    if "dit per-block" in low or "per-block" in low:
+        return {"unet_mode": "default", "compile_vae": False, "dit_per_block": True}
+    if "max autotune" in low or "max-autotune" in low:
+        return {"unet_mode": "max-autotune-no-cudagraphs", "compile_vae": False}
     if "unet + vae" in low:
         return {"unet_mode": "default", "compile_vae": True}
     return {"unet_mode": "default", "compile_vae": False}
@@ -309,6 +413,93 @@ def _is_dit_diffusion_model(model: Any) -> bool:
     return any(tok in names for tok in dit_tokens)
 
 
+def _has_sufficient_vram_for_disable_dynamic(min_total_gb: float = 12.0) -> bool:
+    """Returns True when total GPU VRAM >= `min_total_gb` (or outside ComfyUI in unit tests)."""
+    try:
+        import comfy.model_management as mm  # type: ignore
+
+        dev = mm.get_torch_device()
+        total_bytes = float(mm.get_total_memory(dev))
+        return total_bytes >= float(min_total_gb) * (1024.0 ** 3)
+    except Exception:
+        return True
+
+
+def _apply_dit_per_block_compile(
+    dm: Any,
+    compile_fn: Callable,
+    unet_mode: str = "default",
+    use_in_place_module_compile: bool = False,
+) -> int:
+    """
+    Compiles repeated DiT transformer blocks INDIVIDUALLY so ComfyUI's per-block VRAM
+    offloading stays 100% functional while accelerating attention + MLP blocks via Inductor.
+    When `use_in_place_module_compile=True` (real PyTorch `nn.Module.compile()`), compiles
+    `orig_blk` in place so `state_dict()` keys never gain `._orig_mod.` prefixes (preserving
+    100% ComfyUI LoRA patching and `aimdo` dynamic VRAM weight lookup!).
+    """
+    if dm is None:
+        return 0
+    if dm in _COMPILED_DIT_BLOCKS_CACHE:
+        return len(_COMPILED_DIT_BLOCKS_CACHE[dm])
+
+    block_attrs = (
+        "double_blocks",
+        "single_blocks",
+        "double_layers",
+        "single_layers",
+        "double_stream_blocks",
+        "single_stream_blocks",
+        "joint_blocks",
+        "transformer_blocks",
+        "blocks",
+        "layers",
+    )
+    saved: List[Tuple[Any, ...]] = []
+    compile_kwargs: Dict[str, Any] = {
+        "backend": "inductor",
+        "fullgraph": False,
+        "dynamic": True,
+    }
+    if unet_mode == "max-autotune-no-cudagraphs":
+        compile_kwargs["options"] = {
+            "max_autotune": True,
+            "coordinate_descent_tuning": True,
+            "guard_filter_fn": _skip_transformer_options_guards,
+        }
+    elif unet_mode != "default":
+        compile_kwargs["mode"] = unet_mode
+    else:
+        compile_kwargs["options"] = {"guard_filter_fn": _skip_transformer_options_guards}
+
+    for attr in block_attrs:
+        container = getattr(dm, attr, None)
+        if container is None or not hasattr(container, "__len__") or not hasattr(container, "__setitem__"):
+            continue
+        try:
+            n_blks = len(container)
+        except Exception:
+            continue
+        if n_blks == 0:
+            continue
+        for idx in range(n_blks):
+            orig_blk = container[idx]
+            try:
+                if use_in_place_module_compile and callable(getattr(orig_blk, "compile", None)):
+                    orig_blk.compile(**compile_kwargs)
+                    saved.append((container, attr, idx, orig_blk, True))
+                else:
+                    compiled_blk = compile_fn(orig_blk, **compile_kwargs)
+                    container[idx] = compiled_blk
+                    saved.append((container, attr, idx, orig_blk, False))
+            except Exception:
+                continue
+
+    if saved:
+        _COMPILED_DIT_BLOCKS_CACHE[dm] = saved
+    return len(saved)
+
+
 def apply_cached_torch_compile(
     model: Any,
     vae: Any = None,
@@ -318,18 +509,21 @@ def apply_cached_torch_compile(
 ) -> Tuple[Any, Any]:
     """
     LoRA-safe, WeakKeyDictionary-cached `torch.compile` wrapper for `Ultimate Refiner - Smart Loader`.
-    - Strictly SDXL-only: automatically skipped for DiT / Video Transformer models to protect
-      VRAM, CPU RAM, and ComfyUI's per-block offloading.
-    - Compiles the base `diffusion_model` once per `(base_model, mode)` and reuses the compiled module
-      across prompt edits and LoRA weight changes without re-tracing Dynamo.
-    - Automatically releases cached entries when a checkpoint is unloaded.
-    - Optionally compiles the VAE decoder (`mode="default"`) when `UNet + VAE` is selected.
+    - Whole-model Inductor modes (`Default`, `UNet + VAE`, `Max Autotune`) are strictly SDXL-only
+      to protect VRAM, CPU RAM, and ComfyUI's per-block offloading.
+    - Explicit `"Inductor (DiT Per-Block — Safe Offload)"` compiles individual DiT blocks so
+      per-block VRAM offloading keeps working seamlessly.
+    - Enables `torch._inductor.config.fx_graph_cache = True` for persistent disk graph reuse,
+      uses `dynamic=True` on VAE decoder to eliminate multi-resolution Highres Fix recompiles,
+      and guards `disable_dynamic=True` behind `>= 12 GB` VRAM.
     """
     plan = _resolve_torch_compile_plan(compile_mode)
-    if plan is not None and (is_dit_mode or _is_dit_diffusion_model(model)):
+    is_dit_per_block = bool(plan and plan.get("dit_per_block", False))
+    is_dit_actual = bool(is_dit_mode or _is_dit_diffusion_model(model))
+    if plan is not None and is_dit_actual and not is_dit_per_block:
         logging.info(
-            "[Ultimate Refiner Smart Loader] Skipping built-in torch_compile for DiT model "
-            "(SDXL-only failsafe to protect VRAM and block offloading)."
+            "[Ultimate Refiner Smart Loader] Skipping whole-model torch_compile for DiT model "
+            "(use 'Inductor (DiT Per-Block — Safe Offload)' for DiT compilation)."
         )
         plan = None
     if plan is None:
@@ -343,10 +537,30 @@ def apply_cached_torch_compile(
                     model.remove_wrappers_with_key("apply_model", _UR_COMPILE_KEY)
                 except Exception:
                     pass
+        if model is not None:
+            for m_cand in (
+                getattr(model, "model", None),
+                getattr(model, "non_dynamic_delegate_model", None),
+            ):
+                dm_m = getattr(m_cand, "diffusion_model", None) if m_cand is not None else None
+                if dm_m is not None and dm_m in _COMPILED_DIT_BLOCKS_CACHE:
+                    for entry in _COMPILED_DIT_BLOCKS_CACHE.pop(dm_m, []):
+                        try:
+                            container, _attr, idx, orig_blk = entry[:4]
+                            in_place = bool(entry[4]) if len(entry) >= 5 else False
+                            if in_place:
+                                if getattr(orig_blk, "_compiled_call_impl", None) is not None:
+                                    setattr(orig_blk, "_compiled_call_impl", None)
+                            else:
+                                container[idx] = orig_blk
+                        except Exception:
+                            pass
         if vae is not None:
             fsm = getattr(vae, "first_stage_model", None)
             orig_dec = getattr(fsm, "_ur_orig_decoder", None) if fsm is not None else None
             if fsm is not None and orig_dec is not None:
+                if getattr(orig_dec, "_compiled_call_impl", None) is not None:
+                    setattr(orig_dec, "_compiled_call_impl", None)
                 setattr(fsm, "decoder", orig_dec)
         return model, vae
 
@@ -363,6 +577,9 @@ def apply_cached_torch_compile(
         if hasattr(torch, "_dynamo") and hasattr(torch._dynamo, "config"):
             if int(getattr(torch._dynamo.config, "cache_size_limit", 8)) < 64:
                 torch._dynamo.config.cache_size_limit = 64
+        if hasattr(torch, "_inductor") and hasattr(torch._inductor, "config"):
+            if hasattr(torch._inductor.config, "fx_graph_cache"):
+                torch._inductor.config.fx_graph_cache = True
     except Exception:
         pass
 
@@ -371,15 +588,52 @@ def apply_cached_torch_compile(
     pre_base = getattr(model, "model", None)
     pre_dm = getattr(pre_base, "diffusion_model", None) if pre_base is not None else None
 
+    # Explicit DiT Per-Block compilation (offload-safe & state_dict/LoRA-key preserving!)
+    # Note: ComfyUI's ModelPatcherDynamic (`aimdo` vbar) traces CastBiasWeightContext/pin_memory
+    # inside torch._dynamo and can hit recompile limits or corrupt weight views on reload; use
+    # standard ModelPatcher (non-dynamic delegate, which still supports per-block lowvram offload).
+    if is_dit_per_block and pre_dm is not None:
+        try:
+            dit_model = model
+            if getattr(model, "is_dynamic", lambda: False)():
+                if hasattr(model, "get_non_dynamic_delegate"):
+                    dit_model = model.get_non_dynamic_delegate()
+                elif hasattr(model, "clone"):
+                    try:
+                        dit_model = model.clone(disable_dynamic=True)
+                    except TypeError:
+                        dit_model = model.clone()
+            elif hasattr(model, "clone"):
+                dit_model = model.clone()
+            dit_base = getattr(dit_model, "model", None) or pre_base
+            dit_dm = getattr(dit_base, "diffusion_model", None) or pre_dm
+            with _LOADER_CACHE_LOCK:
+                n_comp = _apply_dit_per_block_compile(
+                    dit_dm,
+                    compile_fn,
+                    unet_mode=unet_mode,
+                    use_in_place_module_compile=(_compile_fn is None),
+                )
+            out_model = dit_model
+            if hasattr(out_model, "model_options") and isinstance(out_model.model_options, dict):
+                out_model.model_options["ur_torch_compile_mode"] = "dit_per_block"
+            logging.info("[Ultimate Refiner Smart Loader] DiT per-block torch.compile active on %d blocks.", n_comp)
+        except Exception as exc:
+            logging.warning("[Ultimate Refiner Smart Loader] DiT per-block torch.compile skipped: %s", exc)
+        return out_model, vae
+
     if pre_base is not None and pre_dm is not None and hasattr(model, "clone"):
         try:
-            if getattr(model, "is_dynamic", lambda: False)() and hasattr(model, "get_non_dynamic_delegate"):
+            can_disable_dyn = _has_sufficient_vram_for_disable_dynamic(min_total_gb=12.0)
+            if can_disable_dyn and getattr(model, "is_dynamic", lambda: False)() and hasattr(model, "get_non_dynamic_delegate"):
                 out_model = model.get_non_dynamic_delegate()
-            else:
+            elif can_disable_dyn:
                 try:
                     out_model = model.clone(disable_dynamic=True)
                 except TypeError:
                     out_model = model.clone()
+            else:
+                out_model = model.clone()
 
             # Resolve BaseModel & diffusion_model from out_model *after* clone(disable_dynamic=True)
             # so dynamic-VRAM delegates compile and key the exact BaseModel instance executed by KSampler.
@@ -387,22 +641,29 @@ def apply_cached_torch_compile(
             dm = getattr(base_model, "diffusion_model", None) or pre_dm
 
             cache_key = ("inductor", unet_mode, False)
-            per_model = _COMPILED_MODEL_CACHE.get(base_model)
-            if per_model is None:
-                per_model = {}
-                _COMPILED_MODEL_CACHE[base_model] = per_model
+            with _LOADER_CACHE_LOCK:
+                per_model = _COMPILED_MODEL_CACHE.get(base_model)
+                if per_model is None:
+                    per_model = {}
+                    _COMPILED_MODEL_CACHE[base_model] = per_model
 
-            if cache_key not in per_model:
-                compile_kwargs: Dict[str, Any] = {
-                    "backend": "inductor",
-                    "fullgraph": False,
-                    "dynamic": False,
-                }
-                if unet_mode != "default":
-                    compile_kwargs["mode"] = unet_mode
-                else:
-                    compile_kwargs["options"] = {"guard_filter_fn": _skip_transformer_options_guards}
-                per_model[cache_key] = compile_fn(dm, **compile_kwargs)
+                if cache_key not in per_model:
+                    compile_kwargs: Dict[str, Any] = {
+                        "backend": "inductor",
+                        "fullgraph": False,
+                        "dynamic": False,
+                    }
+                    if unet_mode == "max-autotune-no-cudagraphs":
+                        compile_kwargs["options"] = {
+                            "max_autotune": True,
+                            "coordinate_descent_tuning": True,
+                            "guard_filter_fn": _skip_transformer_options_guards,
+                        }
+                    elif unet_mode != "default":
+                        compile_kwargs["mode"] = unet_mode
+                    else:
+                        compile_kwargs["options"] = {"guard_filter_fn": _skip_transformer_options_guards}
+                    per_model[cache_key] = compile_fn(dm, **compile_kwargs)
 
             setattr(base_model, "_ur_active_compile_key", cache_key)
 
@@ -425,7 +686,7 @@ def apply_cached_torch_compile(
             logging.warning("[Ultimate Refiner Smart Loader] torch.compile model wrap skipped: %s", exc)
             out_model = model
 
-    # Optional VAE decoder compilation (+35-45% faster SDXL VAE decode, ~13s one-time compile)
+    # Optional VAE decoder compilation (`dynamic=True` prevents multi-res Highres Fix recompiles!)
     if vae is not None:
         fsm = getattr(vae, "first_stage_model", None)
         if fsm is not None:
@@ -435,22 +696,33 @@ def apply_cached_torch_compile(
                     try:
                         if not hasattr(fsm, "_ur_orig_decoder"):
                             setattr(fsm, "_ur_orig_decoder", dec)
-                        if fsm not in _COMPILED_VAE_CACHE:
-                            # Use mode="default" (Triton fusion WITHOUT CUDA Graph Trees) so multi-resolution
-                            # Highres Fix (1024 -> 1344 -> 1792) never pins gigabytes of private CUDA Graph
-                            # activation pools per resolution in VRAM!
-                            _COMPILED_VAE_CACHE[fsm] = compile_fn(
-                                dec,
-                                backend="inductor",
-                                mode="default",
-                                fullgraph=False,
-                                dynamic=False,
-                            )
-                        setattr(fsm, "decoder", _COMPILED_VAE_CACHE[fsm])
+                        with _LOADER_CACHE_LOCK:
+                            if fsm not in _COMPILED_VAE_CACHE:
+                                if _compile_fn is None and callable(getattr(dec, "compile", None)):
+                                    # In-place nn.Module.compile preserves VAE state_dict() keys (no _orig_mod prefix!)
+                                    dec.compile(
+                                        backend="inductor",
+                                        mode="default",
+                                        fullgraph=False,
+                                        dynamic=True,
+                                    )
+                                    _COMPILED_VAE_CACHE[fsm] = dec
+                                else:
+                                    _COMPILED_VAE_CACHE[fsm] = compile_fn(
+                                        dec,
+                                        backend="inductor",
+                                        mode="default",
+                                        fullgraph=False,
+                                        dynamic=True,
+                                    )
+                            setattr(fsm, "decoder", _COMPILED_VAE_CACHE[fsm])
                     except Exception as exc:
                         logging.warning("[Ultimate Refiner Smart Loader] torch.compile VAE skipped: %s", exc)
             elif hasattr(fsm, "_ur_orig_decoder"):
-                setattr(fsm, "decoder", getattr(fsm, "_ur_orig_decoder"))
+                orig_d = getattr(fsm, "_ur_orig_decoder")
+                if getattr(orig_d, "_compiled_call_impl", None) is not None:
+                    setattr(orig_d, "_compiled_call_impl", None)
+                setattr(fsm, "decoder", orig_d)
 
     return out_model, vae
 
@@ -617,6 +889,19 @@ def _get_vae_choices() -> List[str]:
         return ["Baked VAE"]
 
 
+def _get_weight_dtype_choices() -> List[str]:
+    """Dynamically queries ComfyUI `UNETLoader` weight_dtype choices with safe fallback."""
+    try:
+        import nodes as comfy_nodes  # type: ignore
+
+        dts = list(comfy_nodes.UNETLoader.INPUT_TYPES()["required"]["weight_dtype"][0])
+        if dts:
+            return dts
+    except Exception:
+        pass
+    return list(WEIGHT_DTYPES)
+
+
 def _get_clip_type_choices() -> List[str]:
     try:
         import nodes as comfy_nodes  # type: ignore
@@ -630,12 +915,25 @@ def _get_clip_type_choices() -> List[str]:
 
 
 def _read_safetensors_meta(file_path: Optional[str]) -> Dict[str, Any]:
+    """Reads and mtime-caches `__metadata__` (plus V-Pred/ZSNR key flags) from a `.safetensors` header."""
     if not file_path or not isinstance(file_path, str) or not os.path.isfile(file_path):
         return {}
     if not file_path.lower().endswith(".safetensors"):
         return {}
+    abs_path = os.path.abspath(file_path)
     try:
-        with open(file_path, "rb") as f:
+        st = os.stat(abs_path)
+        cache_key = (abs_path, int(st.st_mtime_ns), int(st.st_size))
+    except OSError:
+        return {}
+
+    with _LOADER_CACHE_LOCK:
+        cached = _SAFETENSORS_META_CACHE.get(cache_key)
+        if cached is not None:
+            return dict(cached)
+
+    try:
+        with open(abs_path, "rb") as f:
             raw_len = f.read(8)
             if len(raw_len) < 8:
                 return {}
@@ -643,10 +941,83 @@ def _read_safetensors_meta(file_path: Optional[str]) -> Dict[str, Any]:
             if hlen <= 0 or hlen > 32 * 1024 * 1024:
                 return {}
             hdr = json.loads(f.read(hlen).decode("utf-8", errors="ignore"))
-        meta = hdr.get("__metadata__", {})
-        return meta if isinstance(meta, dict) else {}
+        raw_meta = hdr.get("__metadata__", {})
+        meta = dict(raw_meta) if isinstance(raw_meta, dict) else {}
+        if "v_pred" in hdr:
+            meta["_ur_has_v_pred_key"] = "1"
+        if "ztsnr" in hdr or "zsnr" in hdr:
+            meta["_ur_has_zsnr_key"] = "1"
     except Exception:
         return {}
+
+    with _LOADER_CACHE_LOCK:
+        for old_k in [k for k in _SAFETENSORS_META_CACHE if k[0] == abs_path]:
+            _SAFETENSORS_META_CACHE.pop(old_k, None)
+        if len(_SAFETENSORS_META_CACHE) >= 64:
+            _SAFETENSORS_META_CACHE.clear()
+        _SAFETENSORS_META_CACHE[cache_key] = meta
+    return dict(meta)
+
+
+def detect_ckpt_vpred_zsnr(
+    ckpt_name: Optional[str] = None,
+    ckpt_path: Optional[str] = None,
+    model: Any = None,
+) -> Tuple[bool, bool]:
+    """
+    Auto-detects `(is_vpred, is_zsnr)` from `.safetensors` header metadata/marker keys
+    when a checkpoint declares V-Prediction / ZSNR explicitly.
+    """
+    full_path = ckpt_path
+    if not full_path and ckpt_name and ckpt_name != "None":
+        try:
+            import folder_paths  # type: ignore
+
+            full_path = folder_paths.get_full_path("checkpoints", ckpt_name)
+        except Exception:
+            full_path = None
+    if not full_path:
+        return False, False
+
+    meta = _read_safetensors_meta(full_path)
+    if not meta:
+        return False, False
+
+    pred_type = str(meta.get("modelspec.prediction_type") or "").strip().lower()
+    ss_vpred = str(meta.get("ss_v_parameterization") or "").strip().lower()
+    is_vpred = (
+        pred_type in ("v", "v_prediction", "v-prediction", "vpred")
+        or ss_vpred in ("true", "1", "yes")
+        or meta.get("_ur_has_v_pred_key") == "1"
+    )
+    ss_zsnr = str(meta.get("ss_zero_terminal_snr") or "").strip().lower()
+    is_zsnr = (
+        is_vpred
+        or ss_zsnr in ("true", "1", "yes")
+        or meta.get("_ur_has_zsnr_key") == "1"
+    )
+    return bool(is_vpred), bool(is_zsnr)
+
+
+def _model_already_uses_vpred(model: Any) -> bool:
+    if model is None:
+        return False
+    inner = getattr(model, "model", None)
+    ms = getattr(inner, "model_sampling", None) if inner is not None else None
+    if ms is None:
+        return False
+    cls_low = type(ms).__name__.lower()
+    if "v_prediction" in cls_low or "vpred" in cls_low:
+        return True
+    try:
+        import comfy.model_base  # type: ignore
+
+        mtype = getattr(inner, "model_type", None)
+        if mtype == getattr(comfy.model_base.ModelType, "V_PREDICTION", object()):
+            return True
+    except Exception:
+        pass
+    return False
 
 
 def resolve_smart_clip_skip(
@@ -733,12 +1104,15 @@ def resolve_smart_clip_skip(
 
     if not is_sdxl:
         arch = str(meta.get("modelspec.architecture", "")).lower()
-        if "xl" in arch:
+        if "sdxl" in arch or re.search(r"(?<![a-z])xl(?![a-z])", arch):
             is_sdxl = True
 
     if not is_sdxl and ckpt_name:
         low_name = str(ckpt_name).lower()
-        if any(tok in low_name for tok in ("sdxl", "xl", "noobai", "illustrious", "pony")):
+        if (
+            any(tok in low_name for tok in ("sdxl", "noobai", "illustrious", "pony"))
+            or re.search(r"(?<![a-z])xl(?![a-z])", low_name) is not None
+        ):
             is_sdxl = True
 
     return -2 if is_sdxl else -1
@@ -793,6 +1167,30 @@ def merge_prompt_with_triggers(
     if str(mode or "").startswith("Append"):
         return f"{base_pos}, {trig_str}"
     return f"{trig_str}, {base_pos}"
+
+
+def _clone_conditioning_cpu(cond: Any) -> Any:
+    """Returns a shallow-safe CPU clone of ComfyUI conditioning `[[tensor, dict], ...]`."""
+    if not isinstance(cond, list):
+        return cond
+    import torch
+
+    out = []
+    for item in cond:
+        if isinstance(item, (list, tuple)) and len(item) >= 2:
+            t = item[0]
+            meta = item[1]
+            t_c = t.detach().cpu().clone() if isinstance(t, torch.Tensor) else t
+            if isinstance(meta, dict):
+                m_c = {}
+                for mk, mv in meta.items():
+                    m_c[mk] = mv.detach().cpu().clone() if isinstance(mv, torch.Tensor) else mv
+            else:
+                m_c = meta
+            out.append([t_c, m_c])
+        else:
+            out.append(item)
+    return out
 
 
 class UltimateRefinerSmartLoader:
@@ -859,7 +1257,7 @@ class UltimateRefinerSmartLoader:
                     },
                 ),
                 "weight_dtype": (
-                    WEIGHT_DTYPES,
+                    _get_weight_dtype_choices(),
                     {
                         "default": "default",
                         "tooltip": "Precision for DiT diffusion model loading (default keeps BF16/INT/NVFP4/GGUF native weights; or cast BF16 -> FP8).",
@@ -951,10 +1349,10 @@ class UltimateRefinerSmartLoader:
                     {
                         "default": TORCH_COMPILE_MODES[0],
                         "tooltip": (
-                            "Optional LoRA-safe cached torch.compile (SDXL-only, defaults to Off). "
-                            "DISCLAIMER: Recommended for Linux / WSL2 systems with PyTorch Inductor & Triton installed; "
-                            "NOT suited for low-VRAM GPUs (adds extra VRAM/RAM compile overhead). "
-                            "Automatically hidden and disabled for DiT models."
+                            "Optional LoRA-safe cached torch.compile (defaults to Off). "
+                            "SDXL supports Default, UNet + VAE (dynamic=True), and Max Autotune (Blackwell / Fast Repeat). "
+                            "DiT models support 'Inductor (DiT Per-Block — Safe Offload)' for offload-safe per-block Inductor speedups. "
+                            "Recommended on Linux / WSL2 with PyTorch Inductor & Triton; NOT suited for <12 GB low-VRAM GPUs."
                         ),
                     },
                 ),
@@ -1044,18 +1442,28 @@ class UltimateRefinerSmartLoader:
                         lambda name: comfy_nodes.VAELoader().load_vae(name)[0],
                     )
 
-            # Optional V-Prediction + ZSNR or EPS sampling override
+            # Optional V-Prediction + ZSNR or EPS sampling override (plus Auto safetensors V-Pred detection)
             st = str(sampling_type or "")
-            if model is not None and not st.startswith("Auto"):
-                want_vpred = st.startswith("V-Pred")
-                samp_arg = "v_prediction" if want_vpred else "eps"
-                zsnr_arg = bool(want_vpred)
-                if _sampling_patch_fn is not None:
-                    model = _sampling_patch_fn(model, samp_arg, zsnr_arg)
-                else:
-                    from comfy_extras.nodes_model_advanced import ModelSamplingDiscrete  # type: ignore
+            if model is not None:
+                if not st.startswith("Auto"):
+                    want_vpred = st.startswith("V-Pred")
+                    samp_arg = "v_prediction" if want_vpred else "eps"
+                    zsnr_arg = bool(want_vpred)
+                    if _sampling_patch_fn is not None:
+                        model = _sampling_patch_fn(model, samp_arg, zsnr_arg)
+                    else:
+                        from comfy_extras.nodes_model_advanced import ModelSamplingDiscrete  # type: ignore
 
-                    model = ModelSamplingDiscrete().patch(model, samp_arg, zsnr_arg)[0]
+                        model = ModelSamplingDiscrete().patch(model, samp_arg, zsnr_arg)[0]
+                elif not _model_already_uses_vpred(model):
+                    auto_vpred, auto_zsnr = detect_ckpt_vpred_zsnr(ckpt_name=ckpt_name, model=model)
+                    if auto_vpred:
+                        if _sampling_patch_fn is not None:
+                            model = _sampling_patch_fn(model, "v_prediction", bool(auto_zsnr))
+                        else:
+                            from comfy_extras.nodes_model_advanced import ModelSamplingDiscrete  # type: ignore
+
+                            model = ModelSamplingDiscrete().patch(model, "v_prediction", bool(auto_zsnr))[0]
 
             # Automatic or manual CLIP skip (-2 for SDXL / Illustrious / NoobAI / Pony, -1 for SD 1.5)
             eff_clip_skip = resolve_smart_clip_skip(
@@ -1180,18 +1588,24 @@ class UltimateRefinerSmartLoader:
             and _dual_clip_loader_fn is None
             and _lora_loader_fn is None
         )
+        # Canonical cache key (immune to Python id() ABA reuse after GC!)
+        with _LOADER_CACHE_LOCK:
+            cur_gen = int(_LOADER_CACHE_GEN)
+        canonical_base_key = (
+            cur_gen,
+            "dit" if is_dit_mode else "sdxl",
+            str(ckpt_name) if not is_dit_mode else str(unet_name),
+            str(weight_dtype) if is_dit_mode else "",
+            str(clip_name) if is_dit_mode else "",
+            str(clip_name_2) if is_dit_mode else "",
+            str(clip_type) if is_dit_mode else "",
+            str(sampling_type),
+            str(clip_skip),
+            str(torch_compile),
+        )
         if active_lora_sig and model is not None:
             if can_cache_patched:
-                base_m_obj = getattr(model, "model", model)
-                base_c_obj = getattr(clip, "cond_stage_model", clip) if clip is not None else None
-                patched_key = (
-                    id(base_m_obj),
-                    id(base_c_obj),
-                    str(sampling_type),
-                    str(clip_skip),
-                    str(torch_compile),
-                    active_lora_sig,
-                )
+                patched_key = (canonical_base_key, active_lora_sig)
                 model, clip = _get_cached_patched_model_clip(
                     patched_key,
                     lambda: _apply_loras_fresh(model, clip),
@@ -1199,7 +1613,9 @@ class UltimateRefinerSmartLoader:
             else:
                 model, clip = _apply_loras_fresh(model, clip)
         elif can_cache_patched and "patched" in _SMART_LOADER_CACHE:
-            _SMART_LOADER_CACHE.pop("patched", None)
+            with _LOADER_CACHE_LOCK:
+                _SMART_LOADER_CACHE.pop("patched", None)
+                _NEG_PROMPT_CACHE.clear()
             gc.collect()
 
         if bool(hide_prompt_boxes):
@@ -1214,7 +1630,7 @@ class UltimateRefinerSmartLoader:
         )
         final_negative = str(negative or "")
 
-        # 4. Encode Positive & Negative conditioning
+        # 4. Encode Positive & Negative conditioning (with 4-entry CPU negative-prompt cache!)
         if clip is None:
             raise ValueError("Ultimate Refiner - Smart Loader: CLIP is required to encode positive/negative prompts.")
 
@@ -1226,6 +1642,20 @@ class UltimateRefinerSmartLoader:
 
             enc = comfy_nodes.CLIPTextEncode()
             pos_cond = enc.encode(clip, final_positive)[0]
-            neg_cond = enc.encode(clip, final_negative)[0]
+            neg_cache_key = (canonical_base_key, active_lora_sig, final_negative) if can_cache_patched else None
+            neg_cond = None
+            if neg_cache_key is not None:
+                with _LOADER_CACHE_LOCK:
+                    cached_neg = _NEG_PROMPT_CACHE.get(neg_cache_key)
+                    if cached_neg is not None:
+                        _NEG_PROMPT_CACHE.move_to_end(neg_cache_key)
+                        neg_cond = _clone_conditioning_cpu(cached_neg)
+            if neg_cond is None:
+                neg_cond = enc.encode(clip, final_negative)[0]
+                if neg_cache_key is not None:
+                    with _LOADER_CACHE_LOCK:
+                        _NEG_PROMPT_CACHE[neg_cache_key] = _clone_conditioning_cpu(neg_cond)
+                        while len(_NEG_PROMPT_CACHE) > _NEG_PROMPT_CACHE_MAX:
+                            _NEG_PROMPT_CACHE.popitem(last=False)
 
         return (model, clip, vae, pos_cond, neg_cond)

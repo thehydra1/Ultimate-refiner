@@ -56,7 +56,7 @@ try:
         apply_wavelet_color_match,
     )
     from ..core.detail_daemon import apply_detail_daemon_model_patch
-    from ..core.patchers import apply_rescale_cfg, _get_model_sigma_bounds
+    from ..core.patchers import apply_rescale_cfg, _get_model_sigma_bounds, _gaussian_blur_2d
     from ..core.color_enhancer import apply_reference_color_match
     from ..core.upscale_utils import (
         SAMPLER_LIST,
@@ -98,7 +98,7 @@ except ImportError:
         apply_wavelet_color_match,
     )
     from core.detail_daemon import apply_detail_daemon_model_patch
-    from core.patchers import apply_rescale_cfg, _get_model_sigma_bounds
+    from core.patchers import apply_rescale_cfg, _get_model_sigma_bounds, _gaussian_blur_2d
     from core.color_enhancer import apply_reference_color_match
     from core.upscale_utils import (
         SAMPLER_LIST,
@@ -116,19 +116,54 @@ except ImportError:
     )
 
 
-def _strip_upstream_spatial_distortion_hooks(model, strip_unet_wrapper: bool = False):
+def _blend_hybrid_latent_pixel(
+    z_pixel: torch.Tensor,
+    z_lat_up: torch.Tensor,
+    low_freq_weight: float = 0.35,
+    blur_sigma: float = 1.5,
+) -> torch.Tensor:
+    """
+    Frequency-split Hybrid Latent + Pixel blend: takes low-frequency macro structure & color
+    stability partially from the lossless upscaled base latent `z_lat_up` while keeping 100% of
+    `z_pixel`'s crisp high-frequency edge detail untouched (1 linear blur: `z_pix + w * G(z_lat - z_pix)`).
+    """
+    if z_lat_up.shape != z_pixel.shape:
+        return z_pixel
+    if min(z_pixel.shape[-2:]) <= 4:
+        return (1.0 - low_freq_weight) * z_pixel + low_freq_weight * z_lat_up
+    orig_dtype = z_pixel.dtype
+    diff = (z_lat_up.float() - z_pixel.float())
+    if diff.ndim == 5:
+        B5, C5, T5, H5, W5 = diff.shape
+        diff_4d = diff.permute(0, 2, 1, 3, 4).reshape(B5 * T5, C5, H5, W5)
+        low_4d = _gaussian_blur_2d(diff_4d, sigma=blur_sigma)
+        low_diff = low_4d.reshape(B5, T5, C5, H5, W5).permute(0, 2, 1, 3, 4).contiguous()
+    else:
+        low_diff = _gaussian_blur_2d(diff, sigma=blur_sigma)
+    return (z_pixel.float() + float(low_freq_weight) * low_diff).to(dtype=orig_dtype)
+
+
+def _strip_upstream_spatial_distortion_hooks(model, strip_unet_wrapper: bool = True):
     """
     Clones `model` and strips upstream base-pass spatial-distortion hooks (`output_block_patch`
-    FreeU, `attn1_patch` Attention Focus, `sampler_post_cfg_function` PAG/SAG/Lighting) while
-    preserving `sampler_cfg_function` (Rescale CFG / Spectral 3-Band) and marking
-    `_ur_in_tiled_upscaler = True` so upstream Refiner hooks automatically apply their safe
-    partial-denoise reduction.
+    FreeU, `attn1_patch` Attention Focus, `sampler_post_cfg_function` PAG/SAG/Lighting) and
+    selectively unwraps ONLY Ultimate Refiner's own upstream Detail Daemon wrapper (preserving
+    third-party acceleration wrappers such as TeaCache / WaveSpeed / FirstBlockCache), while
+    keeping `sampler_cfg_function` (Rescale CFG / Spectral 3-Band) intact.
     """
     patched = model.clone()
     opts = patched.model_options
     opts["sampler_post_cfg_function"] = []
-    if strip_unet_wrapper:
-        opts.pop("model_function_wrapper", None)
+    # Selectively unwrap ONLY UR's own Detail Daemon wrapper(s), preserving TeaCache/WaveSpeed!
+    cur_wrapper = opts.get("model_function_wrapper", None)
+    unwrapped = cur_wrapper
+    while unwrapped is not None and getattr(unwrapped, "_ur_is_detail_daemon_wrapper", False):
+        unwrapped = getattr(unwrapped, "_ur_prev_wrapper", None)
+    if unwrapped is not cur_wrapper:
+        if unwrapped is None:
+            opts.pop("model_function_wrapper", None)
+        else:
+            opts["model_function_wrapper"] = unwrapped
     to = opts.get("transformer_options", {})
     if isinstance(to, dict):
         to_clean = to.copy()
@@ -140,6 +175,7 @@ def _strip_upstream_spatial_distortion_hooks(model, strip_unet_wrapper: bool = F
             p.pop("attn1_patch", None)
             to_clean["patches"] = p
         to_clean["_ur_in_tiled_upscaler"] = True
+        to_clean["_ur_bypass_base_dd"] = True
         opts["transformer_options"] = to_clean
     opts["_ur_in_tiled_upscaler"] = True
     patched.model_options = opts
@@ -160,6 +196,7 @@ def _sample_hybrid_latent(
     macro_noise_suppression: float = 0.35,
     custom_sampler: Optional[Any] = None,
     custom_sigmas: Optional[torch.Tensor] = None,
+    noise_mask: Optional[torch.Tensor] = None,
 ) -> torch.Tensor:
     """Runs unified full-canvas sampling (with optional macro-protected noise shaping)."""
     if float(denoise) <= 1e-4:
@@ -184,7 +221,10 @@ def _sample_hybrid_latent(
 
         if custom_sigmas is not None:
             sigs = custom_sigmas.clone().detach().float()
-            if float(denoise) < 0.999 and len(sigs) > 2:
+            s_max_sdxl, _ = _get_model_sigma_bounds(model, is_flow_matching=False)
+            full_thresh = min(float(s_max_sdxl), 14.614642) * 0.90
+            # Only slice full schedules; avoid double-slicing user-provided already-partial sigmas!
+            if float(denoise) < 0.999 and len(sigs) > 2 and float(sigs[0]) >= full_thresh:
                 total_st = len(sigs) - 1
                 keep_st = max(1, int(round(total_st * float(denoise))))
                 sigs = sigs[-(keep_st + 1) :]
@@ -205,13 +245,13 @@ def _sample_hybrid_latent(
                 positive,
                 negative,
                 latent_samples,
-                noise_mask=None,
+                noise_mask=noise_mask,
                 callback=callback,
                 disable_pbar=False,
                 seed=int(seed),
             )
 
-        # Guard against V-Pred ZSNR (sigma_max ~4518) + karras/exponential partial-denoise explosion!
+        # Guard against V-Pred ZSNR (sigma_max ~4518) + karras/exponential/polyexponential explosion!
         ms = None
         try:
             ms = model.get_model_object("model_sampling")
@@ -237,13 +277,14 @@ def _sample_hybrid_latent(
                 positive,
                 negative,
                 latent_samples,
-                noise_mask=None,
+                noise_mask=noise_mask,
                 callback=callback,
                 disable_pbar=False,
                 seed=int(seed),
             )
 
         # Standard ComfyUI scheduler path (also publishes exact KSampler-sliced `sample_sigmas` to hooks!)
+        sched_sigmas = None
         try:
             if ms is not None:
                 if float(denoise) < 0.999:
@@ -256,7 +297,33 @@ def _sample_hybrid_latent(
                     to = model.model_options.setdefault("transformer_options", {})
                     to["sample_sigmas"] = sched_sigmas
         except Exception:
-            pass
+            sched_sigmas = None
+
+        # Honor optional `custom_sampler` even when `custom_sigmas` is None!
+        if custom_sampler is not None:
+            if sched_sigmas is not None:
+                sigs = sched_sigmas
+            else:
+                s_max_sdxl, _ = _get_model_sigma_bounds(model, is_flow_matching=False)
+                sigs = torch.linspace(float(denoise) * min(float(s_max_sdxl), 14.614642), 0.0, int(steps) + 1, dtype=torch.float32)
+            try:
+                callback = latent_preview.prepare_callback(model, max(1, len(sigs) - 1))
+            except Exception:
+                callback = None
+            return comfy.sample.sample_custom(
+                model,
+                noise,
+                float(cfg),
+                custom_sampler,
+                sigs,
+                positive,
+                negative,
+                latent_samples,
+                noise_mask=noise_mask,
+                callback=callback,
+                disable_pbar=False,
+                seed=int(seed),
+            )
 
         try:
             callback = latent_preview.prepare_callback(model, int(steps))
@@ -278,7 +345,7 @@ def _sample_hybrid_latent(
             start_step=None,
             last_step=None,
             force_full_denoise=False,
-            noise_mask=None,
+            noise_mask=noise_mask,
             callback=callback,
             disable_pbar=False,
             seed=int(seed),
@@ -430,11 +497,14 @@ class UltimateRefinerHybridHiresFix:
         latent_opt: Optional[Dict[str, Any]],
         custom_sampler: Optional[Any],
         custom_sigmas: Optional[torch.Tensor],
+        tiled_decode_mp: float = 3.5,
     ) -> Tuple[torch.Tensor, torch.Tensor]:
         _, H_in, W_in, _ = stage_img_4d.shape
         target_lat_h = max(8, target_h // 8)
         target_lat_w = max(8, target_w // 8)
         scale_ratio = math.sqrt(max(1.0, (float(target_w) * float(target_h)) / max(1.0, float(W_in) * float(H_in))))
+        target_mp = (float(target_w) * float(target_h)) / (1024.0 * 1024.0)
+        mp_thresh = float(tiled_decode_mp)
 
         # 1. Build upscaled base latent `z_init` (with optional halo-free edge conditioning)
         pre_s = str(pre_upscale_mode or "")
@@ -458,7 +528,7 @@ class UltimateRefinerHybridHiresFix:
                     strength=float(pre_sharpen),
                     has_upscale_model=(upscale_model is not None),
                 )
-            z_pixel = _vae_encode_batch(vae, upscaled_px)
+            z_pixel = _vae_encode_batch(vae, upscaled_px, tiled_encode=(bool(tiled_decode) or target_mp > mp_thresh))
 
         if pre_s.startswith("Pure Latent") and isinstance(latent_opt, dict) and isinstance(latent_opt.get("samples"), torch.Tensor):
             z_base = latent_opt["samples"].detach().float()
@@ -468,7 +538,7 @@ class UltimateRefinerHybridHiresFix:
             z_lat_up = F.interpolate(z_base, size=(target_lat_h, target_lat_w), mode="bicubic", align_corners=False).to(
                 device=z_pixel.device, dtype=z_pixel.dtype
             )
-            z_init = 0.72 * z_pixel + 0.28 * z_lat_up
+            z_init = _blend_hybrid_latent_pixel(z_pixel, z_lat_up)
         else:
             assert z_pixel is not None
             z_init = z_pixel
@@ -481,13 +551,15 @@ class UltimateRefinerHybridHiresFix:
         upscaled_px = None
         z_pixel = None
 
-        # 2. Align SDXL micro-conditioning resolution when enabled
-        pos_stage = align_sdxl_conditioning_size(positive, target_w, target_h) if align_sdxl_micro_cond else positive
-        neg_stage = align_sdxl_conditioning_size(negative, target_w, target_h) if align_sdxl_micro_cond else negative
+        # 2. Align SDXL micro-conditioning resolution when enabled (tile size for MultiDiffusion, target size for Single-Pass)
+        cond_w = min(int(tile_size), target_w) if resolved_mode == "multidiffusion" else target_w
+        cond_h = min(int(tile_size), target_h) if resolved_mode == "multidiffusion" else target_h
+        pos_stage = align_sdxl_conditioning_size(positive, cond_w, cond_h) if align_sdxl_micro_cond else positive
+        neg_stage = align_sdxl_conditioning_size(negative, cond_w, cond_h) if align_sdxl_micro_cond else negative
 
         # 3. Prepare patched model with clean Highres Fix hooks
         has_detail_polish = float(detail_polish) > 1e-4
-        work_model = _strip_upstream_spatial_distortion_hooks(model, strip_unet_wrapper=has_detail_polish)
+        work_model = _strip_upstream_spatial_distortion_hooks(model, strip_unet_wrapper=True)
         model_is_vpred = is_model_v_prediction(work_model)
 
         # Optional automatic V-Pred RescaleCFG safety net (only if model has no sampler_cfg_function yet)
@@ -528,6 +600,7 @@ class UltimateRefinerHybridHiresFix:
                 fade=0.15,
                 smooth=True,
                 is_flow_matching=False,
+                is_hires_polish=True,
             )
 
         if resolved_mode == "single_pass":
@@ -578,12 +651,11 @@ class UltimateRefinerHybridHiresFix:
             custom_sampler=custom_sampler,
             custom_sigmas=custom_sigmas,
         )
+        # Drop work_model (and its Structure Anchor caches) + z_init before VAE decode
+        del work_model, z_init
 
-        # 5. Decode (allocator-aware tiled VAE decode: untiled for 1.5x/2.0x on 24-32GB GPUs,
-        # auto-tiled above 3.5MP on 16GB cards or >4.6MP on 24-32GB cards / critically low free VRAM!)
-        target_mp = (float(target_w) * float(target_h)) / (1024.0 * 1024.0)
+        # 5. Decode (honor VRAM preset `tiled_decode_mp` + live allocator-aware low-VRAM headroom guard)
         tot_gb, fre_gb = get_true_gpu_vram_gb()
-        mp_thresh = 4.6 if (tot_gb is not None and tot_gb >= 22.0) else (1.8 if (tot_gb is not None and tot_gb <= 12.5) else 3.5)
         low_vram_headroom = (
             (not tiled_decode)
             and target_mp > 2.4
@@ -638,6 +710,7 @@ class UltimateRefinerHybridHiresFix:
         tile_overlap = int(kwargs.get("tile_overlap", vram["tile_overlap"]))
         tile_batch_size = int(kwargs.get("tile_batch_size", vram["tile_batch_size"]))
         tiled_decode = bool(kwargs.get("tiled_decode", vram["tiled_decode"]))
+        tiled_decode_mp = float(kwargs.get("tiled_decode_mp", vram["tiled_decode_mp"]))
 
         # Always auto-detect V-Prediction and auto-align SDXL micro-conditioning (overrideable via kwargs for tests)
         # Keep RescaleCFG opt-in (off by default unless explicitly passed or already attached upstream)
@@ -725,6 +798,7 @@ class UltimateRefinerHybridHiresFix:
                     latent_opt=latent_opt,
                     custom_sampler=custom_sampler,
                     custom_sigmas=None,
+                    tiled_decode_mp=tiled_decode_mp,
                 )
 
                 # Free Pass-1 intermediate GPU buffers before Pass-2 full-resolution allocation
@@ -768,6 +842,7 @@ class UltimateRefinerHybridHiresFix:
                     latent_opt=None,
                     custom_sampler=custom_sampler,
                     custom_sigmas=custom_sigmas,
+                    tiled_decode_mp=tiled_decode_mp,
                 )
                 del mid_img
             else:
@@ -807,6 +882,7 @@ class UltimateRefinerHybridHiresFix:
                 latent_opt=latent_opt,
                 custom_sampler=custom_sampler,
                 custom_sigmas=custom_sigmas,
+                tiled_decode_mp=tiled_decode_mp,
             )
 
         # Low-frequency Wavelet color & exposure lock (keeps 100% of fine high-freq detail!)
@@ -820,7 +896,7 @@ class UltimateRefinerHybridHiresFix:
                 decoded = apply_reference_color_match(
                     decoded,
                     image_4d,
-                    method="Reinhard LAB (Natural)",
+                    method="reinhard",
                     strength=float(color_match_strength),
                 )
             except Exception:
@@ -871,6 +947,7 @@ def _sample_dit_hybrid_latent(
     macro_noise_suppression: float = 0.35,
     custom_sampler: Optional[Any] = None,
     custom_sigmas: Optional[torch.Tensor] = None,
+    noise_mask: Optional[torch.Tensor] = None,
 ) -> torch.Tensor:
     """
     Runs unified full-canvas Flow-Matching DiT sampling:
@@ -955,7 +1032,7 @@ def _sample_dit_hybrid_latent(
                 positive,
                 negative,
                 latent_samples,
-                noise_mask=None,
+                noise_mask=noise_mask,
                 callback=callback,
                 disable_pbar=False,
                 seed=int(seed),
@@ -990,7 +1067,7 @@ def _sample_dit_hybrid_latent(
                 positive,
                 negative,
                 latent_samples,
-                noise_mask=None,
+                noise_mask=noise_mask,
                 callback=callback,
                 disable_pbar=False,
                 seed=int(seed),
@@ -1034,7 +1111,7 @@ def _sample_dit_hybrid_latent(
                 positive,
                 negative,
                 latent_samples,
-                noise_mask=None,
+                noise_mask=noise_mask,
                 callback=callback,
                 disable_pbar=False,
                 seed=int(seed),
@@ -1060,7 +1137,7 @@ def _sample_dit_hybrid_latent(
             start_step=None,
             last_step=None,
             force_full_denoise=False,
-            noise_mask=None,
+            noise_mask=noise_mask,
             callback=callback,
             disable_pbar=False,
             seed=int(seed),
@@ -1227,9 +1304,12 @@ class UltimateRefinerDiTHybridHiresFix:
         latent_opt: Optional[Dict[str, Any]],
         custom_sampler: Optional[Any],
         custom_sigmas: Optional[torch.Tensor],
+        tiled_decode_mp: float = 3.5,
     ) -> Tuple[torch.Tensor, torch.Tensor]:
         _, H_in, W_in, _ = stage_img_4d.shape
         scale_ratio = math.sqrt(max(1.0, (float(target_w) * float(target_h)) / max(1.0, float(W_in) * float(H_in))))
+        target_mp = (float(target_w) * float(target_h)) / (1024.0 * 1024.0)
+        mp_thresh = float(tiled_decode_mp)
 
         # 1. Build upscaled base latent `z_init` (supporting 4D 8x/16x VAEs and 5D causal VAEs!)
         pre_s = str(pre_upscale_mode or "")
@@ -1253,7 +1333,7 @@ class UltimateRefinerDiTHybridHiresFix:
                     strength=float(pre_sharpen),
                     has_upscale_model=(upscale_model is not None),
                 )
-            z_pixel = _vae_encode_batch(vae, upscaled_px)
+            z_pixel = _vae_encode_batch(vae, upscaled_px, tiled_encode=(bool(tiled_decode) or target_mp > mp_thresh))
 
         if z_pixel is not None and z_pixel.shape[-2] > 0:
             vae_downscale = max(1, int(round(target_h / float(z_pixel.shape[-2]))))
@@ -1277,13 +1357,13 @@ class UltimateRefinerDiTHybridHiresFix:
                 z_lat_up = z_lat_up.unsqueeze(2)
             elif z_pixel.ndim == 4 and z_lat_up.ndim == 5 and z_lat_up.shape[2] == 1:
                 z_lat_up = z_lat_up[:, :, 0]
-            if z_lat_up.shape == z_pixel.shape:
-                z_init = 0.72 * z_pixel + 0.28 * z_lat_up
-            else:
-                z_init = z_pixel
+            z_init = _blend_hybrid_latent_pixel(z_pixel, z_lat_up)
         else:
             assert z_pixel is not None
             z_init = z_pixel
+
+        # Align 4D/5D latent rank BEFORE attaching Structure Anchor so z_ref & denoised match rank!
+        z_init = _align_latent_rank_to_model(model, z_init)
 
         if float(denoise) <= 1e-4:
             decoded = upscaled_px if upscaled_px is not None else _vae_decode_batch(vae, z_init, tiled_decode=tiled_decode)
@@ -1295,7 +1375,7 @@ class UltimateRefinerDiTHybridHiresFix:
 
         # 2. Prepare patched DiT model with clean Flow-Matching Highres Fix hooks
         has_detail_polish = float(detail_polish) > 1e-4
-        work_model = _strip_upstream_spatial_distortion_hooks(model, strip_unet_wrapper=has_detail_polish)
+        work_model = _strip_upstream_spatial_distortion_hooks(model, strip_unet_wrapper=True)
 
         # Smooth cosine CFG decay (strictly skipped on distilled/turbo DiTs with cfg <= 1.15!)
         if float(cfg_decay) > 1e-4 and float(cfg) > 1.15:
@@ -1316,6 +1396,7 @@ class UltimateRefinerDiTHybridHiresFix:
                 fade=0.15,
                 smooth=True,
                 is_flow_matching=True,
+                is_hires_polish=True,
             )
 
         if resolved_mode == "single_pass":
@@ -1368,12 +1449,11 @@ class UltimateRefinerDiTHybridHiresFix:
             custom_sampler=custom_sampler,
             custom_sigmas=custom_sigmas,
         )
+        # Drop work_model (and its Structure Anchor caches) + z_init before VAE decode
+        del work_model, z_init
 
-        # 4. Decode (allocator-aware tiled VAE decode: untiled for 1.5x/2.0x on 24-32GB GPUs,
-        # auto-tiled above 3.5MP on 16GB cards or >4.6MP on 24-32GB cards / critically low free VRAM!)
-        target_mp = (float(target_w) * float(target_h)) / (1024.0 * 1024.0)
+        # 4. Decode (honor VRAM preset `tiled_decode_mp` + live allocator-aware low-VRAM headroom guard)
         tot_gb, fre_gb = get_true_gpu_vram_gb()
-        mp_thresh = 4.6 if (tot_gb is not None and tot_gb >= 22.0) else (1.8 if (tot_gb is not None and tot_gb <= 12.5) else 3.5)
         low_vram_headroom = (
             (not tiled_decode)
             and target_mp > 2.4
@@ -1430,6 +1510,7 @@ class UltimateRefinerDiTHybridHiresFix:
         tile_overlap = int(kwargs.get("tile_overlap", vram["tile_overlap"]))
         tile_batch_size = int(kwargs.get("tile_batch_size", vram["tile_batch_size"]))
         tiled_decode = bool(kwargs.get("tiled_decode", vram["tiled_decode"]))
+        tiled_decode_mp = float(kwargs.get("tiled_decode_mp", vram["tiled_decode_mp"]))
         color_match_strength = float(kwargs.get("color_match_strength", 0.0))
 
         orig_device = image.device
@@ -1510,6 +1591,7 @@ class UltimateRefinerDiTHybridHiresFix:
                     latent_opt=latent_opt,
                     custom_sampler=custom_sampler,
                     custom_sigmas=None,
+                    tiled_decode_mp=tiled_decode_mp,
                 )
 
                 # Free Pass-1 intermediate GPU buffers before Pass-2 full-resolution allocation
@@ -1552,6 +1634,7 @@ class UltimateRefinerDiTHybridHiresFix:
                     latent_opt=None,
                     custom_sampler=custom_sampler,
                     custom_sigmas=custom_sigmas,
+                    tiled_decode_mp=tiled_decode_mp,
                 )
                 del mid_img
             else:
@@ -1590,6 +1673,7 @@ class UltimateRefinerDiTHybridHiresFix:
                 latent_opt=latent_opt,
                 custom_sampler=custom_sampler,
                 custom_sigmas=custom_sigmas,
+                tiled_decode_mp=tiled_decode_mp,
             )
 
         # Dual-Scale YCbCr Wavelet color & exposure lock (keeps 100% of fine high-freq detail!)
@@ -1603,7 +1687,7 @@ class UltimateRefinerDiTHybridHiresFix:
                 decoded = apply_reference_color_match(
                     decoded,
                     image_4d,
-                    method="Reinhard LAB (Natural)",
+                    method="reinhard",
                     strength=float(color_match_strength),
                 )
             except Exception:

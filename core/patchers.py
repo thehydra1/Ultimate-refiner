@@ -20,6 +20,7 @@ import torch.nn.functional as F
 
 from .presets import normalize_architecture_name
 from .detail_daemon import (
+    _get_cached_sigmas_cpu,
     estimate_step_progress_from_sigma,
     evaluate_detail_daemon_at_t,
     is_partial_denoise_schedule,
@@ -88,9 +89,8 @@ def detect_model_architecture(model, user_choice: str = "Auto-Detect") -> Tuple[
     return "SDXL", True, False
 
 
-_FOURIER_MASK_CACHE: Dict[Tuple[Any, int, int, int, float], torch.Tensor] = {}
+_FOURIER_MASK_CACHE: Dict[Tuple[Any, int, int, int, float, bool], torch.Tensor] = {}
 _GAUSSIAN_KERNEL_CACHE: Dict[Tuple[Any, int, int, float], Tuple[torch.Tensor, torch.Tensor]] = {}
-_LAST_SIGMA_CACHE: list = [None, 0, 1.0]
 
 
 def _get_model_sigma_bounds(model, is_flow_matching: bool = False) -> Tuple[float, float]:
@@ -136,13 +136,108 @@ def _extract_sigma_float_fast(sigmas: Optional[torch.Tensor]) -> float:
         return 1.0
 
 
+def _resolve_step_info_cached(
+    transformer_options: dict,
+    s_max: float,
+    s_min: float,
+    is_flow_matching: bool,
+    local_slot: list,
+) -> Optional[Tuple[float, float, float, bool, bool]]:
+    """
+    Returns `(sigma_val, t_prog, local_t_prog, is_partial, has_sigmas)` with at most ONE
+    GPU->CPU scalar read per outer sampling step across all 70+ attention/output blocks.
+    Checks shared `transformer_options["_ur_step_info"]` first, then a 1-slot weakref
+    cache keyed by the current step's `sigmas` tensor object identity.
+    """
+    sigmas = transformer_options.get("sigmas", None)
+    sig_ver = (
+        (int(sigmas._version) if (isinstance(sigmas, torch.Tensor) and not sigmas.is_inference()) else 0)
+        if isinstance(sigmas, torch.Tensor)
+        else 0
+    )
+    step_info = transformer_options.get("_ur_step_info", None)
+    if step_info is not None:
+        if len(step_info) >= 7:
+            if sigmas is None or (step_info[5] is sigmas and step_info[6] == sig_ver):
+                return (
+                    float(step_info[0]),
+                    float(step_info[1]),
+                    float(step_info[2]),
+                    bool(step_info[3]),
+                    bool(step_info[4]),
+                )
+        elif len(step_info) >= 5:
+            return (
+                float(step_info[0]),
+                float(step_info[1]),
+                float(step_info[2]),
+                bool(step_info[3]),
+                bool(step_info[4]),
+            )
+        else:
+            return (
+                float(step_info[0]),
+                float(step_info[1]),
+                float(step_info[1]),
+                bool(step_info[2]),
+                bool(step_info[3]),
+            )
+
+    if sigmas is None:
+        return None
+
+    if local_slot[0] is not None:
+        cached_sig = local_slot[0]()
+        if cached_sig is sigmas and local_slot[1] == sig_ver and local_slot[2] is not None:
+            info = local_slot[2]
+            transformer_options["_ur_step_info"] = (
+                info[0], info[1], info[2], info[3], info[4], sigmas, sig_ver
+            )
+            return info
+
+    sigma_val = _extract_sigma_float_fast(sigmas)
+    sample_sigmas = transformer_options.get("sample_sigmas", None)
+    has_sigmas = sample_sigmas is not None and isinstance(sample_sigmas, torch.Tensor) and len(sample_sigmas) > 2
+    is_partial = is_partial_denoise_schedule(
+        sample_sigmas, s_max=s_max, is_flow_matching=is_flow_matching, transformer_options=transformer_options
+    )
+    t_prog = estimate_step_progress_from_sigma(
+        sigma_val,
+        is_flow_matching=is_flow_matching,
+        sample_sigmas=sample_sigmas,
+        s_max=s_max,
+        s_min=s_min,
+        transformer_options=transformer_options,
+    )
+    local_t_prog = t_prog
+    if has_sigmas:
+        try:
+            active_sigs = _get_cached_sigmas_cpu(sample_sigmas, transformer_options=transformer_options)[:-1]
+            idx = int((active_sigs - sigma_val).abs().argmin())
+            local_t_prog = float(max(0.0, min(1.0, idx / float(max(1, len(active_sigs) - 1)))))
+        except Exception:
+            pass
+
+    info = (sigma_val, t_prog, local_t_prog, is_partial, has_sigmas)
+    transformer_options["_ur_step_info"] = (
+        sigma_val, t_prog, local_t_prog, is_partial, has_sigmas, sigmas, sig_ver
+    )
+    if isinstance(sigmas, torch.Tensor):
+        try:
+            local_slot[0] = weakref.ref(sigmas)
+            local_slot[1] = sig_ver
+            local_slot[2] = info
+        except TypeError:
+            pass
+    return info
+
+
 @torch.no_grad()
 def _fourier_filter(x: torch.Tensor, threshold: int, scale: float, preserve_dc: bool = False) -> torch.Tensor:
     """
-    Applies a low-frequency Fourier filter multiplier `scale` to spatial tensor `x`.
-    Runs in float32 to prevent half/fp8 FFT precision errors, then casts back to `x.dtype`.
-    Uses a cached pre-ifftshifted `[1, 1, H, W]` mask to avoid per-block GPU allocations
-    and `fftshift`/`ifftshift` tensor copies.
+    Applies a Hermitian-symmetric low-frequency real 2D Fourier filter (`rfftn`/`irfftn`)
+    multiplier `scale` to spatial tensor `x`. Runs in float32 to prevent half/fp8 FFT
+    precision errors, using a cached `[1, 1, H, W // 2 + 1]` mask (2x faster & half memory vs complex fftn).
     """
     orig_dtype = x.dtype
     x_f32 = x.float()
@@ -151,14 +246,11 @@ def _fourier_filter(x: torch.Tensor, threshold: int, scale: float, preserve_dc: 
     key = (x.device, H, W, int(threshold), round(float(scale), 4), bool(preserve_dc))
     mask = _FOURIER_MASK_CACHE.get(key)
     if mask is None:
-        crow, ccol = H // 2, W // 2
-        m_shifted = torch.ones((1, 1, H, W), device=x.device, dtype=torch.float32)
-        r_start = max(0, crow - threshold)
-        r_end = min(H, crow + threshold)
-        c_start = max(0, ccol - threshold)
-        c_end = min(W, ccol + threshold)
-        m_shifted[..., r_start:r_end, c_start:c_end] = float(scale)
-        mask = torch.fft.ifftshift(m_shifted, dim=(-2, -1))
+        th = max(0, int(threshold))
+        fy_idx = torch.fft.fftfreq(H, d=1.0 / float(H), device=x.device).abs().view(1, 1, H, 1)
+        fx_idx = torch.fft.rfftfreq(W, d=1.0 / float(W), device=x.device).abs().view(1, 1, 1, W // 2 + 1)
+        low_region = (fy_idx <= float(th) + 1e-4) & (fx_idx <= float(th) + 1e-4)
+        mask = torch.where(low_region, torch.tensor(float(scale), device=x.device, dtype=torch.float32), torch.ones((1, 1, H, W // 2 + 1), device=x.device, dtype=torch.float32))
         if preserve_dc:
             # Keep the exact (0, 0) zero-frequency DC mean untouched so skip connection ambient darkness is preserved
             mask[..., 0, 0] = 1.0
@@ -166,8 +258,8 @@ def _fourier_filter(x: torch.Tensor, threshold: int, scale: float, preserve_dc: 
             _FOURIER_MASK_CACHE.clear()
         _FOURIER_MASK_CACHE[key] = mask
 
-    x_freq = torch.fft.fftn(x_f32, dim=(-2, -1))
-    x_filtered = torch.fft.ifftn(x_freq * mask, dim=(-2, -1)).real
+    x_freq = torch.fft.rfftn(x_f32, dim=(-2, -1))
+    x_filtered = torch.fft.irfftn(x_freq * mask, s=(H, W), dim=(-2, -1))
     return x_filtered.to(orig_dtype)
 
 
@@ -224,50 +316,24 @@ def apply_freeu_v2(
     s_max, s_min = _get_model_sigma_bounds(model, is_flow_matching=False)
     has_window_gate = (start_pct > 0.0 or end_pct < 1.0) or (fd_start > 0.0 or fd_end < 1.0)
     lock_dc = bool(preserve_dc_luminance)
-    step_cache: list = [None, 0, 0.5, False, False]
+    step_slot: list = [None, 0, None]
 
     def output_block_patch(h: torch.Tensor, hsp: torch.Tensor, transformer_options: dict):
         if transformer_options.get("_ur_in_tiled_upscaler", False):
             return h, hsp
-        step_info = transformer_options.get("_ur_step_info", None)
-        if step_info is not None:
-            if len(step_info) >= 5:
-                _, t_prog, _, is_partial, has_sigmas = step_info
-            else:
-                _, t_prog, is_partial, has_sigmas = step_info
+        info = _resolve_step_info_cached(transformer_options, s_max, s_min, False, step_slot)
+        if info is not None:
+            _, t_prog, _, is_partial, _ = info
             if is_partial:
                 return h, hsp
-            use_fd = bool(fd) and has_sigmas and (not is_partial)
+            use_fd = bool(fd) and (not is_partial)
             cur_start = fd_start if use_fd else start_pct
             cur_end = fd_end if use_fd else end_pct
             if has_window_gate and (t_prog < cur_start or t_prog > cur_end):
                 return h, hsp
             active_scale_dict = scale_dict_fd if use_fd else scale_dict_red
         else:
-            sample_sigmas = transformer_options.get("sample_sigmas", None)
-            sigmas = transformer_options.get("sigmas", None)
-            if sigmas is not None:
-                sigma_val = _extract_sigma_float_fast(sigmas)
-                has_sigmas = sample_sigmas is not None and isinstance(sample_sigmas, torch.Tensor) and len(sample_sigmas) > 2
-                is_partial = is_partial_denoise_schedule(sample_sigmas, s_max=s_max, is_flow_matching=False)
-                t_prog = estimate_step_progress_from_sigma(
-                    sigma_val,
-                    is_flow_matching=False,
-                    sample_sigmas=sample_sigmas,
-                    s_max=s_max,
-                    s_min=s_min,
-                )
-                transformer_options["_ur_step_info"] = (sigma_val, t_prog, is_partial, has_sigmas)
-                if is_partial:
-                    return h, hsp
-                use_fd = bool(fd) and has_sigmas and (not is_partial)
-                cur_start = fd_start if use_fd else start_pct
-                cur_end = fd_end if use_fd else end_pct
-                if has_window_gate and (t_prog < cur_start or t_prog > cur_end):
-                    return h, hsp
-                active_scale_dict = scale_dict_fd if use_fd else scale_dict_red
-            else:
-                active_scale_dict = scale_dict_red
+            active_scale_dict = scale_dict_fd if bool(fd) else scale_dict_red
 
         channels = int(h.shape[1])
         scale = active_scale_dict.get(channels, None)
@@ -305,6 +371,34 @@ def apply_freeu_v2(
     return model
 
 
+def _should_skip_attention_focus_dit(model) -> bool:
+    """
+    Returns True for real DiTs where pre-projection `attn1_patch` QK temperature scaling is either:
+    1. Mathematically cancelled out by downstream QK-RMSNorm (Cosmos / Anima, Ideogram 4, MOSS), OR
+    2. Disables fused attention/RoPE/KV-prefix kernels (Qwen-Image-2.1 `rms_rope`/`prefix_cache`,
+       Flux/Chroma chunked attention).
+    """
+    dm = getattr(getattr(model, "model", None), "diffusion_model", None)
+    if dm is None:
+        return False
+    dm_name = dm.__class__.__name__.lower()
+    if any(tok in dm_name for tok in ("cosmos", "minitraindit", "anima", "qwenimage21", "qwen_image21", "flux", "chroma", "ideogram", "moss")):
+        return True
+    if hasattr(dm, "prefix_cache") or hasattr(dm, "double_blocks"):
+        return True
+    blocks, _ = _discover_dit_blocks(dm)
+    if blocks:
+        b0 = blocks[0]
+        sa = getattr(b0, "self_attn", getattr(b0, "attention", getattr(b0, "attn", None)))
+        if sa is not None and (
+            (hasattr(sa, "q_norm") and hasattr(sa, "k_norm"))
+            or (hasattr(sa, "norm_q") and hasattr(sa, "norm_k"))
+            or hasattr(sa, "qknorm")
+        ):
+            return True
+    return False
+
+
 def apply_attention_focus(
     model,
     enabled: bool = True,
@@ -317,13 +411,17 @@ def apply_attention_focus(
 ):
     """
     Applies Step-Gated Self-Attention Temperature Scaling via `set_model_attn1_patch`.
-    - Strictly returns `model` with zero hooks attached when `enabled=False`.
-    - Keeps `q, k, v` contiguous on the same buffer when `context_attn1 is n` so PyTorch SDPA
-      and FlashAttention-2 fast paths are never broken.
+    - Strictly returns `model` with zero hooks attached when `enabled=False` or on QK-RMSNorm /
+      fused-kernel DiTs (Anima/Cosmos, Qwen-2.1, Flux, Ideogram 4, MOSS).
+    - Caches step progress once per outer step (zero per-block `.cpu()` syncs) and avoids
+      redundant `value_attn1.contiguous()` copies.
     """
     fd = full_denoise_overrides or {}
     fd_enabled = bool(fd.get("attn_focus_enabled", enabled))
     if not enabled and not fd_enabled:
+        return model
+
+    if _should_skip_attention_focus_dit(model):
         return model
 
     fd_scale = float(fd.get("attn_focus_scale", scale))
@@ -352,7 +450,7 @@ def apply_attention_focus(
     warm_qk_mult_fd = math.sqrt(max(0.86, 1.0 - min(0.14, float(fd_warmth) * 0.18)))
 
     s_max, s_min = _get_model_sigma_bounds(model, is_flow_matching=is_flow_matching)
-    step_cache: list = [None, 0, 0.5, False, False]
+    step_slot: list = [None, 0, None]
 
     def attn1_temperature_patch(
         n: torch.Tensor,
@@ -378,43 +476,16 @@ def apply_attention_focus(
 
         if eo.get("_ur_in_tiled_upscaler", False):
             return _ret(n, context_attn1, value_attn1)
-        step_info = eo.get("_ur_step_info", None)
-        if step_info is not None:
-            if len(step_info) >= 5:
-                _, t_prog, local_t_prog, is_partial, has_sigmas = step_info
-            else:
-                _, t_prog, is_partial, has_sigmas = step_info
-                local_t_prog = t_prog
-        else:
-            sigmas = eo.get("sigmas", None)
-            if sigmas is not None:
-                sigma_val = _extract_sigma_float_fast(sigmas)
-                sample_sigmas = eo.get("sample_sigmas", None)
-                has_sigmas = sample_sigmas is not None and isinstance(sample_sigmas, torch.Tensor) and len(sample_sigmas) > 2
-                is_partial = is_partial_denoise_schedule(sample_sigmas, s_max=s_max, is_flow_matching=is_flow_matching)
-                t_prog = estimate_step_progress_from_sigma(
-                    sigma_val,
-                    is_flow_matching=is_flow_matching,
-                    sample_sigmas=sample_sigmas,
-                    s_max=s_max,
-                    s_min=s_min,
-                )
-                local_t_prog = t_prog
-                if has_sigmas:
-                    try:
-                        active_sigs = sample_sigmas[:-1].detach().float().cpu()
-                        idx = int((active_sigs - sigma_val).abs().argmin())
-                        local_t_prog = float(max(0.0, min(1.0, idx / float(max(1, len(active_sigs) - 1)))))
-                    except Exception:
-                        pass
-                eo["_ur_step_info"] = (sigma_val, t_prog, local_t_prog, is_partial, has_sigmas)
-            else:
-                t_prog = 0.5
-                local_t_prog = 0.5
-                is_partial = False
-                has_sigmas = False
 
-        use_fd = bool(fd) and has_sigmas and (not is_partial)
+        info = _resolve_step_info_cached(eo, s_max, s_min, is_flow_matching, step_slot)
+        if info is not None:
+            _, t_prog, local_t_prog, is_partial, _ = info
+        else:
+            t_prog = 0.5
+            local_t_prog = 0.5
+            is_partial = False
+
+        use_fd = bool(fd) and (not is_partial)
         if is_partial:
             return _ret(n, context_attn1, value_attn1)
         cur_focus = active_focus_fd if use_fd else active_focus_red
@@ -427,11 +498,11 @@ def apply_attention_focus(
         if cur_focus and (cur_start <= local_t_prog <= cur_end):
             q_scaled = (n * cur_qk_mult).contiguous()
             k_scaled = q_scaled if (context_attn1 is n) else (context_attn1 * cur_qk_mult).contiguous()
-            return _ret(q_scaled, k_scaled, value_attn1.contiguous())
+            return _ret(q_scaled, k_scaled, value_attn1)
         if cur_warmth and t_prog < min(0.20, cur_start):
             q_warm = (n * cur_warm_mult).contiguous()
             k_warm = q_warm if (context_attn1 is n) else (context_attn1 * cur_warm_mult).contiguous()
-            return _ret(q_warm, k_warm, value_attn1.contiguous())
+            return _ret(q_warm, k_warm, value_attn1)
         return _ret(n, context_attn1, value_attn1)
 
     if hasattr(model, "set_model_attn1_patch"):
@@ -455,9 +526,14 @@ def _gaussian_blur_2d(x: torch.Tensor, sigma: float = 2.0) -> torch.Tensor:
         kernel_size += 1
 
     C = int(x.shape[1])
+    H, W = int(x.shape[-2]), int(x.shape[-1])
+    if H <= 1 and W <= 1:
+        return x
     orig_dtype = x.dtype
     x_f32 = x.float()
     pad = kernel_size // 2
+    pad_w = min(pad, max(0, W - 1))
+    pad_h = min(pad, max(0, H - 1))
 
     key = (x.device, C, kernel_size, round(float(sigma), 4))
     cached_kernels = _GAUSSIAN_KERNEL_CACHE.get(key)
@@ -473,10 +549,25 @@ def _gaussian_blur_2d(x: torch.Tensor, sigma: float = 2.0) -> torch.Tensor:
     else:
         k_h, k_v = cached_kernels
 
-    out = F.pad(x_f32, (pad, pad, 0, 0), mode="reflect")
-    out = F.conv2d(out, k_h, groups=C)
-    out = F.pad(out, (0, 0, pad, pad), mode="reflect")
-    out = F.conv2d(out, k_v, groups=C)
+    out = x_f32
+    if pad_w > 0:
+        if pad_w < pad:
+            trim = pad - pad_w
+            kw = k_h[:, :, :, trim : kernel_size - trim]
+            kw = kw / kw.sum(dim=-1, keepdim=True).clamp(min=1e-8)
+        else:
+            kw = k_h
+        out = F.pad(out, (pad_w, pad_w, 0, 0), mode="reflect")
+        out = F.conv2d(out, kw, groups=C)
+    if pad_h > 0:
+        if pad_h < pad:
+            trim = pad - pad_h
+            kh = k_v[:, :, trim : kernel_size - trim, :]
+            kh = kh / kh.sum(dim=-2, keepdim=True).clamp(min=1e-8)
+        else:
+            kh = k_v
+        out = F.pad(out, (0, 0, pad_h, pad_h), mode="reflect")
+        out = F.conv2d(out, kh, groups=C)
     return out.to(orig_dtype)
 
 
@@ -496,6 +587,57 @@ def _evaluate_calc_cond_batch(model_obj, model_options: dict, x: torch.Tensor, s
         raise
 
 
+def _unwrap_diffusion_model(dm: Any) -> Any:
+    """Unwraps `torch.compile` `OptimizedModule` (`_orig_mod`) wrappers to the raw `nn.Module`."""
+    while dm is not None and hasattr(dm, "_orig_mod"):
+        orig = getattr(dm, "_orig_mod", None)
+        if orig is None or orig is dm:
+            break
+        dm = orig
+    return dm
+
+
+def _strip_fast_guidance_wrappers(container: dict) -> None:
+    """
+    Removes Ultimate Refiner's no-op-on-PAG `diffusion_model` and `apply_model` wrappers
+    (`split_brain_wrapper`, `dit_freeu_wrapper`, marked `_ur_skip_on_fast_guidance = True`)
+    from a shallow-copied options dict so ComfyUI's `WrapperExecutor` avoids redundant
+    Python call-stack frames during PAG/SAG passes (eliminating CPython 3.12 frame-chunk
+    thrashing without disturbing any external custom node or `torch.compile` wrappers).
+    """
+    wrappers = container.get("wrappers")
+    if not isinstance(wrappers, dict):
+        return
+    target_keys = ("diffusion_model", "apply_model")
+    if not any(k in wrappers for k in target_keys):
+        return
+    wrappers_copy = wrappers.copy()
+    for target_key in target_keys:
+        if target_key not in wrappers_copy:
+            continue
+        w_entry = wrappers_copy[target_key]
+        if isinstance(w_entry, dict):
+            new_w = {}
+            for wk, wlist in w_entry.items():
+                if isinstance(wlist, list):
+                    kept = [fn for fn in wlist if not getattr(fn, "_ur_skip_on_fast_guidance", False)]
+                    if kept:
+                        new_w[wk] = kept
+                else:
+                    new_w[wk] = wlist
+            if new_w:
+                wrappers_copy[target_key] = new_w
+            else:
+                wrappers_copy.pop(target_key, None)
+        elif isinstance(w_entry, list):
+            kept = [fn for fn in w_entry if not getattr(fn, "_ur_skip_on_fast_guidance", False)]
+            if kept:
+                wrappers_copy[target_key] = kept
+            else:
+                wrappers_copy.pop(target_key, None)
+    container["wrappers"] = wrappers_copy
+
+
 def _make_fast_guidance_options(
     model_options: dict,
     perturbed_attention_fn=None,
@@ -506,6 +648,8 @@ def _make_fast_guidance_options(
     Constructs lightweight `model_options` for PAG/SAG perturbed passes:
     - Strips `output_block_patch` (FreeU 2D FFTs) and `attn1_patch` (Attention Focus) so the
       perturbed pass does not redundantly execute 2D FFTs across UNet output blocks.
+    - Strips Ultimate Refiner's own skipped `diffusion_model` wrappers (`split_brain_wrapper`,
+      `dit_freeu_wrapper`) so `WrapperExecutor` does not add redundant stack frames on PAG/SAG.
     - Sets `_ur_fast_guidance_pass = True` so `detail_daemon_unet_wrapper` skips FFT micro-noise,
       band-pass noise, pink noise, and conditioning rotations during the perturbed pass.
     """
@@ -520,6 +664,8 @@ def _make_fast_guidance_options(
         patches_copy.pop("attn1_patch", None)
         to["patches"] = patches_copy
 
+    _strip_fast_guidance_wrappers(to)
+    _strip_fast_guidance_wrappers(opts)
     opts["transformer_options"] = to
 
     if perturbed_attention_fn is not None:
@@ -539,6 +685,70 @@ def _make_fast_guidance_options(
             opts["transformer_options"] = to
 
     return opts
+
+
+def _select_dit_pag_target(model_or_dm) -> Tuple[Optional[Any], int, Optional[Any]]:
+    """
+    Locates a single middle transformer block (and its self-attention submodule) on a DiT
+    for opt-in single-block identity-V PAG. Returns `(dm, mid_idx, target_mod)` or `(None, -1, None)`
+    when the model has no discoverable DiT blocks.
+    """
+    dm = getattr(getattr(model_or_dm, "model", None), "diffusion_model", None)
+    if dm is None:
+        dm = getattr(model_or_dm, "diffusion_model", model_or_dm)
+    blocks, fam = _discover_dit_blocks(dm)
+    if not blocks:
+        return None, -1, None
+    mid_idx = len(blocks) // 2
+    mid_blk = blocks[mid_idx]
+    target_mod = None
+    if fam == "double" and hasattr(mid_blk, "img_attn"):
+        target_mod = mid_blk.img_attn
+    else:
+        target_mod = getattr(mid_blk, "self_attn", getattr(mid_blk, "attention", getattr(mid_blk, "attn", None)))
+    if target_mod is None:
+        target_mod = mid_blk
+    return dm, mid_idx, target_mod
+
+
+def _identity_v_attention_override(original_func, *args, **kwargs):
+    """
+    Single-block DiT identity-V PAG override for ComfyUI's `@wrap_attn` (`optimized_attention` /
+    `optimized_attention_masked`). Replaces attention mixing with `I @ V = V` strictly when
+    self-attention is executing inside the single target middle DiT block.
+    """
+    to = kwargs.get("transformer_options", None)
+    if not isinstance(to, dict) and len(args) > 5 and isinstance(args[5], dict):
+        to = args[5]
+    gate_box = to.get("_ur_dit_pag_gate", None) if isinstance(to, dict) else None
+    target_idx = to.get("_ur_dit_pag_block_index", -1) if isinstance(to, dict) else -1
+    in_target = bool(gate_box and gate_box[0]) or (
+        isinstance(to, dict) and target_idx >= 0 and to.get("block_index", -2) == target_idx and not gate_box
+    )
+    if not in_target or len(args) < 3:
+        return original_func(*args, **kwargs)
+
+    q, k, v = args[0], args[1], args[2]
+    if not (isinstance(q, torch.Tensor) and isinstance(k, torch.Tensor) and isinstance(v, torch.Tensor)):
+        return original_func(*args, **kwargs)
+
+    skip_reshape = bool(kwargs.get("skip_reshape", False))
+    skip_output_reshape = bool(kwargs.get("skip_output_reshape", False))
+
+    # Only perturb self-attention (skip cross-attention where L_q != L_k)
+    seq_dim = -2 if (skip_reshape and q.ndim == 4) else 1
+    if q.shape[seq_dim] != k.shape[seq_dim]:
+        return original_func(*args, **kwargs)
+
+    if skip_reshape and v.ndim == 4:
+        if q.ndim == 4 and v.shape[1] != q.shape[1] and v.shape[1] > 0 and (q.shape[1] % v.shape[1] == 0):
+            v = v.repeat_interleave(q.shape[1] // v.shape[1], dim=1)
+        if skip_output_reshape:
+            return v
+        B, H, S, D = v.shape
+        return v.transpose(1, 2).reshape(B, S, H * D)
+
+    return v
 
 
 def apply_pag_and_sag(
@@ -564,9 +774,11 @@ def apply_pag_and_sag(
     """
     Patches `set_model_sampler_post_cfg_function` to run step-gated PAG and/or SAG:
     - Attaches zero SAG hooks or Gaussian blur allocations when `sag_scale <= 0` or `not sag_enabled`.
-    - Restricts PAG strictly to `(pag_block, pag_block_index)` and active step/sigma window,
-      completely bypassing the extra UNet pass outside that window.
-    - Strips FreeU FFTs and Detail Daemon FFT noise hooks from the perturbed pass, with zero GPU-CPU syncs.
+    - On UNet (`is_unet=True`), restricts PAG strictly to `(pag_block, pag_block_index)`.
+    - On DiT (`is_unet=False`), guards against unsupported DiTs without UNet `middle_block` `attn1`
+      replace; when explicitly enabled on a supported DiT, routes through single-block identity-V PAG
+      on the middle transformer block instead of wasting a no-op forward pass.
+    - Short-circuits when `CFG == 1.0` (`cond_scale ~= 1.0`) and guards SAG against `uncond is None`.
     """
     fd = full_denoise_overrides or {}
     fd_pag_enabled = bool(fd.get("pag_enabled", pag_enabled))
@@ -587,6 +799,13 @@ def apply_pag_and_sag(
         or (fd_sag_enabled and fd_sag_scale > 0.0 and fd_sag_end > fd_sag_start)
     )
 
+    # Guard against DiTs that lack both UNet middle_block attn1 replace and discoverable DiT blocks
+    dit_pag_target = (None, -1, None)
+    if active_pag and not is_unet:
+        dit_pag_target = _select_dit_pag_target(model)
+        if dit_pag_target[0] is None:
+            active_pag = False
+
     if not active_pag and not active_sag:
         return model
 
@@ -603,15 +822,21 @@ def apply_pag_and_sag(
         if model_options.get("_ur_in_tiled_upscaler", False) or model_options.get("transformer_options", {}).get("_ur_in_tiled_upscaler", False):
             return args["denoised"]
         denoised = args["denoised"]
+        cond_scale_arg = args.get("cond_scale", None)
+        if cond_scale_arg is not None and abs(float(cond_scale_arg) - 1.0) < 1e-4:
+            return denoised
         sigma = args["sigma"]
 
         sigma_val = _extract_sigma_float_fast(sigma)
         if has_explicit_sigma_window and not (sig_low <= sigma_val <= sig_high) and not active_sag:
             return denoised
 
-        sample_sigmas = model_options.get("transformer_options", {}).get("sample_sigmas", None)
+        to_dict = model_options.get("transformer_options", {})
+        sample_sigmas = to_dict.get("sample_sigmas", None)
         has_sigmas = sample_sigmas is not None and isinstance(sample_sigmas, torch.Tensor) and len(sample_sigmas) > 2
-        is_partial = is_partial_denoise_schedule(sample_sigmas, s_max=s_max, is_flow_matching=is_flow_matching)
+        is_partial = is_partial_denoise_schedule(
+            sample_sigmas, s_max=s_max, is_flow_matching=is_flow_matching, transformer_options=to_dict
+        )
 
         if is_partial:
             # Partial-denoise schedule (e.g. USDU / FaceDetailer / HiresFix tiles):
@@ -619,7 +844,7 @@ def apply_pag_and_sag(
             # on cropped sub-tiles causes extra limbs and hallucinated background creatures!
             return denoised
 
-        use_fd = bool(fd) and has_sigmas and (not is_partial)
+        use_fd = bool(fd) and (not is_partial)
 
         cur_pag_en = fd_pag_enabled if use_fd else bool(pag_enabled)
         cur_pag_scale = fd_pag_scale if use_fd else float(pag_scale)
@@ -633,7 +858,7 @@ def apply_pag_and_sag(
 
         if has_sigmas:
             try:
-                active_sigs = sample_sigmas[:-1].detach().float().cpu()
+                active_sigs = _get_cached_sigmas_cpu(sample_sigmas, transformer_options=to_dict)[:-1]
                 n_st = max(1, len(active_sigs))
                 idx = int((active_sigs - sigma_val).abs().argmin())
                 t_prog = float(max(0.0, min(1.0, idx / float(max(1, n_st - 1)))))
@@ -644,6 +869,7 @@ def apply_pag_and_sag(
                     sample_sigmas=sample_sigmas,
                     s_max=s_max,
                     s_min=s_min,
+                    transformer_options=to_dict,
                 )
         else:
             t_prog = estimate_step_progress_from_sigma(
@@ -652,17 +878,25 @@ def apply_pag_and_sag(
                 sample_sigmas=sample_sigmas,
                 s_max=s_max,
                 s_min=s_min,
+                transformer_options=to_dict,
             )
 
         cond_denoised = args["cond_denoised"]
         run_pag = (
-            cur_pag_en
+            active_pag
+            and cur_pag_en
             and cur_pag_scale > 0.0
             and (cur_pag_start <= t_prog <= cur_pag_end)
             and (not has_explicit_sigma_window or (sig_low <= sigma_val <= sig_high))
             and (cond_denoised is not None)
         )
-        run_sag = cur_sag_en and cur_sag_scale > 0.0 and bool(is_unet) and (cur_sag_start <= t_prog <= cur_sag_end)
+        run_sag = (
+            cur_sag_en
+            and cur_sag_scale > 0.0
+            and bool(is_unet)
+            and (cur_sag_start <= t_prog <= cur_sag_end)
+            and (args.get("uncond", None) is not None)
+        )
 
         if not run_pag and not run_sag:
             return denoised
@@ -674,24 +908,64 @@ def apply_pag_and_sag(
         uncond_denoised = args.get("uncond_denoised", None)
         result = denoised
 
-        # 1. Perturbed Attention Guidance (PAG — middle_block only, stripped of FFT hooks)
+        # 1. Perturbed Attention Guidance (PAG)
         if run_pag:
-            pag_opts = _make_fast_guidance_options(
-                model_options,
-                perturbed_attention_fn=perturbed_attention,
-                pag_block=pag_block,
-                pag_block_index=pag_block_index,
-            )
-            try:
-                pag_denoised = _evaluate_calc_cond_batch(model_obj, pag_opts, x, sigma, cond)
-                pag_delta = cond_denoised - pag_denoised
-                if highpass_color_lock and min(pag_delta.shape[2:]) > 4:
-                    # Strip low-frequency color/brightness bleaching from PAG while keeping 100% structural sharpness
-                    pag_delta = pag_delta - _gaussian_blur_2d(pag_delta, sigma=2.8)
-                result = result + pag_delta * float(cur_pag_scale)
-            except Exception:
-                blurred_pred = _gaussian_blur_2d(cond_denoised, sigma=1.35)
-                result = result + (cond_denoised - blurred_pred) * (float(cur_pag_scale) * 0.35)
+            if is_unet:
+                pag_opts = _make_fast_guidance_options(
+                    model_options,
+                    perturbed_attention_fn=perturbed_attention,
+                    pag_block=pag_block,
+                    pag_block_index=pag_block_index,
+                )
+                try:
+                    pag_denoised = _evaluate_calc_cond_batch(model_obj, pag_opts, x, sigma, cond)
+                    pag_delta = cond_denoised - pag_denoised
+                    if highpass_color_lock and min(pag_delta.shape[2:]) > 4:
+                        # Strip low-frequency color/brightness bleaching from PAG while keeping 100% structural sharpness
+                        pag_delta = pag_delta - _gaussian_blur_2d(pag_delta, sigma=2.8)
+                    result = result + pag_delta * float(cur_pag_scale)
+                except Exception:
+                    blurred_pred = _gaussian_blur_2d(cond_denoised, sigma=1.35)
+                    result = result + (cond_denoised - blurred_pred) * (float(cur_pag_scale) * 0.35)
+            else:
+                # Opt-in single-block DiT identity-V PAG on middle transformer block
+                _, mid_idx, target_mod = dit_pag_target
+                if target_mod is not None:
+                    pag_opts = _make_fast_guidance_options(model_options, perturbed_attention_fn=None)
+                    pag_to = pag_opts["transformer_options"]
+                    gate_box = [False]
+                    pag_to["_ur_dit_pag_gate"] = gate_box
+                    pag_to["_ur_dit_pag_block_index"] = int(mid_idx)
+                    prev_override = pag_to.get("optimized_attention_override", None)
+                    if prev_override is not None:
+                        def _chained_override(orig_fn, *oa, **okw):
+                            return _identity_v_attention_override(
+                                lambda *ia, **ikw: prev_override(orig_fn, *ia, **ikw), *oa, **okw
+                            )
+                        pag_to["optimized_attention_override"] = _chained_override
+                    else:
+                        pag_to["optimized_attention_override"] = _identity_v_attention_override
+
+                    pag_handles = []
+                    if hasattr(target_mod, "register_forward_pre_hook") and hasattr(target_mod, "register_forward_hook"):
+                        def _enter_mid(_m, _inp):
+                            gate_box[0] = True
+                        def _exit_mid(_m, _inp, _out):
+                            gate_box[0] = False
+                        pag_handles.append(target_mod.register_forward_pre_hook(_enter_mid))
+                        pag_handles.append(target_mod.register_forward_hook(_exit_mid))
+                    try:
+                        pag_denoised = _evaluate_calc_cond_batch(model_obj, pag_opts, x, sigma, cond)
+                        pag_delta = cond_denoised - pag_denoised
+                        if highpass_color_lock and min(pag_delta.shape[-2:]) > 4:
+                            pag_delta = pag_delta - _gaussian_blur_2d(pag_delta, sigma=2.8)
+                        result = result + pag_delta * float(cur_pag_scale)
+                    except Exception:
+                        pass
+                    finally:
+                        gate_box[0] = False
+                        for h in pag_handles:
+                            h.remove()
 
         # 2. Self-Attention Guidance (SAG — strictly gated, zero hooks when sag_scale <= 0)
         if run_sag:
@@ -855,13 +1129,13 @@ def apply_rescale_cfg(
 
     s_max, s_min = _get_model_sigma_bounds(model, is_flow_matching=is_flow)
 
-    def _compute_t_progress(sigma, sample_sigmas, has_sigmas) -> float:
+    def _compute_t_progress(sigma, sample_sigmas, has_sigmas, to_dict=None) -> float:
         if sigma is None:
             return 0.5
         sigma_val = _extract_sigma_float_fast(sigma)
         if has_sigmas:
             try:
-                active_sigs = sample_sigmas[:-1].detach().float().cpu()
+                active_sigs = _get_cached_sigmas_cpu(sample_sigmas, transformer_options=to_dict)[:-1]
                 idx = int((active_sigs - sigma_val).abs().argmin())
                 return float(max(0.0, min(1.0, idx / float(max(1, len(active_sigs) - 1)))))
             except Exception:
@@ -872,18 +1146,32 @@ def apply_rescale_cfg(
             sample_sigmas=sample_sigmas,
             s_max=s_max,
             s_min=s_min,
+            transformer_options=to_dict,
         )
 
     def rescale_and_apg_cfg_fn(args: dict):
         x_orig = args["input"]
         cond_scale = float(args["cond_scale"])
+        # Short-circuit CFG == 1.0 or CFG-free (input_uncond is None) passes so APG/Rescale/Spectral
+        # never treat ComfyUI's dummy zero uncond_denoised as a real negative prediction!
+        if abs(cond_scale - 1.0) < 1e-4 or ("input_uncond" in args and args["input_uncond"] is None):
+            if "cond" in args and args["cond"] is not None:
+                return args["cond"]
+            return x_orig - args["cond_denoised"]
+
         mo = args.get("model_options", {})
-        if mo.get("_ur_in_tiled_upscaler", False) or mo.get("transformer_options", {}).get("_ur_in_tiled_upscaler", False):
+        to_dict = mo.get("transformer_options", {}) if isinstance(mo, dict) else {}
+        if mo.get("_ur_in_tiled_upscaler", False) or to_dict.get("_ur_in_tiled_upscaler", False):
+            # Honor Disabled / Full Bypass strictly on tiled upscaler passes (never leak mult_fd!)
+            if not use_norm_red:
+                x_0_c = args["cond_denoised"] if args.get("cond_denoised", None) is not None else (x_orig - args["cond"])
+                x_0_u = args["uncond_denoised"] if args.get("uncond_denoised", None) is not None else (x_orig - args["uncond"])
+                return x_orig - (x_0_u + cond_scale * (x_0_c - x_0_u))
             sigma_tile = args.get("sigma", None)
-            cur_mult = mult_red if mult_red > 1e-4 else mult_fd
-            cur_gmode_tile = guidance_mode if use_norm_red else fd_guidance_mode
+            cur_mult = mult_red
+            cur_gmode_tile = guidance_mode
             is_spec_tile = str(cur_gmode_tile).startswith("Spectral 3-Band")
-            cur_dc_tile = max(0.65, float(spectral_dc_scale if use_norm_red else fd_dc_scale))
+            cur_dc_tile = max(0.65, float(spectral_dc_scale))
             if (not is_flow) and sigma_tile is not None and "cond" in args and "uncond" in args:
                 cond_eps = args["cond"]
                 uncond_eps = args["uncond"]
@@ -949,9 +1237,11 @@ def apply_rescale_cfg(
             return x_orig - x_0_pred
         sigma = args.get("sigma", None)
 
-        sample_sigmas = args.get("model_options", {}).get("transformer_options", {}).get("sample_sigmas", None)
+        sample_sigmas = to_dict.get("sample_sigmas", None)
         has_sigmas = sample_sigmas is not None and isinstance(sample_sigmas, torch.Tensor) and len(sample_sigmas) > 2
-        is_partial = is_partial_denoise_schedule(sample_sigmas, s_max=s_max, is_flow_matching=is_flow)
+        is_partial = is_partial_denoise_schedule(
+            sample_sigmas, s_max=s_max, is_flow_matching=is_flow, transformer_options=to_dict
+        )
         # If sample_sigmas is absent (e.g. third-party/custom samplers), preserve full-denoise CFG settings
         # instead of silently falling back to partial-denoise tile reduction!
         use_fd = bool(fd) and (not is_partial)
@@ -977,7 +1267,7 @@ def apply_rescale_cfg(
             try:
                 cur_dd = fd_dd if use_fd else dd_params
                 cur_pag = fd_pag if use_fd else pag_params
-                t_prog = _compute_t_progress(sigma, sample_sigmas, has_sigmas)
+                t_prog = _compute_t_progress(sigma, sample_sigmas, has_sigmas, to_dict=to_dict)
                 t_prog_cached = t_prog
 
                 dip_factor = 0.0
@@ -1007,6 +1297,11 @@ def apply_rescale_cfg(
             except Exception:
                 pass
 
+        if abs(effective_scale - 1.0) < 1e-4:
+            if "cond" in args and args["cond"] is not None:
+                return args["cond"]
+            return x_orig - args["cond_denoised"]
+
         # Extract x_0 denoised predictions (or reconstruct from x_orig - args["cond"] in unit tests)
         x_0_cond = args.get("cond_denoised", None)
         x_0_uncond = args.get("uncond_denoised", None)
@@ -1021,7 +1316,7 @@ def apply_rescale_cfg(
 
         is_spectral = str(cur_gmode).startswith("Spectral 3-Band")
         if is_spectral and t_prog_cached is None:
-            t_prog_cached = _compute_t_progress(sigma, sample_sigmas, has_sigmas)
+            t_prog_cached = _compute_t_progress(sigma, sample_sigmas, has_sigmas, to_dict=to_dict)
 
         # 2A. Flow-Matching or missing sigma: operate directly in x_0 denoised space
         if is_flow or sigma is None:
@@ -1100,14 +1395,15 @@ def apply_rescale_cfg(
             )
             v_delta_raw = v_cond - v_uncond
             v_spec_cfg = v_uncond + effective_scale * (cur_mult * v_delta_spec + (1.0 - cur_mult) * v_delta_raw)
-            if is_v_pred:
+            if is_v_pred and cur_mult > 1e-4:
                 # V-Pred checkpoints require v-space variance matching alongside spectral band shaping;
-                # without std matching, boosting mid-bands while damping DC causes dark washout & pose drift!
+                # scale the variance-matching blend proportionally by cur_mult so cur_mult=0 -> raw CFG!
                 dims = tuple(range(1, v_cond.ndim))
                 ro_pos = torch.std(v_cond, dim=dims, keepdim=True)
                 ro_cfg = torch.std(v_spec_cfg, dim=dims, keepdim=True).clamp(min=1e-8)
                 v_rescaled = v_spec_cfg * (ro_pos / ro_cfg)
-                v_final = 0.65 * v_rescaled + 0.35 * v_spec_cfg
+                vp_w = 0.65 * cur_mult
+                v_final = vp_w * v_rescaled + (1.0 - vp_w) * v_spec_cfg
             else:
                 v_final = v_spec_cfg
             return (x_orig_f - (x - v_final * sig / sig_norm)).to(orig_dtype)
@@ -1527,18 +1823,30 @@ def _compute_wrapper_step_state(
     s_min: float,
 ) -> Tuple[float, bool, bool]:
     """Computes `(t_prog, is_partial, has_sigmas)` with zero CPU stalls when cached on `transformer_options`."""
+    sigmas = transformer_options.get("sigmas", None)
     step_info = transformer_options.get("_ur_step_info", None)
     if step_info is not None:
-        if len(step_info) >= 5:
+        if len(step_info) >= 7:
+            cur_sig = sigmas if sigmas is not None else timesteps
+            cur_ver = (
+                int(cur_sig._version)
+                if (isinstance(cur_sig, torch.Tensor) and not cur_sig.is_inference())
+                else 0
+            )
+            if cur_sig is None or (step_info[5] is cur_sig and step_info[6] == cur_ver):
+                return float(step_info[2]), bool(step_info[3]), bool(step_info[4])
+        elif len(step_info) >= 5:
             _, t_prog, local_t_prog, is_partial, has_sigmas = step_info
             return float(local_t_prog), bool(is_partial), bool(has_sigmas)
-        _, t_prog, is_partial, has_sigmas = step_info
-        return float(t_prog), bool(is_partial), bool(has_sigmas)
+        else:
+            _, t_prog, is_partial, has_sigmas = step_info
+            return float(t_prog), bool(is_partial), bool(has_sigmas)
 
-    sigmas = transformer_options.get("sigmas", None)
     sample_sigmas = transformer_options.get("sample_sigmas", None)
     has_sigmas = sample_sigmas is not None and isinstance(sample_sigmas, torch.Tensor) and len(sample_sigmas) > 2
-    is_partial = is_partial_denoise_schedule(sample_sigmas, s_max=s_max, is_flow_matching=is_flow_matching)
+    is_partial = is_partial_denoise_schedule(
+        sample_sigmas, s_max=s_max, is_flow_matching=is_flow_matching, transformer_options=transformer_options
+    )
 
     if sigmas is not None:
         sigma_val = _extract_sigma_float_fast(sigmas)
@@ -1548,11 +1856,12 @@ def _compute_wrapper_step_state(
             sample_sigmas=sample_sigmas,
             s_max=s_max,
             s_min=s_min,
+            transformer_options=transformer_options,
         )
         local_t_prog = t_prog
         if has_sigmas:
             try:
-                active_sigs = sample_sigmas[:-1].detach().float().cpu()
+                active_sigs = _get_cached_sigmas_cpu(sample_sigmas, transformer_options=transformer_options)[:-1]
                 idx = int((active_sigs - sigma_val).abs().argmin())
                 local_t_prog = float(max(0.0, min(1.0, idx / float(max(1, len(active_sigs) - 1)))))
             except Exception:
@@ -1643,31 +1952,35 @@ def _filter_dit_mlp_tokens(
 ) -> torch.Tensor:
     """
     Applies FreeU-equivalent spectral filtering to DiT MLP residual tokens `[B, gh*gw, D]`
-    using the orthonormal 2D Fourier basis (`< 0.05 ms` on GPU, zero complex allocations).
+    using the orthonormal 2D Fourier basis with 2 GEMMs total (down from 4 via DC subtraction).
     """
     if gh < 4 or gw < 4 or tokens.shape[1] != gh * gw:
         return tokens
-    if abs(mlp_dampen - 1.0) < 1e-4 and abs(mlp_hf_boost - 1.0) < 1e-4:
+    damp_delta = float(mlp_dampen) - 1.0
+    hf_delta = float(mlp_hf_boost) - 1.0
+    if abs(damp_delta) < 1e-4 and abs(hf_delta) < 1e-4:
         return tokens
 
     orig_dtype = tokens.dtype
     tok_f32 = tokens.float()
+    basis_no_dc = _get_lowfreq_fourier_basis_2d(tokens.device, gh, gw, threshold=threshold, preserve_dc=True)
+    if basis_no_dc.shape[1] > 0:
+        coeffs = torch.matmul(basis_no_dc.t(), tok_f32)  # [B, M, D]
+        low_no_dc = torch.matmul(basis_no_dc, coeffs)    # [B, L, D]
+    else:
+        low_no_dc = torch.zeros_like(tok_f32)
+
     out_f32 = tok_f32
+    need_dc = (not preserve_dc and abs(damp_delta) >= 1e-4) or (abs(hf_delta) >= 1e-4)
+    dc = tok_f32.mean(dim=1, keepdim=True) if need_dc else None
 
-    if abs(mlp_dampen - 1.0) >= 1e-4:
-        basis_lp = _get_lowfreq_fourier_basis_2d(tokens.device, gh, gw, threshold=threshold, preserve_dc=preserve_dc)
-        if basis_lp.shape[1] > 0:
-            coeffs = torch.matmul(basis_lp.t(), tok_f32)  # [B, M, D]
-            low_band = torch.matmul(basis_lp, coeffs)     # [B, L, D]
-            out_f32 = out_f32 + (float(mlp_dampen) - 1.0) * low_band
+    if abs(damp_delta) >= 1e-4:
+        low_band = low_no_dc if preserve_dc else (low_no_dc + dc)
+        out_f32 = out_f32 + damp_delta * low_band
 
-    if abs(mlp_hf_boost - 1.0) >= 1e-4:
-        basis_full = _get_lowfreq_fourier_basis_2d(tokens.device, gh, gw, threshold=threshold, preserve_dc=False)
-        if basis_full.shape[1] > 0:
-            coeffs_f = torch.matmul(basis_full.t(), tok_f32)
-            low_full = torch.matmul(basis_full, coeffs_f)
-            high_band = tok_f32 - low_full
-            out_f32 = out_f32 + (float(mlp_hf_boost) - 1.0) * high_band
+    if abs(hf_delta) >= 1e-4:
+        high_band = tok_f32 - (low_no_dc + dc)
+        out_f32 = out_f32 + hf_delta * high_band
 
     return out_f32.to(orig_dtype)
 
@@ -1705,11 +2018,12 @@ def _apply_to_dit_image_tokens(
     gw: int,
     transformer_options: dict,
     fn,
+    img_first: bool = False,
 ) -> torch.Tensor:
     """
     Uniformly extracts the spatial image token segment from 5D `[B, T, H, W, D]` (Anima/Cosmos)
-    or 3D `[B, L_seq, D]` (Flux, Krea 2, Ideogram 4) outputs, applies `fn(img_tok, gh, gw)`,
-    and restores the exact original tensor layout.
+    or 3D `[B, L_seq, D]` (Flux, Krea 2, Ideogram 4, Qwen-Image, MOSS-Image) outputs, applies
+    `fn(img_tok, gh, gw)`, and restores the exact original tensor layout.
     """
     if tensor.ndim == 5:
         B5, T5, H5, W5, D5 = tensor.shape
@@ -1728,7 +2042,7 @@ def _apply_to_dit_image_tokens(
     if L_seq == L_img:
         return fn(tensor, gh, gw)
 
-    if L_seq > L_img and L_seq % L_img == 0:
+    if L_seq > L_img and L_seq % L_img == 0 and not img_first:
         T_frames = L_seq // L_img
         if T_frames <= 32:
             flat = tensor.reshape(B * T_frames, L_img, D)
@@ -1744,7 +2058,12 @@ def _apply_to_dit_image_tokens(
             return out
 
     if L_seq > L_img:
-        # Ideogram 4 conditional packs `[text_tokens, image_tokens]`
+        if img_first:
+            # MOSS-Image packs `[img_tokens, txt_tokens, ...]`
+            out = tensor.clone()
+            out[:, :L_img, :] = fn(tensor[:, :L_img, :], gh, gw)
+            return out
+        # Ideogram 4 / Qwen-2.1 conditional packs `[text_tokens, image_tokens]`
         start_i = L_seq - L_img
         out = tensor.clone()
         out[:, start_i:, :] = fn(tensor[:, start_i:, :], gh, gw)
@@ -1754,11 +2073,13 @@ def _apply_to_dit_image_tokens(
 
 
 def _discover_dit_blocks(dm) -> Tuple[List[Any], str]:
-    """Returns `(blocks_list, family_tag)` for Flux, Anima/Cosmos, Krea 2, or Ideogram 4 DiTs."""
+    """Returns `(blocks_list, family_tag)` for Flux, Anima/Cosmos, Krea 2, Qwen-Image/2.1, MOSS, or Ideogram 4 DiTs."""
     if dm is None:
         return [], "none"
     if hasattr(dm, "double_blocks") and len(getattr(dm, "double_blocks")) > 0:
         return list(dm.double_blocks), "double"
+    if hasattr(dm, "transformer_blocks") and len(getattr(dm, "transformer_blocks")) > 0:
+        return list(dm.transformer_blocks), "transformer_blocks"
     if hasattr(dm, "blocks") and len(getattr(dm, "blocks")) > 0:
         return list(dm.blocks), "blocks"
     if hasattr(dm, "layers") and len(getattr(dm, "layers")) > 0:
@@ -1766,6 +2087,52 @@ def _discover_dit_blocks(dm) -> Tuple[List[Any], str]:
     if hasattr(dm, "single_blocks") and len(getattr(dm, "single_blocks")) > 0:
         return list(dm.single_blocks), "single"
     return [], "none"
+
+
+def _index_dit_freeu_targets(dm) -> Tuple[List[Any], List[Any], str, bool]:
+    """
+    Pre-indexes the <=6 mid-depth `(attn_mods, mlp_mods, fam, is_moss)` target modules once per
+    `diffusion_model` instance so neither outer_sample nor per-step wrappers re-scan blocks.
+    """
+    blocks, fam = _discover_dit_blocks(dm)
+    if not blocks:
+        return [], [], "none", False
+    is_moss = "moss" in dm.__class__.__name__.lower()
+    n_blk = len(blocks)
+    lo_i = max(0, int(round(n_blk * 0.25)))
+    hi_i = max(lo_i + 1, min(n_blk, int(round(n_blk * 0.80))))
+    span = hi_i - lo_i
+    if span <= 6:
+        target_indices = list(range(lo_i, hi_i))
+    else:
+        target_indices = sorted({lo_i + int(round(k * (span - 1) / 5.0)) for k in range(6)})
+
+    attn_mods: List[Any] = []
+    mlp_mods: List[Any] = []
+    for idx in target_indices:
+        blk = blocks[idx]
+        proj_dict = getattr(blk, "proj", None)
+        is_moss_proj = isinstance(proj_dict, torch.nn.ModuleDict)
+        attn_mod = None
+        if fam == "double" and hasattr(blk, "img_attn"):
+            attn_mod = getattr(blk.img_attn, "proj", blk.img_attn)
+        elif is_moss_proj and "o" in proj_dict:
+            attn_mod = proj_dict["o"]
+        else:
+            attn_mod = getattr(blk, "self_attn", getattr(blk, "attention", getattr(blk, "attn", None)))
+        if attn_mod is not None and hasattr(attn_mod, "register_forward_hook"):
+            attn_mods.append(attn_mod)
+
+        mlp_mod = None
+        if hasattr(blk, "img_mlp"):
+            mlp_mod = blk.img_mlp
+        elif is_moss_proj and "ffn_down" in proj_dict:
+            mlp_mod = proj_dict["ffn_down"]
+        else:
+            mlp_mod = getattr(blk, "mlp", getattr(blk, "feed_forward", getattr(blk, "ffn", None)))
+        if mlp_mod is not None and hasattr(mlp_mod, "register_forward_hook"):
+            mlp_mods.append(mlp_mod)
+    return attn_mods, mlp_mods, fam, is_moss
 
 
 def apply_dit_freeu(
@@ -1785,9 +2152,9 @@ def apply_dit_freeu(
     """
     DiT FreeU: Attention vs. MLP/FFN Residual Spectral Balancer for Flow-Matching DiTs.
     - Returns `model` untouched (zero hooks) on SDXL UNets or when disabled / identity multipliers.
-    - Automatically bypasses on tiled USDU / partial-denoise schedules and fast PAG passes.
-    - Modulates at most 6 mid-depth transformer blocks inside a `try/finally` block so shared
-      `diffusion_model` instances never leak stale hooks across clones.
+    - Uses pre-indexed target modules and persistent stateless hooks installed ONCE per
+      `outer_sample` run (preserving `torch.compile` guards across all steps) and cleanly
+      removed on sampling exit so shared `diffusion_model` instances never leak stale hooks.
     """
     if is_unet:
         return model
@@ -1816,15 +2183,169 @@ def apply_dit_freeu(
     if noop_red and noop_fd:
         return model
 
+    need_attn_hook = (abs(float(attn_boost) - 1.0) >= 1e-4) or (abs(fd_attn - 1.0) >= 1e-4)
+    need_mlp_hook = (
+        (abs(float(mlp_dampen) - 1.0) >= 1e-4)
+        or (abs(float(mlp_hf_boost) - 1.0) >= 1e-4)
+        or (abs(fd_mlp - 1.0) >= 1e-4)
+        or (abs(fd_hf - 1.0) >= 1e-4)
+    )
+
     s_max, s_min = _get_model_sigma_bounds(model, is_flow_matching=is_flow_matching)
     model_ref = weakref.ref(model)
+
+    # Pre-index target modules once per diffusion_model
+    target_cache: Dict[str, Any] = {"dm_ref": None, "attn_mods": [], "mlp_mods": [], "is_moss": False}
+
+    def _get_targets(dm):
+        ref = target_cache["dm_ref"]
+        if ref is not None and ref() is dm:
+            return target_cache["attn_mods"], target_cache["mlp_mods"], target_cache["is_moss"]
+        attn_mods, mlp_mods, _fam, is_moss = _index_dit_freeu_targets(dm)
+        try:
+            target_cache["dm_ref"] = weakref.ref(dm)
+        except TypeError:
+            target_cache["dm_ref"] = None
+        target_cache["attn_mods"] = attn_mods
+        target_cache["mlp_mods"] = mlp_mods
+        target_cache["is_moss"] = is_moss
+        return attn_mods, mlp_mods, is_moss
+
+    # Mutable per-step state read by stateless persistent hooks (zero hook mutations per step!)
+    ctx: Dict[str, Any] = {
+        "active": False,
+        "gh": 0,
+        "gw": 0,
+        "to": {},
+        "cur_attn": 1.0,
+        "cur_mlp": 1.0,
+        "cur_hf": 1.0,
+        "is_moss": False,
+    }
+
+    def _stateless_attn_hook(module, inp, out):
+        if not ctx["active"] or abs(ctx["cur_attn"] - 1.0) < 1e-4:
+            return out
+        cur_attn = ctx["cur_attn"]
+        gh, gw, to, is_moss = ctx["gh"], ctx["gw"], ctx["to"], ctx["is_moss"]
+        if isinstance(out, tuple) and len(out) >= 1 and isinstance(out[0], torch.Tensor):
+            mod_img = _apply_to_dit_image_tokens(
+                out[0],
+                gh,
+                gw,
+                to,
+                lambda tok, _h, _w: _boost_dit_attn_tokens(tok, attn_boost=cur_attn, preserve_dc=preserve_dc),
+                img_first=is_moss,
+            )
+            return (mod_img,) + out[1:]
+        if not isinstance(out, torch.Tensor):
+            return out
+        return _apply_to_dit_image_tokens(
+            out,
+            gh,
+            gw,
+            to,
+            lambda tok, _h, _w: _boost_dit_attn_tokens(tok, attn_boost=cur_attn, preserve_dc=preserve_dc),
+            img_first=is_moss,
+        )
+
+    def _stateless_mlp_hook(module, inp, out):
+        if not ctx["active"] or (abs(ctx["cur_mlp"] - 1.0) < 1e-4 and abs(ctx["cur_hf"] - 1.0) < 1e-4):
+            return out
+        cur_mlp, cur_hf = ctx["cur_mlp"], ctx["cur_hf"]
+        gh, gw, to, is_moss = ctx["gh"], ctx["gw"], ctx["to"], ctx["is_moss"]
+        if not isinstance(out, torch.Tensor):
+            return out
+        return _apply_to_dit_image_tokens(
+            out,
+            gh,
+            gw,
+            to,
+            lambda tok, cur_h, cur_w: _filter_dit_mlp_tokens(
+                tok, cur_h, cur_w, mlp_dampen=cur_mlp, mlp_hf_boost=cur_hf, threshold=threshold, preserve_dc=preserve_dc
+            ),
+            img_first=is_moss,
+        )
+
+    def _install_stateless_hooks(dm) -> List[Any]:
+        attn_mods, mlp_mods, _ = _get_targets(dm)
+        handles: List[Any] = []
+        if need_attn_hook:
+            for am in attn_mods:
+                handles.append(am.register_forward_hook(_stateless_attn_hook))
+        if need_mlp_hook:
+            for mm in mlp_mods:
+                handles.append(mm.register_forward_hook(_stateless_mlp_hook))
+        return handles
+
+    # dm_id -> [refcount, handles_list] so nested/overlapping pre_run/cleanup scopes stay balanced
+    installed_handles: Dict[int, List[Any]] = {}
+
+    def _acquire_dit_hooks(dm) -> List[Any]:
+        dm_id = id(dm)
+        entry = installed_handles.get(dm_id)
+        if entry is not None:
+            entry[0] += 1
+            return entry[1]
+        handles = _install_stateless_hooks(dm)
+        installed_handles[dm_id] = [1, handles]
+        return handles
+
+    def _release_dit_hooks(dm) -> None:
+        if dm is not None:
+            dm_id = id(dm)
+            entry = installed_handles.get(dm_id)
+            if entry is not None:
+                entry[0] -= 1
+                if entry[0] <= 0:
+                    installed_handles.pop(dm_id, None)
+                    for h in entry[1]:
+                        h.remove()
+        else:
+            for entry in list(installed_handles.values()):
+                for h in entry[1]:
+                    h.remove()
+            installed_handles.clear()
+
+    def _pre_run_dit_freeu(mp):
+        dm = _unwrap_diffusion_model(getattr(getattr(mp, "model", None), "diffusion_model", None))
+        if dm is None:
+            return
+        _acquire_dit_hooks(dm)
+        ctx["active"] = False
+
+    def _cleanup_dit_freeu(mp):
+        ctx["active"] = False
+        ctx["to"] = {}
+        dm = _unwrap_diffusion_model(getattr(getattr(mp, "model", None), "diffusion_model", None))
+        _release_dit_hooks(dm)
+
+    def _outer_sample_dit_freeu(executor, *args, **kwargs):
+        m_obj = model_ref()
+        dm = getattr(getattr(m_obj, "model", None), "diffusion_model", None) if m_obj is not None else None
+        if dm is None:
+            guider = getattr(executor, "class_obj", None)
+            dm = getattr(getattr(getattr(guider, "model_patcher", None), "model", None), "diffusion_model", None)
+        dm = _unwrap_diffusion_model(dm)
+        if dm is None:
+            return executor(*args, **kwargs)
+        _acquire_dit_hooks(dm)
+        ctx["active"] = False
+        try:
+            return executor(*args, **kwargs)
+        finally:
+            ctx["active"] = False
+            ctx["to"] = {}
+            _release_dit_hooks(dm)
 
     def dit_freeu_wrapper(executor, *args, **kwargs):
         m_obj = model_ref()
         dm = getattr(executor, "class_obj", None) or (
             getattr(getattr(m_obj, "model", None), "diffusion_model", None) if m_obj is not None else None
         )
+        dm = _unwrap_diffusion_model(dm)
         if dm is None or len(args) < 2:
+            ctx["active"] = False
             return executor(*args, **kwargs)
 
         x_in = args[0]
@@ -1832,100 +2353,91 @@ def apply_dit_freeu(
         to = _find_transformer_options(args, kwargs)
 
         if to.get("_ur_in_tiled_upscaler", False) or to.get("_ur_fast_guidance_pass", False):
+            ctx["active"] = False
             return executor(*args, **kwargs)
 
-        t_prog, is_partial, has_sigmas = _compute_wrapper_step_state(
+        t_prog, is_partial, _ = _compute_wrapper_step_state(
             None, t_in, to, is_flow_matching=is_flow_matching, s_max=s_max, s_min=s_min
         )
         if is_partial:
+            ctx["active"] = False
             return executor(*args, **kwargs)
 
-        use_fd = bool(fd) and has_sigmas and (not is_partial)
+        use_fd = bool(fd) and (not is_partial)
         cur_en = fd_enabled if use_fd else bool(enabled)
         if not cur_en:
+            ctx["active"] = False
             return executor(*args, **kwargs)
 
         cur_start = fd_start if use_fd else float(start_pct)
         cur_end = fd_end if use_fd else float(end_pct)
         if t_prog < cur_start or t_prog > cur_end:
+            ctx["active"] = False
             return executor(*args, **kwargs)
 
         cur_attn = fd_attn if use_fd else float(attn_boost)
         cur_mlp = fd_mlp if use_fd else float(mlp_dampen)
         cur_hf = fd_hf if use_fd else float(mlp_hf_boost)
         if abs(cur_attn - 1.0) < 1e-4 and abs(cur_mlp - 1.0) < 1e-4 and abs(cur_hf - 1.0) < 1e-4:
+            ctx["active"] = False
             return executor(*args, **kwargs)
 
-        blocks, fam = _discover_dit_blocks(dm)
-        if not blocks or x_in.ndim < 4:
+        attn_mods, mlp_mods, is_moss = _get_targets(dm)
+        if (not attn_mods and not mlp_mods) or x_in.ndim < 4:
+            ctx["active"] = False
             return executor(*args, **kwargs)
 
-        p_raw = getattr(dm, "patch_size", getattr(dm, "patch", getattr(dm, "patch_spatial", 2)))
-        if isinstance(p_raw, (tuple, list)):
-            ph, pw = int(p_raw[-2]), int(p_raw[-1])
+        dm_cls_lower = dm.__class__.__name__.lower()
+        is_ideogram_prepacked = (
+            ("ideogram" in dm_cls_lower and int(x_in.shape[1]) >= 64)
+            or (
+                getattr(dm, "ae_channels", None) is not None
+                and getattr(dm, "patch_size", None) == 2
+                and int(x_in.shape[1]) == int(getattr(dm, "ae_channels")) * 4
+            )
+        )
+        if is_ideogram_prepacked or is_moss:
+            ph = pw = 1
         else:
-            ph = pw = max(1, int(p_raw))
+            p_raw = getattr(dm, "patch_size", getattr(dm, "patch", getattr(dm, "patch_spatial", 2)))
+            if isinstance(p_raw, (tuple, list)):
+                ph, pw = int(p_raw[-2]), int(p_raw[-1])
+            else:
+                ph = pw = max(1, int(p_raw))
         H_lat, W_lat = int(x_in.shape[-2]), int(x_in.shape[-1])
-        gh = int(math.ceil(H_lat / float(ph)))
-        gw = int(math.ceil(W_lat / float(pw)))
 
-        n_blk = len(blocks)
-        lo_i = max(0, int(round(n_blk * 0.25)))
-        hi_i = max(lo_i + 1, min(n_blk, int(round(n_blk * 0.80))))
-        span = hi_i - lo_i
-        if span <= 6:
-            target_indices = list(range(lo_i, hi_i))
-        else:
-            target_indices = sorted({lo_i + int(round(k * (span - 1) / 5.0)) for k in range(6)})
+        ctx["gh"] = int(math.ceil(H_lat / float(ph)))
+        ctx["gw"] = int(math.ceil(W_lat / float(pw)))
+        ctx["to"] = to
+        ctx["cur_attn"] = cur_attn
+        ctx["cur_mlp"] = cur_mlp
+        ctx["cur_hf"] = cur_hf
+        ctx["is_moss"] = is_moss
+        ctx["active"] = True
 
-        handles = []
+        if id(dm) in installed_handles:
+            try:
+                return executor(*args, **kwargs)
+            finally:
+                ctx["active"] = False
+                ctx["to"] = {}
 
-        def _attn_hook(module, inp, out):
-            if not isinstance(out, torch.Tensor):
-                return out
-            return _apply_to_dit_image_tokens(
-                out, gh, gw, to, lambda tok, _h, _w: _boost_dit_attn_tokens(tok, attn_boost=cur_attn, preserve_dc=preserve_dc)
-            )
-
-        def _mlp_hook(module, inp, out):
-            if not isinstance(out, torch.Tensor):
-                return out
-            return _apply_to_dit_image_tokens(
-                out,
-                gh,
-                gw,
-                to,
-                lambda tok, cur_h, cur_w: _filter_dit_mlp_tokens(
-                    tok, cur_h, cur_w, mlp_dampen=cur_mlp, mlp_hf_boost=cur_hf, threshold=threshold, preserve_dc=preserve_dc
-                ),
-            )
-
+        # Standalone direct wrapper call fallback (outside pre_run / outer_sample)
+        temp_handles = _install_stateless_hooks(dm)
         try:
-            for idx in target_indices:
-                blk = blocks[idx]
-                if abs(cur_attn - 1.0) >= 1e-4:
-                    attn_mod = None
-                    if fam == "double" and hasattr(blk, "img_attn"):
-                        attn_mod = getattr(blk.img_attn, "proj", blk.img_attn)
-                    else:
-                        attn_mod = getattr(blk, "self_attn", getattr(blk, "attention", getattr(blk, "attn", None)))
-                    if attn_mod is not None and hasattr(attn_mod, "register_forward_hook"):
-                        handles.append(attn_mod.register_forward_hook(_attn_hook))
-
-                if abs(cur_mlp - 1.0) >= 1e-4 or abs(cur_hf - 1.0) >= 1e-4:
-                    mlp_mod = None
-                    if fam == "double" and hasattr(blk, "img_mlp"):
-                        mlp_mod = blk.img_mlp
-                    else:
-                        mlp_mod = getattr(blk, "mlp", getattr(blk, "feed_forward", getattr(blk, "ffn", None)))
-                    if mlp_mod is not None and hasattr(mlp_mod, "register_forward_hook"):
-                        handles.append(mlp_mod.register_forward_hook(_mlp_hook))
-
             return executor(*args, **kwargs)
         finally:
-            for h in handles:
+            ctx["active"] = False
+            ctx["to"] = {}
+            for h in temp_handles:
                 h.remove()
 
+    dit_freeu_wrapper._ur_skip_on_fast_guidance = True  # type: ignore[attr-defined]
+    if hasattr(model, "add_callback"):
+        model.add_callback("on_pre_run", _pre_run_dit_freeu)
+        model.add_callback("on_cleanup", _cleanup_dit_freeu)
+    elif hasattr(model, "add_wrapper"):
+        model.add_wrapper("outer_sample", _outer_sample_dit_freeu)
     return _attach_diffusion_model_wrapper(model, dit_freeu_wrapper)
 
 
@@ -1975,6 +2487,112 @@ def _replace_arg_or_kwarg_tensor(args: tuple, kwargs: dict, pos_idx: int, kw_nam
     return None
 
 
+def _index_split_brain_targets(dm) -> Dict[str, Any]:
+    """
+    Pre-indexes Split-Brain target modules and static depth weights ONCE per `diffusion_model`
+    instance, completely eliminating per-step `seq_blk.modules()` walks.
+    """
+    info: Dict[str, Any] = {"family": "none", "targets": []}
+    if dm is None:
+        return info
+
+    # 1. SDXL / UNet
+    if hasattr(dm, "time_embed") and hasattr(dm, "input_blocks") and hasattr(dm, "output_blocks"):
+        in_targets: List[Tuple[Any, float]] = []
+        out_targets: List[Tuple[Any, float]] = []
+        n_in = max(1, len(dm.input_blocks))
+        for idx, seq_blk in enumerate(dm.input_blocks):
+            w = 1.0 - (idx / float(n_in))
+            if w <= 0.05:
+                continue
+            for mod in seq_blk.modules():
+                if getattr(mod, "emb_layers", None) is not None and not getattr(mod, "skip_t_emb", False):
+                    in_targets.append((mod, w))
+        n_out = max(1, len(dm.output_blocks))
+        for idx, seq_blk in enumerate(dm.output_blocks):
+            w = (idx + 1) / float(n_out)
+            if w <= 0.05:
+                continue
+            for mod in seq_blk.modules():
+                if getattr(mod, "emb_layers", None) is not None and not getattr(mod, "skip_t_emb", False):
+                    out_targets.append((mod, w))
+        info["family"] = "unet"
+        info["mc"] = int(getattr(dm, "model_channels", 320))
+        info["in_targets"] = in_targets
+        info["out_targets"] = out_targets
+        return info
+
+    # 2. Flux / Chroma
+    if hasattr(dm, "time_in") and hasattr(dm, "double_blocks"):
+        params_obj = getattr(dm, "params", None)
+        if getattr(params_obj, "global_modulation", False):
+            return info
+        all_blks = [(b, 2, "vec") for b in dm.double_blocks] + [(b, 1, "vec") for b in getattr(dm, "single_blocks", [])]
+        n_tot = max(1, len(all_blks))
+        targets = []
+        for idx, (blk, pos_idx, kw_name) in enumerate(all_blks):
+            alpha = 1.0 - 2.0 * (idx / float(max(1, n_tot - 1)))
+            if abs(alpha) < 0.05:
+                continue
+            targets.append((blk, pos_idx, kw_name, alpha))
+        info["family"] = "flux"
+        info["targets"] = targets
+        return info
+
+    # 3. Krea 2
+    if hasattr(dm, "tmlp") and hasattr(dm, "tproj") and hasattr(dm, "blocks"):
+        blks = list(dm.blocks)
+        n_tot = max(1, len(blks))
+        targets = []
+        for idx, blk in enumerate(blks):
+            alpha = 1.0 - 2.0 * (idx / float(max(1, n_tot - 1)))
+            if abs(alpha) < 0.05:
+                continue
+            targets.append((blk, alpha))
+        info["family"] = "krea2"
+        info["tdim"] = int(getattr(dm, "tdim", 256))
+        info["targets"] = targets
+        return info
+
+    # 4. Anima / Cosmos
+    if hasattr(dm, "t_embedder") and hasattr(dm, "t_embedding_norm") and hasattr(dm, "blocks"):
+        blks = list(dm.blocks)
+        n_tot = max(1, len(blks))
+        if n_tot >= 4:
+            alphas = [math.sin(2.0 * math.pi * (idx / float(n_tot - 1))) for idx in range(n_tot)]
+        else:
+            alphas = [1.0 - 2.0 * (idx / float(max(1, n_tot - 1))) for idx in range(n_tot)]
+        targets = [(blk, idx) for idx, blk in enumerate(blks) if abs(alphas[idx]) >= 0.05]
+        final_lyr = getattr(dm, "final_layer", None)
+        has_final = (
+            final_lyr is not None
+            and hasattr(final_lyr, "register_forward_pre_hook")
+            and abs(alphas[-1]) >= 0.05
+        )
+        info["family"] = "anima"
+        info["n_tot"] = n_tot
+        info["alphas"] = alphas
+        info["targets"] = targets
+        info["final_lyr"] = final_lyr if has_final else None
+        return info
+
+    # 5. Ideogram 4
+    if hasattr(dm, "t_embedding") and hasattr(dm, "adaln_proj") and hasattr(dm, "layers"):
+        lyrs = list(dm.layers)
+        n_tot = max(1, len(lyrs))
+        targets = []
+        for idx, lyr in enumerate(lyrs):
+            alpha = 1.0 - 2.0 * (idx / float(max(1, n_tot - 1)))
+            if abs(alpha) < 0.05:
+                continue
+            targets.append((lyr, alpha))
+        info["family"] = "ideogram4"
+        info["targets"] = targets
+        return info
+
+    return info
+
+
 def apply_split_brain_timestep(
     model,
     enabled: bool = False,
@@ -1987,11 +2605,10 @@ def apply_split_brain_timestep(
 ):
     """
     Split-Brain Timestep (Depth-Wise Sigma / AdaLN Decoupler) for SDXL UNet & DiT models.
-    - Positive `tilt` (+0.08..+0.22): early layout blocks lead toward slightly lower sigma (cleaner,
-      sharper anatomy) while late surface blocks lag toward slightly higher sigma (richer texture & shading).
-    - Negative `tilt` (-0.12): reverses the depth gradient for fluid pose & early surface locking.
-    - Zero extra forward passes; attaches per-step pre-hooks inside `try/finally` so shared
-      `diffusion_model` instances never leak hooks.
+    - Pre-indexes target modules once per `diffusion_model` (zero per-step `.modules()` walks).
+    - Uses persistent stateless pre-hooks installed ONCE per `outer_sample` (preserving `torch.compile`
+      guards across all steps) and cleanly removed on exit.
+    - Eliminates `t_f32.max()` GPU-to-CPU sync and batches the 3 `time_embed`/`adaln` forwards into 1.
     """
     fd = full_denoise_overrides or {}
     fd_enabled = bool(fd.get("split_brain_enabled", enabled))
@@ -2006,245 +2623,425 @@ def apply_split_brain_timestep(
         return model
 
     s_max, s_min = _get_model_sigma_bounds(model, is_flow_matching=is_flow_matching)
+    # Determine timestep upper bound statically at patch time (zero per-step t.max() D2H sync!)
+    ms_multiplier: Optional[float] = None
+    try:
+        ms_obj = model.get_model_object("model_sampling")
+        if ms_obj is not None:
+            mult_attr = getattr(ms_obj, "multiplier", None)
+            if mult_attr is not None:
+                ms_multiplier = float(mult_attr)
+    except Exception:
+        pass
+
     model_ref = weakref.ref(model)
+    index_cache: Dict[str, Any] = {"dm_ref": None, "info": None}
 
-    def split_brain_wrapper(executor, *args, **kwargs):
-        m_obj = model_ref()
-        dm = getattr(executor, "class_obj", None) or (
-            getattr(getattr(m_obj, "model", None), "diffusion_model", None) if m_obj is not None else None
+    def _get_sb_index(dm) -> Dict[str, Any]:
+        ref = index_cache["dm_ref"]
+        if ref is not None and ref() is dm and index_cache["info"] is not None:
+            return index_cache["info"]
+        info = _index_split_brain_targets(dm)
+        try:
+            index_cache["dm_ref"] = weakref.ref(dm)
+        except TypeError:
+            index_cache["dm_ref"] = None
+        index_cache["info"] = info
+        return info
+
+    # Mutable per-step context read by stateless persistent hooks
+    sb_ctx: Dict[str, Any] = {
+        "active": False,
+        "d_early": None,
+        "d_late": None,
+        "emb_all": None,
+        "lora_chunks": None,
+    }
+
+    def _replace_anima_emb_and_lora(m_args, m_kwargs, emb_target, lora_target):
+        res = _replace_arg_or_kwarg_tensor(
+            m_args, m_kwargs, 1, "emb_B_T_D", lambda v: emb_target.to(v.dtype)
         )
-        if dm is None or len(args) < 2:
-            return executor(*args, **kwargs)
+        if res is None:
+            cur_args, cur_kwargs = m_args, m_kwargs
+        else:
+            cur_args, cur_kwargs = res
+        if (
+            lora_target is not None
+            and "adaln_lora_B_T_3D" in cur_kwargs
+            and isinstance(cur_kwargs["adaln_lora_B_T_3D"], torch.Tensor)
+        ):
+            new_kw = dict(cur_kwargs)
+            new_kw["adaln_lora_B_T_3D"] = lora_target.to(cur_kwargs["adaln_lora_B_T_3D"].dtype)
+            return cur_args, new_kw
+        return res
 
-        x_in = args[0]
-        t_in = args[1]
-        if not isinstance(t_in, torch.Tensor):
-            return executor(*args, **kwargs)
+    def _install_sb_hooks(dm) -> List[Any]:
+        info = _get_sb_index(dm)
+        fam = info["family"]
+        handles: List[Any] = []
+        if fam == "unet":
+            for mod, weight in info["in_targets"]:
+                def _make_in(w):
+                    def _hook(m, m_args):
+                        if not sb_ctx["active"] or sb_ctx["d_early"] is None:
+                            return m_args
+                        if len(m_args) >= 2 and isinstance(m_args[1], torch.Tensor):
+                            return (m_args[0], m_args[1] + w * sb_ctx["d_early"].to(m_args[1].dtype), *m_args[2:])
+                        return m_args
+                    return _hook
+                handles.append(mod.register_forward_pre_hook(_make_in(weight)))
+            for mod, weight in info["out_targets"]:
+                def _make_out(w):
+                    def _hook(m, m_args):
+                        if not sb_ctx["active"] or sb_ctx["d_late"] is None:
+                            return m_args
+                        if len(m_args) >= 2 and isinstance(m_args[1], torch.Tensor):
+                            return (m_args[0], m_args[1] + w * sb_ctx["d_late"].to(m_args[1].dtype), *m_args[2:])
+                        return m_args
+                    return _hook
+                handles.append(mod.register_forward_pre_hook(_make_out(weight)))
+        elif fam == "flux":
+            for blk, pos_idx, kw_name, alpha in info["targets"]:
+                def _make_flux(p_idx, k_name, a):
+                    def _hook(m, m_args, m_kwargs):
+                        if not sb_ctx["active"]:
+                            return None
+                        dv = (a * sb_ctx["d_early"]) if a >= 0.0 else ((-a) * sb_ctx["d_late"])
+                        if dv is None:
+                            return None
+                        return _replace_arg_or_kwarg_tensor(m_args, m_kwargs, p_idx, k_name, lambda v: v + dv.to(v.dtype))
+                    return _hook
+                handles.append(blk.register_forward_pre_hook(_make_flux(pos_idx, kw_name, alpha), with_kwargs=True))
+        elif fam == "krea2":
+            for blk, alpha in info["targets"]:
+                def _make_krea(a):
+                    def _hook(m, m_args, m_kwargs):
+                        if not sb_ctx["active"]:
+                            return None
+                        dv = (a * sb_ctx["d_early"]) if a >= 0.0 else ((-a) * sb_ctx["d_late"])
+                        if dv is None:
+                            return None
+                        def _shift_krea(v):
+                            bs = dv.shape[0]
+                            if v.shape[0] > bs:
+                                out = v.clone()
+                                out[:bs] = out[:bs] + dv.to(v.dtype)
+                                return out
+                            return v + dv.to(v.dtype)
+                        return _replace_arg_or_kwarg_tensor(m_args, m_kwargs, 1, "vec", _shift_krea)
+                    return _hook
+                handles.append(blk.register_forward_pre_hook(_make_krea(alpha), with_kwargs=True))
+        elif fam == "anima":
+            for blk, idx in info["targets"]:
+                def _make_anima(i):
+                    def _hook(m, m_args, m_kwargs):
+                        if not sb_ctx["active"] or sb_ctx["emb_all"] is None:
+                            return None
+                        return _replace_anima_emb_and_lora(m_args, m_kwargs, sb_ctx["emb_all"][i], sb_ctx["lora_chunks"][i])
+                    return _hook
+                handles.append(blk.register_forward_pre_hook(_make_anima(idx), with_kwargs=True))
+            if info["final_lyr"] is not None:
+                def _final_hook(m, m_args, m_kwargs):
+                    if not sb_ctx["active"] or sb_ctx["emb_all"] is None:
+                        return None
+                    return _replace_anima_emb_and_lora(m_args, m_kwargs, sb_ctx["emb_all"][-1], sb_ctx["lora_chunks"][-1])
+                handles.append(info["final_lyr"].register_forward_pre_hook(_final_hook, with_kwargs=True))
+        elif fam == "ideogram4":
+            for lyr, alpha in info["targets"]:
+                def _make_ideo(a):
+                    def _hook(m, m_args, m_kwargs):
+                        if not sb_ctx["active"]:
+                            return None
+                        dv = (a * sb_ctx["d_early"]) if a >= 0.0 else ((-a) * sb_ctx["d_late"])
+                        if dv is None:
+                            return None
+                        return _replace_arg_or_kwarg_tensor(m_args, m_kwargs, 3, "adaln_input", lambda v: v + dv.to(v.dtype))
+                    return _hook
+                handles.append(lyr.register_forward_pre_hook(_make_ideo(alpha), with_kwargs=True))
+        return handles
 
-        to = _find_transformer_options(args, kwargs)
+    def _clear_sb_ctx():
+        sb_ctx["active"] = False
+        sb_ctx["d_early"] = None
+        sb_ctx["d_late"] = None
+        sb_ctx["emb_all"] = None
+        sb_ctx["lora_chunks"] = None
+
+    # dm_id -> [refcount, handles_list] so nested/overlapping pre_run/cleanup scopes stay balanced
+    installed_handles: Dict[int, List[Any]] = {}
+
+    def _acquire_sb_hooks(dm) -> List[Any]:
+        dm_id = id(dm)
+        entry = installed_handles.get(dm_id)
+        if entry is not None:
+            entry[0] += 1
+            return entry[1]
+        handles = _install_sb_hooks(dm)
+        installed_handles[dm_id] = [1, handles]
+        return handles
+
+    def _release_sb_hooks(dm) -> None:
+        if dm is not None:
+            dm_id = id(dm)
+            entry = installed_handles.get(dm_id)
+            if entry is not None:
+                entry[0] -= 1
+                if entry[0] <= 0:
+                    installed_handles.pop(dm_id, None)
+                    for h in entry[1]:
+                        h.remove()
+        else:
+            for entry in list(installed_handles.values()):
+                for h in entry[1]:
+                    h.remove()
+            installed_handles.clear()
+
+    def _pre_run_split_brain(mp):
+        dm = _unwrap_diffusion_model(getattr(getattr(mp, "model", None), "diffusion_model", None))
+        if dm is None:
+            return
+        _acquire_sb_hooks(dm)
+        _clear_sb_ctx()
+
+    def _cleanup_split_brain(mp):
+        _clear_sb_ctx()
+        dm = _unwrap_diffusion_model(getattr(getattr(mp, "model", None), "diffusion_model", None))
+        _release_sb_hooks(dm)
+
+    def _outer_sample_split_brain(executor, *args, **kwargs):
+        m_obj = model_ref()
+        dm = getattr(getattr(m_obj, "model", None), "diffusion_model", None) if m_obj is not None else None
+        if dm is None:
+            guider = getattr(executor, "class_obj", None)
+            dm = getattr(getattr(getattr(guider, "model_patcher", None), "model", None), "diffusion_model", None)
+        dm = _unwrap_diffusion_model(dm)
+        if dm is None:
+            return executor(*args, **kwargs)
+        _acquire_sb_hooks(dm)
+        _clear_sb_ctx()
+        try:
+            return executor(*args, **kwargs)
+        finally:
+            _clear_sb_ctx()
+            _release_sb_hooks(dm)
+
+    def _run_split_brain_step(executor, dm, x_dtype, t_in, to, args, kwargs):
         if to.get("_ur_in_tiled_upscaler", False) or to.get("_ur_fast_guidance_pass", False):
+            _clear_sb_ctx()
             return executor(*args, **kwargs)
 
-        t_prog, is_partial, has_sigmas = _compute_wrapper_step_state(
+        t_prog, is_partial, _ = _compute_wrapper_step_state(
             None, t_in, to, is_flow_matching=is_flow_matching, s_max=s_max, s_min=s_min
         )
         if is_partial:
+            _clear_sb_ctx()
             return executor(*args, **kwargs)
 
-        use_fd = bool(fd) and has_sigmas and (not is_partial)
+        use_fd = bool(fd) and (not is_partial)
         cur_en = fd_enabled if use_fd else bool(enabled)
         if not cur_en:
+            _clear_sb_ctx()
             return executor(*args, **kwargs)
 
         cur_start = fd_start if use_fd else float(start_pct)
         cur_end = fd_end if use_fd else float(end_pct)
         cur_tilt = fd_tilt if use_fd else float(tilt)
         if abs(cur_tilt) < 1e-4 or cur_end <= cur_start + 1e-4 or t_prog < cur_start or t_prog > cur_end:
+            _clear_sb_ctx()
             return executor(*args, **kwargs)
 
         u = max(0.0, min(1.0, (t_prog - cur_start) / (cur_end - cur_start)))
         envelope = math.sin(math.pi * u) ** 0.85
         eff_tilt = max(-0.35, min(0.35, cur_tilt * envelope))
         if abs(eff_tilt) < 1e-4:
+            _clear_sb_ctx()
+            return executor(*args, **kwargs)
+
+        info = _get_sb_index(dm)
+        fam = info["family"]
+        if fam == "none":
+            _clear_sb_ctx()
             return executor(*args, **kwargs)
 
         t_f32 = t_in.float()
-        is_ideogram = "ideogram" in dm.__class__.__name__.lower()
-        t_bound = 1.0 if (is_ideogram or float(t_f32.detach().max()) <= 2.0) else 999.0
+        if fam == "ideogram4":
+            t_bound = 1.0
+        elif ms_multiplier is not None:
+            t_bound = max(1.0, ms_multiplier)
+        else:
+            t_bound = 1.0 if (is_flow_matching and s_max <= 2.0) else 999.0
         t_early = (t_f32 * (1.0 - eff_tilt)).clamp(0.0, t_bound).to(t_in.dtype)
         t_late = (t_f32 * (1.0 + eff_tilt)).clamp(0.0, t_bound).to(t_in.dtype)
 
-        handles = []
+        temp_handles: Optional[List[Any]] = None
         try:
-            # 1. SDXL / UNet (shift `emb` inside input_blocks & output_blocks ResBlocks)
-            if hasattr(dm, "time_embed") and hasattr(dm, "input_blocks") and hasattr(dm, "output_blocks"):
-                mc = int(getattr(dm, "model_channels", 320))
-                emb_base = dm.time_embed(_get_unet_timestep_embedding(t_in, mc).to(x_in.dtype))
-                emb_early = dm.time_embed(_get_unet_timestep_embedding(t_early, mc).to(x_in.dtype))
-                emb_late = dm.time_embed(_get_unet_timestep_embedding(t_late, mc).to(x_in.dtype))
-                d_early = (emb_early - emb_base).detach()
-                d_late = (emb_late - emb_base).detach()
-
-                n_in = max(1, len(dm.input_blocks))
-                for idx, seq_blk in enumerate(dm.input_blocks):
-                    w = 1.0 - (idx / float(n_in))
-                    if w <= 0.05:
-                        continue
-                    for mod in seq_blk.modules():
-                        if getattr(mod, "emb_layers", None) is not None and not getattr(mod, "skip_t_emb", False):
-                            def _make_unet_hook(delta_vec, weight):
-                                def _hook(m, m_args):
-                                    if len(m_args) >= 2 and isinstance(m_args[1], torch.Tensor):
-                                        return (m_args[0], m_args[1] + weight * delta_vec.to(m_args[1].dtype), *m_args[2:])
-                                    return m_args
-                                return _hook
-                            handles.append(mod.register_forward_pre_hook(_make_unet_hook(d_early, w)))
-
-                n_out = max(1, len(dm.output_blocks))
-                for idx, seq_blk in enumerate(dm.output_blocks):
-                    w = (idx + 1) / float(n_out)
-                    if w <= 0.05:
-                        continue
-                    for mod in seq_blk.modules():
-                        if getattr(mod, "emb_layers", None) is not None and not getattr(mod, "skip_t_emb", False):
-                            def _make_unet_hook(delta_vec, weight):
-                                def _hook(m, m_args):
-                                    if len(m_args) >= 2 and isinstance(m_args[1], torch.Tensor):
-                                        return (m_args[0], m_args[1] + weight * delta_vec.to(m_args[1].dtype), *m_args[2:])
-                                    return m_args
-                                return _hook
-                            handles.append(mod.register_forward_pre_hook(_make_unet_hook(d_late, w)))
-
-            # 2. Flux / Chroma (`time_in` + `double_blocks` / `single_blocks`)
-            elif hasattr(dm, "time_in") and hasattr(dm, "double_blocks"):
-                params_obj = getattr(dm, "params", None)
-                if not getattr(params_obj, "global_modulation", False):
-                    v_base = dm.time_in(_get_flux_timestep_embedding(t_in, 256).to(x_in.dtype))
-                    v_early = dm.time_in(_get_flux_timestep_embedding(t_early, 256).to(x_in.dtype))
-                    v_late = dm.time_in(_get_flux_timestep_embedding(t_late, 256).to(x_in.dtype))
-                    d_early = (v_early - v_base).detach()
-                    d_late = (v_late - v_base).detach()
-
-                    all_blks = [(b, 2, "vec") for b in dm.double_blocks] + [(b, 1, "vec") for b in getattr(dm, "single_blocks", [])]
-                    n_tot = max(1, len(all_blks))
-                    for idx, (blk, pos_idx, kw_name) in enumerate(all_blks):
-                        alpha = 1.0 - 2.0 * (idx / float(max(1, n_tot - 1)))  # +1 early -> -1 late
-                        d_vec = (alpha * d_early) if alpha >= 0.0 else ((-alpha) * d_late)
-                        if abs(alpha) < 0.05:
-                            continue
-                        def _make_flux_hook(dv, p_idx, k_name):
-                            def _hook(m, m_args, m_kwargs):
-                                return _replace_arg_or_kwarg_tensor(
-                                    m_args, m_kwargs, p_idx, k_name, lambda v: v + dv.to(v.dtype)
-                                )
-                            return _hook
-                        handles.append(blk.register_forward_pre_hook(_make_flux_hook(d_vec, pos_idx, kw_name), with_kwargs=True))
-
-            # 3. Krea 2 (`tmlp` + `tproj` + `blocks`)
-            elif hasattr(dm, "tmlp") and hasattr(dm, "tproj") and hasattr(dm, "blocks"):
-                tdim = int(getattr(dm, "tdim", 256))
-                t_b = dm.tproj(dm.tmlp(_get_flux_timestep_embedding(t_in, tdim).unsqueeze(1).to(x_in.dtype)))
-                t_e = dm.tproj(dm.tmlp(_get_flux_timestep_embedding(t_early, tdim).unsqueeze(1).to(x_in.dtype)))
-                t_l = dm.tproj(dm.tmlp(_get_flux_timestep_embedding(t_late, tdim).unsqueeze(1).to(x_in.dtype)))
-                d_early = (t_e - t_b).detach()
-                d_late = (t_l - t_b).detach()
-                blks = list(dm.blocks)
-                n_tot = max(1, len(blks))
-                for idx, blk in enumerate(blks):
-                    alpha = 1.0 - 2.0 * (idx / float(max(1, n_tot - 1)))
-                    if abs(alpha) < 0.05:
-                        continue
-                    d_vec = (alpha * d_early) if alpha >= 0.0 else ((-alpha) * d_late)
-                    def _make_krea_hook(dv):
-                        def _hook(m, m_args, m_kwargs):
-                            def _shift_krea(v):
-                                bs = dv.shape[0]
-                                if v.shape[0] > bs:
-                                    out = v.clone()
-                                    out[:bs] = out[:bs] + dv.to(v.dtype)
-                                    return out
-                                return v + dv.to(v.dtype)
-                            return _replace_arg_or_kwarg_tensor(m_args, m_kwargs, 1, "vec", _shift_krea)
-                        return _hook
-                    handles.append(blk.register_forward_pre_hook(_make_krea_hook(d_vec), with_kwargs=True))
-
-            # 4. Anima / Cosmos (`t_embedder` + `t_embedding_norm` + `blocks` + `adaln_lora_B_T_3D`)
-            elif hasattr(dm, "t_embedder") and hasattr(dm, "t_embedding_norm") and hasattr(dm, "blocks"):
+            # Batch 3 timestep-embedding forwards into 1 kernel launch!
+            if fam == "unet":
+                mc = info["mc"]
+                t_cat = torch.cat([t_in, t_early, t_late], dim=0)
+                emb_base, emb_early, emb_late = dm.time_embed(
+                    _get_unet_timestep_embedding(t_cat, mc).to(x_dtype)
+                ).detach().chunk(3, dim=0)
+                sb_ctx["d_early"] = emb_early - emb_base
+                sb_ctx["d_late"] = emb_late - emb_base
+                sb_ctx["active"] = True
+            elif fam == "flux":
+                t_cat = torch.cat([t_in, t_early, t_late], dim=0)
+                v_base, v_early, v_late = dm.time_in(
+                    _get_flux_timestep_embedding(t_cat, 256).to(x_dtype)
+                ).detach().chunk(3, dim=0)
+                sb_ctx["d_early"] = v_early - v_base
+                sb_ctx["d_late"] = v_late - v_base
+                sb_ctx["active"] = True
+            elif fam == "krea2":
+                tdim = info["tdim"]
+                t_cat = torch.cat([t_in, t_early, t_late], dim=0)
+                t_b, t_e, t_l = dm.tproj(
+                    dm.tmlp(_get_flux_timestep_embedding(t_cat, tdim).unsqueeze(1).to(x_dtype))
+                ).detach().chunk(3, dim=0)
+                sb_ctx["d_early"] = t_e - t_b
+                sb_ctx["d_late"] = t_l - t_b
+                sb_ctx["active"] = True
+            elif fam == "anima":
                 t_2d_b = t_f32.unsqueeze(1) if t_f32.ndim == 1 else t_f32
-                blks = list(dm.blocks)
-                n_tot = max(1, len(blks))
-
-                # Boundary-tapered full-wave sine: peaks at +1 (25% depth) and -1 (75% depth), and smoothly
-                # returns to 0.0 at block 0 and block n_tot-1 so final_layer's 2x2 unpatchifier stays 100%
-                # synchronized with outer Flow sigma_base (preventing 16x16 patch-block artifacts on Anima).
-                if n_tot >= 4:
-                    alphas = [math.sin(2.0 * math.pi * (idx / float(n_tot - 1))) for idx in range(n_tot)]
-                else:
-                    alphas = [1.0 - 2.0 * (idx / float(max(1, n_tot - 1))) for idx in range(n_tot)]
-
+                n_tot = info["n_tot"]
+                alphas = info["alphas"]
                 t_stack = torch.cat(
                     [(t_2d_b * (1.0 - a * eff_tilt)).clamp(0.0, t_bound) for a in alphas],
                     dim=0,
                 ).to(t_in.dtype)
-                raw_all, lora_all = dm.t_embedder[1](dm.t_embedder[0](t_stack).to(x_in.dtype))
-                emb_all = dm.t_embedding_norm(raw_all).detach().chunk(n_tot, dim=0)
-                lora_chunks = (
+                raw_all, lora_all = dm.t_embedder[1](dm.t_embedder[0](t_stack).to(x_dtype))
+                sb_ctx["emb_all"] = dm.t_embedding_norm(raw_all).detach().chunk(n_tot, dim=0)
+                sb_ctx["lora_chunks"] = (
                     lora_all.detach().chunk(n_tot, dim=0)
                     if isinstance(lora_all, torch.Tensor)
                     else [None] * n_tot
                 )
+                sb_ctx["active"] = True
+            elif fam == "ideogram4":
+                t_cat = torch.cat([t_in, t_early, t_late], dim=0)
+                tc = dm.t_embedding(1.0 - t_cat, dtype=x_dtype)
+                if tc.ndim == 2:
+                    tc = tc.unsqueeze(1)
+                a_b, a_e, a_l = F.silu(dm.adaln_proj(tc)).detach().chunk(3, dim=0)
+                sb_ctx["d_early"] = a_e - a_b
+                sb_ctx["d_late"] = a_l - a_b
+                sb_ctx["active"] = True
 
-                def _replace_anima_emb_and_lora(m_args, m_kwargs, emb_target, lora_target):
-                    res = _replace_arg_or_kwarg_tensor(
-                        m_args, m_kwargs, 1, "emb_B_T_D", lambda v: emb_target.to(v.dtype)
-                    )
-                    if res is None:
-                        cur_args, cur_kwargs = m_args, m_kwargs
-                    else:
-                        cur_args, cur_kwargs = res
-                    if (
-                        lora_target is not None
-                        and "adaln_lora_B_T_3D" in cur_kwargs
-                        and isinstance(cur_kwargs["adaln_lora_B_T_3D"], torch.Tensor)
-                    ):
-                        new_kw = dict(cur_kwargs)
-                        new_kw["adaln_lora_B_T_3D"] = lora_target.to(cur_kwargs["adaln_lora_B_T_3D"].dtype)
-                        return cur_args, new_kw
-                    return res
-
-                for idx, blk in enumerate(blks):
-                    if abs(alphas[idx]) < 0.05:
-                        continue
-                    e_tgt = emb_all[idx]
-                    l_tgt = lora_chunks[idx]
-
-                    def _make_anima_hook(et, lt):
-                        def _hook(m, m_args, m_kwargs):
-                            return _replace_anima_emb_and_lora(m_args, m_kwargs, et, lt)
-                        return _hook
-
-                    handles.append(blk.register_forward_pre_hook(_make_anima_hook(e_tgt, l_tgt), with_kwargs=True))
-
-                final_lyr = getattr(dm, "final_layer", None)
-                if final_lyr is not None and hasattr(final_lyr, "register_forward_pre_hook") and abs(alphas[-1]) >= 0.05:
-                    e_last = emb_all[-1]
-                    l_last = lora_chunks[-1]
-
-                    def _final_hook(m, m_args, m_kwargs):
-                        return _replace_anima_emb_and_lora(m_args, m_kwargs, e_last, l_last)
-
-                    handles.append(final_lyr.register_forward_pre_hook(_final_hook, with_kwargs=True))
-
-            # 5. Ideogram 4 (`t_embedding` + `adaln_proj` + `layers`; `1.0 - sigma`)
-            elif hasattr(dm, "t_embedding") and hasattr(dm, "adaln_proj") and hasattr(dm, "layers"):
-                def _ideo_adaln(sig_t):
-                    tc = dm.t_embedding(1.0 - sig_t, dtype=x_in.dtype)
-                    if tc.ndim == 2:
-                        tc = tc.unsqueeze(1)
-                    return F.silu(dm.adaln_proj(tc))
-                a_b = _ideo_adaln(t_in)
-                a_e = _ideo_adaln(t_early)
-                a_l = _ideo_adaln(t_late)
-                d_early = (a_e - a_b).detach()
-                d_late = (a_l - a_b).detach()
-                lyrs = list(dm.layers)
-                n_tot = max(1, len(lyrs))
-                for idx, lyr in enumerate(lyrs):
-                    alpha = 1.0 - 2.0 * (idx / float(max(1, n_tot - 1)))
-                    if abs(alpha) < 0.05:
-                        continue
-                    d_vec = (alpha * d_early) if alpha >= 0.0 else ((-alpha) * d_late)
-                    def _make_ideo_hook(dv):
-                        def _hook(m, m_args, m_kwargs):
-                            return _replace_arg_or_kwarg_tensor(
-                                m_args, m_kwargs, 3, "adaln_input", lambda v: v + dv.to(v.dtype)
-                            )
-                        return _hook
-                    handles.append(lyr.register_forward_pre_hook(_make_ideo_hook(d_vec), with_kwargs=True))
-
+            if id(dm) not in installed_handles:
+                # Standalone direct wrapper call fallback (outside pre_run / outer_sample)
+                temp_handles = _install_sb_hooks(dm)
             return executor(*args, **kwargs)
         finally:
-            for h in handles:
-                h.remove()
+            _clear_sb_ctx()
+            if temp_handles is not None:
+                for h in temp_handles:
+                    h.remove()
 
+    def split_brain_wrapper(executor, *args, **kwargs):
+        m_obj = model_ref()
+        dm = getattr(executor, "class_obj", None) or (
+            getattr(getattr(m_obj, "model", None), "diffusion_model", None) if m_obj is not None else None
+        )
+        dm = _unwrap_diffusion_model(dm)
+        if dm is None or len(args) < 2:
+            _clear_sb_ctx()
+            return executor(*args, **kwargs)
+
+        x_in = args[0]
+        t_in = args[1]
+        if not isinstance(t_in, torch.Tensor):
+            _clear_sb_ctx()
+            return executor(*args, **kwargs)
+
+        to = _find_transformer_options(args, kwargs)
+        return _run_split_brain_step(executor, dm, x_in.dtype, t_in, to, args, kwargs)
+
+    def split_brain_apply_wrapper(executor, *args, **kwargs):
+        """
+        `WrappersMP.APPLY_MODEL` entry point (runs OUTSIDE `torch.compile(diffusion_model)`):
+        prevents Dynamo `WrapperExecutor.execute` reconstruction failures / silent eager fallbacks
+        under both `SmartLoader` Inductor and ComfyUI's `TorchCompileModel` while keeping exact
+        `model_sampling.timestep` + `process_timestep` + `get_dtype_inference` parity with `BaseModel._apply_model`.
+        """
+        base_model = getattr(executor, "class_obj", None)
+        if base_model is None:
+            m_obj = model_ref()
+            base_model = getattr(m_obj, "model", None) if m_obj is not None else None
+        dm = _unwrap_diffusion_model(getattr(base_model, "diffusion_model", None))
+        if dm is None or len(args) < 2:
+            _clear_sb_ctx()
+            return executor(*args, **kwargs)
+
+        x_in = args[0]
+        sigma_in = args[1]
+        if not isinstance(sigma_in, torch.Tensor):
+            _clear_sb_ctx()
+            return executor(*args, **kwargs)
+
+        to = _find_transformer_options(args, kwargs)
+        if to.get("_ur_in_tiled_upscaler", False) or to.get("_ur_fast_guidance_pass", False):
+            _clear_sb_ctx()
+            return executor(*args, **kwargs)
+
+        ms = getattr(base_model, "model_sampling", None)
+        if ms is None or not callable(getattr(ms, "timestep", None)):
+            _clear_sb_ctx()
+            return executor(*args, **kwargs)
+
+        x_dtype = base_model.get_dtype_inference() if callable(getattr(base_model, "get_dtype_inference", None)) else x_in.dtype
+        t_in = ms.timestep(sigma_in).float()
+        if callable(getattr(base_model, "process_timestep", None)):
+            dm_arg = kwargs.get("denoise_mask", None)
+            if dm_arg is not None and hasattr(dm_arg, "to"):
+                dm_arg = dm_arg.to(device=x_in.device, dtype=x_dtype)
+            try:
+                t_in = base_model.process_timestep(t_in, x=x_in, denoise_mask=dm_arg)
+            except TypeError:
+                t_in = base_model.process_timestep(t_in)
+
+        return _run_split_brain_step(executor, dm, x_dtype, t_in, to, args, kwargs)
+
+    split_brain_wrapper._ur_skip_on_fast_guidance = True  # type: ignore[attr-defined]
+    split_brain_apply_wrapper._ur_skip_on_fast_guidance = True  # type: ignore[attr-defined]
+    if hasattr(model, "add_callback"):
+        model.add_callback("on_pre_run", _pre_run_split_brain)
+        model.add_callback("on_cleanup", _cleanup_split_brain)
+    elif hasattr(model, "add_wrapper"):
+        model.add_wrapper("outer_sample", _outer_sample_split_brain)
+
+    base_model_obj = getattr(model, "model", None)
+    use_apply_model_wrapper = (
+        hasattr(model, "add_wrapper")
+        and callable(getattr(base_model_obj, "apply_model", None))
+        and hasattr(base_model_obj, "model_sampling")
+        and callable(getattr(base_model_obj, "get_dtype_inference", None))
+    )
+    if use_apply_model_wrapper:
+        model.add_wrapper("apply_model", split_brain_apply_wrapper)
+        return model
     return _attach_diffusion_model_wrapper(model, split_brain_wrapper)
+
+
+def clear_patcher_caches() -> None:
+    """Clears all cached GPU frequency masks, Gaussian kernels, latent bases, and Fourier bases on VRAM free."""
+    _FOURIER_MASK_CACHE.clear()
+    _GAUSSIAN_KERNEL_CACHE.clear()
+    _LATENT_BASIS_CACHE.clear()
+    _SPECTRAL_CFG_MASK_CACHE.clear()
+    _DIT_FOURIER_BASIS_CACHE.clear()
+
+
+try:
+    from ..nodes.smart_loader_node import register_unload_cleanup_callback as _register_patcher_cleanup
+except Exception:
+    try:
+        from nodes.smart_loader_node import register_unload_cleanup_callback as _register_patcher_cleanup
+    except Exception:
+        _register_patcher_cleanup = None
+
+if _register_patcher_cleanup is not None:
+    _register_patcher_cleanup(clear_patcher_caches)
+    from .detail_daemon import clear_detail_daemon_caches as _clear_dd_caches
+    _register_patcher_cleanup(_clear_dd_caches)

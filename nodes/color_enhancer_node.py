@@ -225,21 +225,24 @@ class UltimateRefinerColorSimple:
         exposure_offset: float = 0.00,
         shadow_depth: float = 0.00,
         vibrance_offset: float = 0.00,
-        comparison_mode: str = "Side-by-Side (Before | After)",
+        comparison_mode: str = "Single (Fastest — Skip Preview Sheet)",
         image_ref_opt: Optional[torch.Tensor] = None,
     ) -> Tuple[torch.Tensor, torch.Tensor, str]:
-        # 1. Optional pre-grade Color Match against image_ref_opt (e.g. restoring upscale gamma/color wash)
+        orig_device = images.device
+        is_bypass = (preset == "Bypass (Unchanged)") or (effect_strength <= 1e-4)
+        # 1. Optional pre-grade Color Match against image_ref_opt (kept on GPU when grading follows!)
         working_images = apply_reference_color_match(
             images=images,
             reference_image=image_ref_opt,
             method=color_match_method,
             strength=color_match_strength,
+            keep_on_device=(not is_bypass),
         )
 
         # 2. Apply Retinex Lighting & Clarity Preset
-        if preset == "Bypass (Unchanged)" or effect_strength <= 1e-4:
+        if is_bypass:
             params = dict(COLOR_ENHANCER_PRESETS["Bypass (Unchanged)"]["values"])
-            enhanced = working_images.clamp(0.0, 1.0)
+            enhanced = working_images.clamp(0.0, 1.0).to(device=orig_device)
         else:
             p_entry = COLOR_ENHANCER_PRESETS.get(
                 preset, COLOR_ENHANCER_PRESETS["Auto-Adaptive Clarity & Vibrance (Color Enhancer Default)"]
@@ -248,7 +251,9 @@ class UltimateRefinerColorSimple:
             params["exposure"] = float(params.get("exposure", 0.0)) + float(exposure_offset)
             params["shadow_lift"] = float(params.get("shadow_lift", 0.0)) + float(shadow_depth)
             params["vibrance"] = float(params.get("vibrance", 0.0)) + float(vibrance_offset)
-            enhanced = apply_color_and_lighting_grade(working_images, params, effect_strength=effect_strength)
+            enhanced = apply_color_and_lighting_grade(
+                working_images, params, effect_strength=effect_strength, output_device=orig_device
+            )
 
         comp_preview = render_color_comparison_sheet(
             orig_image=images,
@@ -257,7 +262,9 @@ class UltimateRefinerColorSimple:
             params=params,
             effect_strength=effect_strength,
             comparison_mode=comparison_mode,
+            grid_source=working_images,
         )
+        del working_images
         report = _format_color_report(
             preset,
             params,
@@ -462,14 +469,17 @@ class UltimateRefinerColorAdvanced:
         highlight_tint_r: float = 0.00,
         highlight_tint_g: float = 0.00,
         highlight_tint_b: float = 0.00,
-        comparison_mode: str = "Side-by-Side (Before | After)",
+        comparison_mode: str = "Single (Fastest — Skip Preview Sheet)",
         image_ref_opt: Optional[torch.Tensor] = None,
     ) -> Tuple[torch.Tensor, torch.Tensor, str]:
+        orig_device = images.device
+        is_bypass = (preset == "Bypass (Unchanged)") or (effect_strength <= 1e-4)
         working_images = apply_reference_color_match(
             images=images,
             reference_image=image_ref_opt,
             method=color_match_method,
             strength=color_match_strength,
+            keep_on_device=(not is_bypass),
         )
 
         slider_params = {
@@ -494,9 +504,9 @@ class UltimateRefinerColorAdvanced:
             "highlight_tint_b": highlight_tint_b,
         }
 
-        if preset == "Bypass (Unchanged)" or effect_strength <= 1e-4:
+        if is_bypass:
             params = dict(COLOR_ENHANCER_PRESETS["Bypass (Unchanged)"]["values"])
-            enhanced = working_images.clamp(0.0, 1.0)
+            enhanced = working_images.clamp(0.0, 1.0).to(device=orig_device)
         elif preset in COLOR_ENHANCER_PRESETS and preset != "Neutral / Custom Sliders Only":
             default_vals = COLOR_ENHANCER_PRESETS["Auto-Adaptive Clarity & Vibrance (Color Enhancer Default)"]["values"]
             sliders_match_default = all(
@@ -508,10 +518,14 @@ class UltimateRefinerColorAdvanced:
                 params = dict(COLOR_ENHANCER_PRESETS[preset]["values"])
             else:
                 params = slider_params
-            enhanced = apply_color_and_lighting_grade(working_images, params, effect_strength=effect_strength)
+            enhanced = apply_color_and_lighting_grade(
+                working_images, params, effect_strength=effect_strength, output_device=orig_device
+            )
         else:
             params = slider_params
-            enhanced = apply_color_and_lighting_grade(working_images, params, effect_strength=effect_strength)
+            enhanced = apply_color_and_lighting_grade(
+                working_images, params, effect_strength=effect_strength, output_device=orig_device
+            )
 
         comp_preview = render_color_comparison_sheet(
             orig_image=images,
@@ -520,7 +534,9 @@ class UltimateRefinerColorAdvanced:
             params=params,
             effect_strength=effect_strength,
             comparison_mode=comparison_mode,
+            grid_source=working_images,
         )
+        del working_images
         report = _format_color_report(
             preset,
             params,

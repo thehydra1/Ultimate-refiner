@@ -815,7 +815,7 @@ DIT_PRESETS: Dict[str, Dict[str, Any]] = {
     "Anima Base Default": {
         "description": (
             "Clean starting profile for Anima (~2B Cosmos DiT). Configures Flow-Matching "
-            "Detail Daemon (0.20), PAG (1.0), and APG guidance."
+            "Detail Daemon (0.20) and HF Micro-Noise (0.05) with opt-in DiT PAG disabled by default for maximum speed."
         ),
         "values": _make_preset_vals(
             target_architecture="Anima",
@@ -825,7 +825,7 @@ DIT_PRESETS: Dict[str, Dict[str, Any]] = {
             dd_bias=0.56,
             hf_noise_enabled=True,
             hf_noise_amount=0.05,
-            pag_enabled=True,
+            pag_enabled=False,
             pag_scale=1.00,
             pag_start=0.12,
             pag_end=0.72,
@@ -841,7 +841,7 @@ DIT_PRESETS: Dict[str, Dict[str, Any]] = {
     "Krea 2 RAW Base Default": {
         "description": (
             "Clean starting profile for Krea 2 RAW (12B MMDiT). Configures Flow-Matching "
-            "Detail Daemon (0.24), HF Micro-Noise (0.06), and PAG (1.10) with native contrast."
+            "Detail Daemon (0.24) and HF Micro-Noise (0.06) with opt-in DiT PAG disabled by default for maximum speed."
         ),
         "values": _make_preset_vals(
             target_architecture="Krea 2 RAW",
@@ -851,7 +851,7 @@ DIT_PRESETS: Dict[str, Dict[str, Any]] = {
             dd_bias=0.58,
             hf_noise_enabled=True,
             hf_noise_amount=0.06,
-            pag_enabled=True,
+            pag_enabled=False,
             pag_scale=1.10,
             pag_start=0.10,
             pag_end=0.72,
@@ -891,7 +891,8 @@ DIT_PRESETS: Dict[str, Dict[str, Any]] = {
     "Ideogram 4 Base Default": {
         "description": (
             "Clean starting profile for Ideogram 4 FP8 (`ideogram-ai/ideogram-4-fp8`). "
-            "Delays Detail Daemon until step 28% (dd_start=0.28) to keep typography and layout crisp."
+            "Delays Detail Daemon until step 28% (dd_start=0.28) to keep typography and layout crisp, "
+            "with opt-in DiT PAG disabled by default."
         ),
         "values": _make_preset_vals(
             target_architecture="Ideogram 4 FP8",
@@ -903,7 +904,7 @@ DIT_PRESETS: Dict[str, Dict[str, Any]] = {
             dd_fade=0.12,
             hf_noise_enabled=True,
             hf_noise_amount=0.05,
-            pag_enabled=True,
+            pag_enabled=False,
             pag_scale=1.00,
             pag_start=0.18,
             pag_end=0.72,
@@ -1221,17 +1222,23 @@ DIT_PRESETS: Dict[str, Dict[str, Any]] = {
 
 # Unified PRESETS dictionary for Universal node & lookup
 for _cat in (SDXL_PRESETS, DIT_PRESETS):
+    _is_dit_cat = _cat is DIT_PRESETS
     for _pname, _pentry in _cat.items():
         _vals = _pentry.get("values")
         if not _vals:
             continue
-        # Protect early multi-character & silhouette genesis steps (0% -> 35%) across all presets:
-        # Guarantees that character count, silhouettes, clothing assignment, limbs, and background geometry
-        # are formed by 100% native unwarped diffusion before FreeU, PAG, and Detail Daemon engage.
+        # Disable PAG by default on all DiT presets (standard UNet middle-block attn1 replace is not
+        # invoked on DiTs; opt-in single-block DiT identity-V PAG can be explicitly enabled via
+        # attention_guidance or Advanced pag_enabled). Keeps calibrated pag_scale for opt-in tiers.
+        if _is_dit_cat:
+            _vals["pag_enabled"] = False
+        # Protect early multi-character & silhouette genesis steps (0% -> 35%) across presets while
+        # preserving architecture-tuned dd_start on Ideogram 4 (0.28) and 8-step Krea 2 Turbo (0.25).
         _vals["freeu_start"] = round(max(float(_vals.get("freeu_start", 0.0)), 0.35), 2)
         _vals["pag_start"] = round(max(float(_vals.get("pag_start", 0.35)), 0.35), 2)
         _vals["pag_end"] = round(min(float(_vals.get("pag_end", 0.60)), 0.65), 2)
-        _vals["dd_start"] = round(max(float(_vals.get("dd_start", 0.20)), 0.35), 2)
+        if not (_is_dit_cat and ("Ideogram 4" in _pname or "Turbo" in _pname)):
+            _vals["dd_start"] = round(max(float(_vals.get("dd_start", 0.20)), 0.35), 2)
         if "Low" in _pname:
             _vals["attn_focus_scale"] = 1.06
         elif "Medium" in _pname:

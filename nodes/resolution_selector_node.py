@@ -41,6 +41,8 @@ LATENT_TYPES: List[str] = [
     "SDXL / Standard (4ch, 8x)",
     "DiT 16ch (Anima / Flux / SD3, 8x)",
     "DiT 32ch / Flux2 (16x)",
+    "Anima / Wan 2.1 / Qwen 16ch 5D",
+    "Wan 2.2 48ch 16x 5D",
 ]
 
 
@@ -142,7 +144,7 @@ class UltimateRefinerResolutionSelector:
                     LATENT_TYPES,
                     {
                         "default": LATENT_TYPES[0],
-                        "tooltip": "Empty latent channel & downscale format: SDXL / Standard (4ch, 8x), DiT 16ch (Anima / Flux / SD3, 8x), or DiT 32ch / Flux2 (16x).",
+                        "tooltip": "Empty latent channel, spatial alignment, and 4D/5D format: SDXL (4ch 8x), DiT 16ch (8x, 16px-aligned), DiT 32ch / Flux2 (16x, 32px-aligned), Anima / Wan 2.1 / Qwen 16ch 5D (8x, 16px-aligned), or Wan 2.2 48ch 16x 5D (32px-aligned).",
                     },
                 ),
             }
@@ -167,22 +169,34 @@ class UltimateRefinerResolutionSelector:
             w, h = h, w
 
         lt = str(latent_type or "").strip()
-        if "32ch" in lt or "16x" in lt:
+        lt_low = lt.lower()
+        is_5d = "5d" in lt_low
+        if "48ch" in lt_low:
+            channels = 48
+            downscale = 16
+            align = 32
+            is_5d = True
+        elif "32ch" in lt_low or "16x" in lt_low:
             channels = 32
             downscale = 16
-        elif "16ch" in lt:
+            align = 32
+        elif "16ch" in lt_low:
             channels = 16
             downscale = 8
+            align = 16
         else:
             channels = 4
             downscale = 8
+            align = 8
 
-        w = max(downscale, (int(w) // downscale) * downscale)
-        h = max(downscale, (int(h) // downscale) * downscale)
+        w = max(align, (int(w) // align) * align)
+        h = max(align, (int(h) // align) * align)
         b = max(1, int(batch_size))
 
-        latent = torch.zeros(
-            [b, channels, h // downscale, w // downscale],
-            device=_get_intermediate_device(),
+        lat_shape = (
+            [b, channels, 1, h // downscale, w // downscale]
+            if is_5d
+            else [b, channels, h // downscale, w // downscale]
         )
+        latent = torch.zeros(lat_shape, device=_get_intermediate_device())
         return (w, h, float(upscale_factor), b, {"samples": latent})

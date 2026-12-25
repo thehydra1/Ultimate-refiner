@@ -1116,7 +1116,7 @@ const DIT_PRESET_DATA = {
         "values": null
     },
     "Anima Base Default": {
-        "description": "Clean starting profile for Anima (~2B Cosmos DiT). Configures Flow-Matching Detail Daemon (0.20), PAG (1.0), and APG guidance.",
+        "description": "Clean starting profile for Anima (~2B Cosmos DiT). Configures Flow-Matching Detail Daemon (0.20) and HF Micro-Noise (0.05) with opt-in DiT PAG disabled by default for maximum speed.",
         "values": {
             "target_architecture": "Anima",
             "detail_daemon_enabled": true,
@@ -1143,7 +1143,7 @@ const DIT_PRESET_DATA = {
             "attn_focus_scale": 1.1,
             "attn_focus_start": 0.35,
             "attn_focus_end": 0.85,
-            "pag_enabled": true,
+            "pag_enabled": false,
             "pag_scale": 1.0,
             "pag_start": 0.35,
             "pag_end": 0.65,
@@ -1181,7 +1181,7 @@ const DIT_PRESET_DATA = {
         }
     },
     "Krea 2 RAW Base Default": {
-        "description": "Clean starting profile for Krea 2 RAW (12B MMDiT). Configures Flow-Matching Detail Daemon (0.24), HF Micro-Noise (0.06), and PAG (1.10) with native contrast.",
+        "description": "Clean starting profile for Krea 2 RAW (12B MMDiT). Configures Flow-Matching Detail Daemon (0.24) and HF Micro-Noise (0.06) with opt-in DiT PAG disabled by default for maximum speed.",
         "values": {
             "target_architecture": "Krea 2 RAW",
             "detail_daemon_enabled": true,
@@ -1208,7 +1208,7 @@ const DIT_PRESET_DATA = {
             "attn_focus_scale": 1.1,
             "attn_focus_start": 0.35,
             "attn_focus_end": 0.85,
-            "pag_enabled": true,
+            "pag_enabled": false,
             "pag_scale": 1.1,
             "pag_start": 0.35,
             "pag_end": 0.65,
@@ -1251,7 +1251,7 @@ const DIT_PRESET_DATA = {
             "target_architecture": "Krea 2 Turbo",
             "detail_daemon_enabled": true,
             "detail_amount": 0.1,
-            "dd_start": 0.35,
+            "dd_start": 0.25,
             "dd_end": 0.75,
             "dd_bias": 0.55,
             "dd_exponent": 1.2,
@@ -1311,12 +1311,12 @@ const DIT_PRESET_DATA = {
         }
     },
     "Ideogram 4 Base Default": {
-        "description": "Clean starting profile for Ideogram 4 FP8 (`ideogram-ai/ideogram-4-fp8`). Delays Detail Daemon until step 28% (dd_start=0.28) to keep typography and layout crisp.",
+        "description": "Clean starting profile for Ideogram 4 FP8 (`ideogram-ai/ideogram-4-fp8`). Delays Detail Daemon until step 28% (dd_start=0.28) to keep typography and layout crisp, with opt-in DiT PAG disabled by default.",
         "values": {
             "target_architecture": "Ideogram 4 FP8",
             "detail_daemon_enabled": true,
             "detail_amount": 0.2,
-            "dd_start": 0.35,
+            "dd_start": 0.28,
             "dd_end": 0.86,
             "dd_bias": 0.65,
             "dd_exponent": 1.05,
@@ -1338,7 +1338,7 @@ const DIT_PRESET_DATA = {
             "attn_focus_scale": 1.1,
             "attn_focus_start": 0.35,
             "attn_focus_end": 0.85,
-            "pag_enabled": true,
+            "pag_enabled": false,
             "pag_scale": 1.0,
             "pag_start": 0.35,
             "pag_end": 0.65,
@@ -1403,7 +1403,7 @@ const DIT_PRESET_DATA = {
             "attn_focus_scale": 1.06,
             "attn_focus_start": 0.35,
             "attn_focus_end": 0.85,
-            "pag_enabled": true,
+            "pag_enabled": false,
             "pag_scale": 0.85,
             "pag_start": 0.35,
             "pag_end": 0.65,
@@ -1468,7 +1468,7 @@ const DIT_PRESET_DATA = {
             "attn_focus_scale": 1.1,
             "attn_focus_start": 0.35,
             "attn_focus_end": 0.85,
-            "pag_enabled": true,
+            "pag_enabled": false,
             "pag_scale": 1.15,
             "pag_start": 0.35,
             "pag_end": 0.65,
@@ -1533,7 +1533,7 @@ const DIT_PRESET_DATA = {
             "attn_focus_scale": 1.14,
             "attn_focus_start": 0.35,
             "attn_focus_end": 0.85,
-            "pag_enabled": true,
+            "pag_enabled": false,
             "pag_scale": 1.45,
             "pag_start": 0.35,
             "pag_end": 0.65,
@@ -1598,7 +1598,7 @@ const DIT_PRESET_DATA = {
             "attn_focus_scale": 1.18,
             "attn_focus_start": 0.35,
             "attn_focus_end": 0.85,
-            "pag_enabled": true,
+            "pag_enabled": false,
             "pag_scale": 1.8,
             "pag_start": 0.35,
             "pag_end": 0.65,
@@ -1663,7 +1663,7 @@ const DIT_PRESET_DATA = {
             "attn_focus_scale": 1.06,
             "attn_focus_start": 0.35,
             "attn_focus_end": 0.85,
-            "pag_enabled": true,
+            "pag_enabled": false,
             "pag_scale": 0.95,
             "pag_start": 0.35,
             "pag_end": 0.65,
@@ -1728,7 +1728,7 @@ const DIT_PRESET_DATA = {
             "attn_focus_scale": 1.1,
             "attn_focus_start": 0.35,
             "attn_focus_end": 0.85,
-            "pag_enabled": true,
+            "pag_enabled": false,
             "pag_scale": 1.25,
             "pag_start": 0.35,
             "pag_end": 0.65,
@@ -1793,7 +1793,7 @@ const DIT_PRESET_DATA = {
             "attn_focus_scale": 1.14,
             "attn_focus_start": 0.35,
             "attn_focus_end": 0.85,
-            "pag_enabled": true,
+            "pag_enabled": false,
             "pag_scale": 1.55,
             "pag_start": 0.35,
             "pag_end": 0.65,
@@ -1858,7 +1858,7 @@ const DIT_PRESET_DATA = {
             "attn_focus_scale": 1.18,
             "attn_focus_start": 0.35,
             "attn_focus_end": 0.85,
-            "pag_enabled": true,
+            "pag_enabled": false,
             "pag_scale": 1.9,
             "pag_start": 0.35,
             "pag_end": 0.65,
@@ -1923,7 +1923,7 @@ const DIT_PRESET_DATA = {
             "attn_focus_scale": 1.06,
             "attn_focus_start": 0.35,
             "attn_focus_end": 0.85,
-            "pag_enabled": true,
+            "pag_enabled": false,
             "pag_scale": 1.0,
             "pag_start": 0.35,
             "pag_end": 0.65,
@@ -1988,7 +1988,7 @@ const DIT_PRESET_DATA = {
             "attn_focus_scale": 1.1,
             "attn_focus_start": 0.35,
             "attn_focus_end": 0.85,
-            "pag_enabled": true,
+            "pag_enabled": false,
             "pag_scale": 1.35,
             "pag_start": 0.35,
             "pag_end": 0.65,
@@ -2053,7 +2053,7 @@ const DIT_PRESET_DATA = {
             "attn_focus_scale": 1.14,
             "attn_focus_start": 0.35,
             "attn_focus_end": 0.85,
-            "pag_enabled": true,
+            "pag_enabled": false,
             "pag_scale": 1.7,
             "pag_start": 0.35,
             "pag_end": 0.65,
@@ -2118,7 +2118,7 @@ const DIT_PRESET_DATA = {
             "attn_focus_scale": 1.18,
             "attn_focus_start": 0.35,
             "attn_focus_end": 0.85,
-            "pag_enabled": true,
+            "pag_enabled": false,
             "pag_scale": 2.1,
             "pag_start": 0.35,
             "pag_end": 0.65,
@@ -2183,7 +2183,7 @@ const DIT_PRESET_DATA = {
             "attn_focus_scale": 1.12,
             "attn_focus_start": 0.35,
             "attn_focus_end": 0.85,
-            "pag_enabled": true,
+            "pag_enabled": false,
             "pag_scale": 1.4,
             "pag_start": 0.35,
             "pag_end": 0.65,
@@ -2203,1182 +2203,6 @@ const DIT_PRESET_DATA = {
             "guidance_mode": "Disabled",
             "rescale_cfg_multiplier": 0.74,
             "apg_eta": 0.18,
-            "smart_auto_balance": false,
-            "spectral_dc_scale": 0.55,
-            "spectral_mid_scale": 1.1,
-            "spectral_high_early": 0.72,
-            "spectral_high_late": 1.06,
-            "dit_freeu_enabled": false,
-            "dit_attn_boost": 1.07,
-            "dit_mlp_dampen": 0.85,
-            "dit_mlp_hf_boost": 1.05,
-            "dit_freeu_start": 0.35,
-            "dit_freeu_end": 0.62,
-            "split_brain_enabled": false,
-            "split_brain_tilt": 0.0,
-            "split_brain_start": 0.35,
-            "split_brain_end": 0.82
-        }
-    }
-};
-const ALL_PRESET_DATA = {
-    "Custom": {
-        "description": "Manual control mode \u2014 uses the exact slider values configured on the node.",
-        "values": null
-    },
-    "SDXL Base Default": {
-        "description": "Balanced everyday starting point for SDXL (Illustrious, NoobAI, Pony, Photoreal; EPS & V-Pred). Enables Detail Daemon (0.12) and tamed PAG (0.50) at safe post-silhouette values.",
-        "values": {
-            "target_architecture": "SDXL",
-            "detail_daemon_enabled": true,
-            "detail_amount": 0.12,
-            "dd_start": 0.35,
-            "dd_end": 0.78,
-            "dd_bias": 0.58,
-            "dd_exponent": 1.0,
-            "dd_start_offset": 0.0,
-            "dd_end_offset": 0.0,
-            "dd_fade": 0.1,
-            "dd_smooth": true,
-            "dd_cfg_scale_override": 0.0,
-            "hf_noise_enabled": true,
-            "hf_noise_amount": 0.05,
-            "hf_noise_seed_offset": 0,
-            "cads_enabled": false,
-            "cads_creativity": 0.12,
-            "cads_end": 0.25,
-            "weirdness_enabled": false,
-            "weirdness_amount": 0.0,
-            "weirdness_end": 0.22,
-            "attn_focus_enabled": false,
-            "attn_focus_scale": 1.1,
-            "attn_focus_start": 0.35,
-            "attn_focus_end": 0.85,
-            "pag_enabled": true,
-            "pag_scale": 0.5,
-            "pag_start": 0.35,
-            "pag_end": 0.6,
-            "sag_enabled": false,
-            "sag_scale": 0.0,
-            "sag_blur_sigma": 2.0,
-            "sag_start": 0.35,
-            "sag_end": 0.6,
-            "freeu_enabled": false,
-            "freeu_b1": 1.03,
-            "freeu_b2": 1.02,
-            "freeu_s1": 0.98,
-            "freeu_s2": 0.85,
-            "freeu_start": 0.35,
-            "freeu_end": 0.5,
-            "rescale_cfg_enabled": false,
-            "guidance_mode": "Disabled",
-            "rescale_cfg_multiplier": 0.0,
-            "apg_eta": 0.85,
-            "smart_auto_balance": false,
-            "spectral_dc_scale": 0.55,
-            "spectral_mid_scale": 1.1,
-            "spectral_high_early": 0.72,
-            "spectral_high_late": 1.06,
-            "dit_freeu_enabled": false,
-            "dit_attn_boost": 1.07,
-            "dit_mlp_dampen": 0.85,
-            "dit_mlp_hf_boost": 1.05,
-            "dit_freeu_start": 0.35,
-            "dit_freeu_end": 0.62,
-            "split_brain_enabled": false,
-            "split_brain_tilt": 0.0,
-            "split_brain_start": 0.35,
-            "split_brain_end": 0.82
-        }
-    },
-    "Anime - Low": {
-        "description": "Smooth, borderless/soft-lined anime and 2.5D shading. Zero HF micro-noise for silky gradients, tamed clarity PAG (0.40) starting post-silhouette (0.35), clean anatomy, and zero SAG overhead.",
-        "values": {
-            "target_architecture": "SDXL",
-            "detail_daemon_enabled": true,
-            "detail_amount": 0.1,
-            "dd_start": 0.35,
-            "dd_end": 0.75,
-            "dd_bias": 0.46,
-            "dd_exponent": 0.85,
-            "dd_start_offset": 0.0,
-            "dd_end_offset": 0.0,
-            "dd_fade": 0.1,
-            "dd_smooth": true,
-            "dd_cfg_scale_override": 0.0,
-            "hf_noise_enabled": false,
-            "hf_noise_amount": 0.0,
-            "hf_noise_seed_offset": 0,
-            "cads_enabled": false,
-            "cads_creativity": 0.12,
-            "cads_end": 0.25,
-            "weirdness_enabled": false,
-            "weirdness_amount": 0.0,
-            "weirdness_end": 0.22,
-            "attn_focus_enabled": false,
-            "attn_focus_scale": 1.06,
-            "attn_focus_start": 0.35,
-            "attn_focus_end": 0.85,
-            "pag_enabled": true,
-            "pag_scale": 0.4,
-            "pag_start": 0.35,
-            "pag_end": 0.6,
-            "sag_enabled": false,
-            "sag_scale": 0.0,
-            "sag_blur_sigma": 2.2,
-            "sag_start": 0.35,
-            "sag_end": 0.6,
-            "freeu_enabled": false,
-            "freeu_b1": 1.02,
-            "freeu_b2": 1.01,
-            "freeu_s1": 0.99,
-            "freeu_s2": 0.9,
-            "freeu_start": 0.35,
-            "freeu_end": 0.48,
-            "rescale_cfg_enabled": false,
-            "guidance_mode": "Disabled",
-            "rescale_cfg_multiplier": 0.68,
-            "apg_eta": 0.24,
-            "smart_auto_balance": false,
-            "spectral_dc_scale": 0.55,
-            "spectral_mid_scale": 1.1,
-            "spectral_high_early": 0.72,
-            "spectral_high_late": 1.06,
-            "dit_freeu_enabled": false,
-            "dit_attn_boost": 1.07,
-            "dit_mlp_dampen": 0.85,
-            "dit_mlp_hf_boost": 1.05,
-            "dit_freeu_start": 0.35,
-            "dit_freeu_end": 0.62,
-            "split_brain_enabled": false,
-            "split_brain_tilt": 0.0,
-            "split_brain_start": 0.35,
-            "split_brain_end": 0.82
-        }
-    },
-    "Anime - Medium": {
-        "description": "Balanced profile for smooth anime and 2.5D illustration. Combines zero-grain Detail Daemon (0.14) with post-silhouette PAG (0.50) to preserve clean anatomy and smooth background gradients.",
-        "values": {
-            "target_architecture": "SDXL",
-            "detail_daemon_enabled": true,
-            "detail_amount": 0.14,
-            "dd_start": 0.35,
-            "dd_end": 0.78,
-            "dd_bias": 0.48,
-            "dd_exponent": 0.85,
-            "dd_start_offset": 0.0,
-            "dd_end_offset": 0.0,
-            "dd_fade": 0.1,
-            "dd_smooth": true,
-            "dd_cfg_scale_override": 0.0,
-            "hf_noise_enabled": false,
-            "hf_noise_amount": 0.0,
-            "hf_noise_seed_offset": 0,
-            "cads_enabled": false,
-            "cads_creativity": 0.12,
-            "cads_end": 0.25,
-            "weirdness_enabled": false,
-            "weirdness_amount": 0.0,
-            "weirdness_end": 0.22,
-            "attn_focus_enabled": false,
-            "attn_focus_scale": 1.1,
-            "attn_focus_start": 0.35,
-            "attn_focus_end": 0.85,
-            "pag_enabled": true,
-            "pag_scale": 0.5,
-            "pag_start": 0.35,
-            "pag_end": 0.6,
-            "sag_enabled": false,
-            "sag_scale": 0.0,
-            "sag_blur_sigma": 2.2,
-            "sag_start": 0.35,
-            "sag_end": 0.6,
-            "freeu_enabled": false,
-            "freeu_b1": 1.03,
-            "freeu_b2": 1.02,
-            "freeu_s1": 0.98,
-            "freeu_s2": 0.85,
-            "freeu_start": 0.35,
-            "freeu_end": 0.5,
-            "rescale_cfg_enabled": false,
-            "guidance_mode": "Disabled",
-            "rescale_cfg_multiplier": 0.7,
-            "apg_eta": 0.22,
-            "smart_auto_balance": false,
-            "spectral_dc_scale": 0.55,
-            "spectral_mid_scale": 1.1,
-            "spectral_high_early": 0.72,
-            "spectral_high_late": 1.06,
-            "dit_freeu_enabled": false,
-            "dit_attn_boost": 1.07,
-            "dit_mlp_dampen": 0.85,
-            "dit_mlp_hf_boost": 1.05,
-            "dit_freeu_start": 0.35,
-            "dit_freeu_end": 0.62,
-            "split_brain_enabled": false,
-            "split_brain_tilt": 0.0,
-            "split_brain_start": 0.35,
-            "split_brain_end": 0.82
-        }
-    },
-    "Anime - High": {
-        "description": "High-detail volumetric anime profile. Enhances surface shading, specular highlights, and rim lighting (dd=0.19, pag=0.58) without adding grain.",
-        "values": {
-            "target_architecture": "SDXL",
-            "detail_daemon_enabled": true,
-            "detail_amount": 0.19,
-            "dd_start": 0.35,
-            "dd_end": 0.82,
-            "dd_bias": 0.64,
-            "dd_exponent": 1.05,
-            "dd_start_offset": 0.0,
-            "dd_end_offset": 0.0,
-            "dd_fade": 0.1,
-            "dd_smooth": true,
-            "dd_cfg_scale_override": 0.0,
-            "hf_noise_enabled": false,
-            "hf_noise_amount": 0.0,
-            "hf_noise_seed_offset": 0,
-            "cads_enabled": true,
-            "cads_creativity": 0.05,
-            "cads_end": 0.18,
-            "weirdness_enabled": false,
-            "weirdness_amount": 0.0,
-            "weirdness_end": 0.22,
-            "attn_focus_enabled": false,
-            "attn_focus_scale": 1.14,
-            "attn_focus_start": 0.35,
-            "attn_focus_end": 0.85,
-            "pag_enabled": true,
-            "pag_scale": 0.58,
-            "pag_start": 0.35,
-            "pag_end": 0.62,
-            "sag_enabled": false,
-            "sag_scale": 0.0,
-            "sag_blur_sigma": 2.2,
-            "sag_start": 0.35,
-            "sag_end": 0.6,
-            "freeu_enabled": false,
-            "freeu_b1": 1.02,
-            "freeu_b2": 1.01,
-            "freeu_s1": 0.99,
-            "freeu_s2": 0.88,
-            "freeu_start": 0.35,
-            "freeu_end": 0.48,
-            "rescale_cfg_enabled": false,
-            "guidance_mode": "Disabled",
-            "rescale_cfg_multiplier": 0.65,
-            "apg_eta": 0.2,
-            "smart_auto_balance": false,
-            "spectral_dc_scale": 0.55,
-            "spectral_mid_scale": 1.1,
-            "spectral_high_early": 0.72,
-            "spectral_high_late": 1.06,
-            "dit_freeu_enabled": false,
-            "dit_attn_boost": 1.07,
-            "dit_mlp_dampen": 0.85,
-            "dit_mlp_hf_boost": 1.05,
-            "dit_freeu_start": 0.35,
-            "dit_freeu_end": 0.62,
-            "split_brain_enabled": false,
-            "split_brain_tilt": 0.0,
-            "split_brain_start": 0.35,
-            "split_brain_end": 0.82
-        }
-    },
-    "Anime - Ultra": {
-        "description": "Maximum detail intensity for 2.5D anime. Combines late-biased Detail Daemon (0.24), PAG (0.68), and gentle CADS (0.08) for deep volumetric shading.",
-        "values": {
-            "target_architecture": "SDXL",
-            "detail_daemon_enabled": true,
-            "detail_amount": 0.24,
-            "dd_start": 0.35,
-            "dd_end": 0.84,
-            "dd_bias": 0.68,
-            "dd_exponent": 1.1,
-            "dd_start_offset": 0.0,
-            "dd_end_offset": 0.0,
-            "dd_fade": 0.1,
-            "dd_smooth": true,
-            "dd_cfg_scale_override": 0.0,
-            "hf_noise_enabled": false,
-            "hf_noise_amount": 0.0,
-            "hf_noise_seed_offset": 0,
-            "cads_enabled": true,
-            "cads_creativity": 0.08,
-            "cads_end": 0.2,
-            "weirdness_enabled": false,
-            "weirdness_amount": 0.0,
-            "weirdness_end": 0.22,
-            "attn_focus_enabled": false,
-            "attn_focus_scale": 1.18,
-            "attn_focus_start": 0.35,
-            "attn_focus_end": 0.85,
-            "pag_enabled": true,
-            "pag_scale": 0.68,
-            "pag_start": 0.35,
-            "pag_end": 0.64,
-            "sag_enabled": false,
-            "sag_scale": 0.0,
-            "sag_blur_sigma": 2.4,
-            "sag_start": 0.35,
-            "sag_end": 0.6,
-            "freeu_enabled": false,
-            "freeu_b1": 1.03,
-            "freeu_b2": 1.02,
-            "freeu_s1": 0.98,
-            "freeu_s2": 0.86,
-            "freeu_start": 0.35,
-            "freeu_end": 0.48,
-            "rescale_cfg_enabled": false,
-            "guidance_mode": "Disabled",
-            "rescale_cfg_multiplier": 0.65,
-            "apg_eta": 0.18,
-            "smart_auto_balance": false,
-            "spectral_dc_scale": 0.55,
-            "spectral_mid_scale": 1.1,
-            "spectral_high_early": 0.72,
-            "spectral_high_late": 1.06,
-            "dit_freeu_enabled": false,
-            "dit_attn_boost": 1.07,
-            "dit_mlp_dampen": 0.85,
-            "dit_mlp_hf_boost": 1.05,
-            "dit_freeu_start": 0.35,
-            "dit_freeu_end": 0.62,
-            "split_brain_enabled": false,
-            "split_brain_tilt": 0.0,
-            "split_brain_start": 0.35,
-            "split_brain_end": 0.82
-        }
-    },
-    "Realism - Low": {
-        "description": "Natural photorealistic micro-texture. Seeds residual-safe High-Frequency Fourier Micro-Noise (0.06) with late-biased Detail Daemon (0.12) and tamed PAG (0.40) for clean fur fibers, pores, and fabric weave.",
-        "values": {
-            "target_architecture": "SDXL",
-            "detail_daemon_enabled": true,
-            "detail_amount": 0.12,
-            "dd_start": 0.35,
-            "dd_end": 0.82,
-            "dd_bias": 0.66,
-            "dd_exponent": 1.05,
-            "dd_start_offset": 0.0,
-            "dd_end_offset": 0.0,
-            "dd_fade": 0.1,
-            "dd_smooth": true,
-            "dd_cfg_scale_override": 0.0,
-            "hf_noise_enabled": true,
-            "hf_noise_amount": 0.06,
-            "hf_noise_seed_offset": 0,
-            "cads_enabled": false,
-            "cads_creativity": 0.12,
-            "cads_end": 0.25,
-            "weirdness_enabled": false,
-            "weirdness_amount": 0.0,
-            "weirdness_end": 0.22,
-            "attn_focus_enabled": false,
-            "attn_focus_scale": 1.06,
-            "attn_focus_start": 0.35,
-            "attn_focus_end": 0.85,
-            "pag_enabled": true,
-            "pag_scale": 0.4,
-            "pag_start": 0.35,
-            "pag_end": 0.6,
-            "sag_enabled": false,
-            "sag_scale": 0.0,
-            "sag_blur_sigma": 2.0,
-            "sag_start": 0.35,
-            "sag_end": 0.6,
-            "freeu_enabled": false,
-            "freeu_b1": 1.02,
-            "freeu_b2": 1.01,
-            "freeu_s1": 0.99,
-            "freeu_s2": 0.9,
-            "freeu_start": 0.35,
-            "freeu_end": 0.48,
-            "rescale_cfg_enabled": false,
-            "guidance_mode": "Disabled",
-            "rescale_cfg_multiplier": 0.65,
-            "apg_eta": 0.14,
-            "smart_auto_balance": false,
-            "spectral_dc_scale": 0.55,
-            "spectral_mid_scale": 1.1,
-            "spectral_high_early": 0.72,
-            "spectral_high_late": 1.06,
-            "dit_freeu_enabled": false,
-            "dit_attn_boost": 1.07,
-            "dit_mlp_dampen": 0.85,
-            "dit_mlp_hf_boost": 1.05,
-            "dit_freeu_start": 0.35,
-            "dit_freeu_end": 0.62,
-            "split_brain_enabled": false,
-            "split_brain_tilt": 0.0,
-            "split_brain_start": 0.35,
-            "split_brain_end": 0.82
-        }
-    },
-    "Realism - Medium": {
-        "description": "Balanced photorealistic skin pores, individual fur strands, iris fibers, and fabric weave without background clutter. Pairs late-step Detail Daemon (0.18) with residual-safe HF Micro-Noise (0.10) and tamed highpass PAG (0.55).",
-        "values": {
-            "target_architecture": "SDXL",
-            "detail_daemon_enabled": true,
-            "detail_amount": 0.18,
-            "dd_start": 0.35,
-            "dd_end": 0.84,
-            "dd_bias": 0.68,
-            "dd_exponent": 1.1,
-            "dd_start_offset": 0.0,
-            "dd_end_offset": 0.0,
-            "dd_fade": 0.1,
-            "dd_smooth": true,
-            "dd_cfg_scale_override": 0.0,
-            "hf_noise_enabled": true,
-            "hf_noise_amount": 0.1,
-            "hf_noise_seed_offset": 0,
-            "cads_enabled": false,
-            "cads_creativity": 0.12,
-            "cads_end": 0.25,
-            "weirdness_enabled": false,
-            "weirdness_amount": 0.0,
-            "weirdness_end": 0.22,
-            "attn_focus_enabled": false,
-            "attn_focus_scale": 1.1,
-            "attn_focus_start": 0.35,
-            "attn_focus_end": 0.85,
-            "pag_enabled": true,
-            "pag_scale": 0.55,
-            "pag_start": 0.35,
-            "pag_end": 0.62,
-            "sag_enabled": false,
-            "sag_scale": 0.0,
-            "sag_blur_sigma": 2.0,
-            "sag_start": 0.35,
-            "sag_end": 0.6,
-            "freeu_enabled": true,
-            "freeu_b1": 1.02,
-            "freeu_b2": 1.02,
-            "freeu_s1": 0.98,
-            "freeu_s2": 0.88,
-            "freeu_start": 0.35,
-            "freeu_end": 0.5,
-            "rescale_cfg_enabled": false,
-            "guidance_mode": "Disabled",
-            "rescale_cfg_multiplier": 0.65,
-            "apg_eta": 0.12,
-            "smart_auto_balance": false,
-            "spectral_dc_scale": 0.55,
-            "spectral_mid_scale": 1.1,
-            "spectral_high_early": 0.72,
-            "spectral_high_late": 1.06,
-            "dit_freeu_enabled": false,
-            "dit_attn_boost": 1.07,
-            "dit_mlp_dampen": 0.85,
-            "dit_mlp_hf_boost": 1.05,
-            "dit_freeu_start": 0.35,
-            "dit_freeu_end": 0.62,
-            "split_brain_enabled": false,
-            "split_brain_tilt": 0.0,
-            "split_brain_start": 0.35,
-            "split_brain_end": 0.82
-        }
-    },
-    "Realism - High": {
-        "description": "High-resolution micro-texture extraction for portraits, fur, and materials. Combines late-step Detail Daemon (0.24), HF Micro-Noise (0.14), highpass PAG (0.70), and safe FreeU (s2=0.86).",
-        "values": {
-            "target_architecture": "SDXL",
-            "detail_daemon_enabled": true,
-            "detail_amount": 0.24,
-            "dd_start": 0.35,
-            "dd_end": 0.86,
-            "dd_bias": 0.7,
-            "dd_exponent": 1.15,
-            "dd_start_offset": 0.0,
-            "dd_end_offset": 0.0,
-            "dd_fade": 0.1,
-            "dd_smooth": true,
-            "dd_cfg_scale_override": 0.0,
-            "hf_noise_enabled": true,
-            "hf_noise_amount": 0.14,
-            "hf_noise_seed_offset": 0,
-            "cads_enabled": true,
-            "cads_creativity": 0.05,
-            "cads_end": 0.18,
-            "weirdness_enabled": false,
-            "weirdness_amount": 0.0,
-            "weirdness_end": 0.22,
-            "attn_focus_enabled": false,
-            "attn_focus_scale": 1.14,
-            "attn_focus_start": 0.35,
-            "attn_focus_end": 0.85,
-            "pag_enabled": true,
-            "pag_scale": 0.7,
-            "pag_start": 0.35,
-            "pag_end": 0.64,
-            "sag_enabled": false,
-            "sag_scale": 0.0,
-            "sag_blur_sigma": 1.6,
-            "sag_start": 0.35,
-            "sag_end": 0.6,
-            "freeu_enabled": true,
-            "freeu_b1": 1.03,
-            "freeu_b2": 1.03,
-            "freeu_s1": 0.97,
-            "freeu_s2": 0.86,
-            "freeu_start": 0.35,
-            "freeu_end": 0.5,
-            "rescale_cfg_enabled": false,
-            "guidance_mode": "Disabled",
-            "rescale_cfg_multiplier": 0.65,
-            "apg_eta": 0.1,
-            "smart_auto_balance": false,
-            "spectral_dc_scale": 0.55,
-            "spectral_mid_scale": 1.1,
-            "spectral_high_early": 0.72,
-            "spectral_high_late": 1.06,
-            "dit_freeu_enabled": false,
-            "dit_attn_boost": 1.07,
-            "dit_mlp_dampen": 0.85,
-            "dit_mlp_hf_boost": 1.05,
-            "dit_freeu_start": 0.35,
-            "dit_freeu_end": 0.62,
-            "split_brain_enabled": false,
-            "split_brain_tilt": 0.0,
-            "split_brain_start": 0.35,
-            "split_brain_end": 0.82
-        }
-    },
-    "Realism - Ultra": {
-        "description": "Maximum photorealistic surface density profile. Combines late-step Detail Daemon (0.30), HF Micro-Noise (0.18), highpass PAG (0.85), and FreeU (s2=0.84).",
-        "values": {
-            "target_architecture": "SDXL",
-            "detail_daemon_enabled": true,
-            "detail_amount": 0.3,
-            "dd_start": 0.35,
-            "dd_end": 0.88,
-            "dd_bias": 0.72,
-            "dd_exponent": 1.2,
-            "dd_start_offset": 0.0,
-            "dd_end_offset": 0.0,
-            "dd_fade": 0.1,
-            "dd_smooth": true,
-            "dd_cfg_scale_override": 0.0,
-            "hf_noise_enabled": true,
-            "hf_noise_amount": 0.18,
-            "hf_noise_seed_offset": 0,
-            "cads_enabled": true,
-            "cads_creativity": 0.08,
-            "cads_end": 0.2,
-            "weirdness_enabled": false,
-            "weirdness_amount": 0.0,
-            "weirdness_end": 0.22,
-            "attn_focus_enabled": false,
-            "attn_focus_scale": 1.18,
-            "attn_focus_start": 0.35,
-            "attn_focus_end": 0.85,
-            "pag_enabled": true,
-            "pag_scale": 0.85,
-            "pag_start": 0.35,
-            "pag_end": 0.65,
-            "sag_enabled": false,
-            "sag_scale": 0.0,
-            "sag_blur_sigma": 1.6,
-            "sag_start": 0.35,
-            "sag_end": 0.6,
-            "freeu_enabled": true,
-            "freeu_b1": 1.04,
-            "freeu_b2": 1.04,
-            "freeu_s1": 0.96,
-            "freeu_s2": 0.84,
-            "freeu_start": 0.35,
-            "freeu_end": 0.52,
-            "rescale_cfg_enabled": false,
-            "guidance_mode": "Disabled",
-            "rescale_cfg_multiplier": 0.68,
-            "apg_eta": 0.08,
-            "smart_auto_balance": false,
-            "spectral_dc_scale": 0.55,
-            "spectral_mid_scale": 1.1,
-            "spectral_high_early": 0.72,
-            "spectral_high_late": 1.06,
-            "dit_freeu_enabled": false,
-            "dit_attn_boost": 1.07,
-            "dit_mlp_dampen": 0.85,
-            "dit_mlp_hf_boost": 1.05,
-            "dit_freeu_start": 0.35,
-            "dit_freeu_end": 0.62,
-            "split_brain_enabled": false,
-            "split_brain_tilt": 0.0,
-            "split_brain_start": 0.35,
-            "split_brain_end": 0.82
-        }
-    },
-    "Hardline - Low": {
-        "description": "Crisp black ink outlines with smooth, grain-free cel/flat color fills. Starts post-silhouette (0.35) so props/poses stay locked while sharpening contours.",
-        "values": {
-            "target_architecture": "SDXL",
-            "detail_daemon_enabled": true,
-            "detail_amount": 0.12,
-            "dd_start": 0.35,
-            "dd_end": 0.8,
-            "dd_bias": 0.66,
-            "dd_exponent": 1.35,
-            "dd_start_offset": 0.0,
-            "dd_end_offset": 0.0,
-            "dd_fade": 0.1,
-            "dd_smooth": true,
-            "dd_cfg_scale_override": 0.0,
-            "hf_noise_enabled": false,
-            "hf_noise_amount": 0.0,
-            "hf_noise_seed_offset": 0,
-            "cads_enabled": false,
-            "cads_creativity": 0.12,
-            "cads_end": 0.25,
-            "weirdness_enabled": false,
-            "weirdness_amount": 0.0,
-            "weirdness_end": 0.22,
-            "attn_focus_enabled": false,
-            "attn_focus_scale": 1.06,
-            "attn_focus_start": 0.35,
-            "attn_focus_end": 0.85,
-            "pag_enabled": true,
-            "pag_scale": 0.45,
-            "pag_start": 0.35,
-            "pag_end": 0.6,
-            "sag_enabled": false,
-            "sag_scale": 0.0,
-            "sag_blur_sigma": 2.0,
-            "sag_start": 0.35,
-            "sag_end": 0.6,
-            "freeu_enabled": true,
-            "freeu_b1": 1.02,
-            "freeu_b2": 1.02,
-            "freeu_s1": 0.98,
-            "freeu_s2": 0.9,
-            "freeu_start": 0.35,
-            "freeu_end": 0.48,
-            "rescale_cfg_enabled": false,
-            "guidance_mode": "Disabled",
-            "rescale_cfg_multiplier": 0.65,
-            "apg_eta": 0.2,
-            "smart_auto_balance": false,
-            "spectral_dc_scale": 0.55,
-            "spectral_mid_scale": 1.1,
-            "spectral_high_early": 0.72,
-            "spectral_high_late": 1.06,
-            "dit_freeu_enabled": false,
-            "dit_attn_boost": 1.07,
-            "dit_mlp_dampen": 0.85,
-            "dit_mlp_hf_boost": 1.05,
-            "dit_freeu_start": 0.35,
-            "dit_freeu_end": 0.62,
-            "split_brain_enabled": false,
-            "split_brain_tilt": 0.0,
-            "split_brain_start": 0.35,
-            "split_brain_end": 0.82
-        }
-    },
-    "Hardline - Medium": {
-        "description": "Bold, sharp black outlines and solid cel-shaded color blocks. Combines prop-safe FreeU (s2=0.88), highpass PAG (0.60), and Detail Daemon (0.18) with zero grain.",
-        "values": {
-            "target_architecture": "SDXL",
-            "detail_daemon_enabled": true,
-            "detail_amount": 0.18,
-            "dd_start": 0.35,
-            "dd_end": 0.82,
-            "dd_bias": 0.68,
-            "dd_exponent": 1.4,
-            "dd_start_offset": 0.0,
-            "dd_end_offset": 0.0,
-            "dd_fade": 0.1,
-            "dd_smooth": true,
-            "dd_cfg_scale_override": 0.0,
-            "hf_noise_enabled": false,
-            "hf_noise_amount": 0.0,
-            "hf_noise_seed_offset": 0,
-            "cads_enabled": false,
-            "cads_creativity": 0.12,
-            "cads_end": 0.25,
-            "weirdness_enabled": false,
-            "weirdness_amount": 0.0,
-            "weirdness_end": 0.22,
-            "attn_focus_enabled": false,
-            "attn_focus_scale": 1.1,
-            "attn_focus_start": 0.35,
-            "attn_focus_end": 0.85,
-            "pag_enabled": true,
-            "pag_scale": 0.6,
-            "pag_start": 0.35,
-            "pag_end": 0.62,
-            "sag_enabled": false,
-            "sag_scale": 0.0,
-            "sag_blur_sigma": 2.0,
-            "sag_start": 0.35,
-            "sag_end": 0.6,
-            "freeu_enabled": true,
-            "freeu_b1": 1.03,
-            "freeu_b2": 1.03,
-            "freeu_s1": 0.97,
-            "freeu_s2": 0.88,
-            "freeu_start": 0.35,
-            "freeu_end": 0.5,
-            "rescale_cfg_enabled": false,
-            "guidance_mode": "Disabled",
-            "rescale_cfg_multiplier": 0.65,
-            "apg_eta": 0.18,
-            "smart_auto_balance": false,
-            "spectral_dc_scale": 0.55,
-            "spectral_mid_scale": 1.1,
-            "spectral_high_early": 0.72,
-            "spectral_high_late": 1.06,
-            "dit_freeu_enabled": false,
-            "dit_attn_boost": 1.07,
-            "dit_mlp_dampen": 0.85,
-            "dit_mlp_hf_boost": 1.05,
-            "dit_freeu_start": 0.35,
-            "dit_freeu_end": 0.62,
-            "split_brain_enabled": false,
-            "split_brain_tilt": 0.0,
-            "split_brain_start": 0.35,
-            "split_brain_end": 0.82
-        }
-    },
-    "Hardline - High": {
-        "description": "Heavy black ink contour lock and crisp cel shading without morphing props. Drives Detail Daemon (0.24, exp=1.45), highpass PAG (0.75), and safe FreeU (s2=0.86) with zero interior noise.",
-        "values": {
-            "target_architecture": "SDXL",
-            "detail_daemon_enabled": true,
-            "detail_amount": 0.24,
-            "dd_start": 0.35,
-            "dd_end": 0.84,
-            "dd_bias": 0.7,
-            "dd_exponent": 1.45,
-            "dd_start_offset": 0.0,
-            "dd_end_offset": 0.0,
-            "dd_fade": 0.1,
-            "dd_smooth": true,
-            "dd_cfg_scale_override": 0.0,
-            "hf_noise_enabled": false,
-            "hf_noise_amount": 0.0,
-            "hf_noise_seed_offset": 0,
-            "cads_enabled": false,
-            "cads_creativity": 0.12,
-            "cads_end": 0.25,
-            "weirdness_enabled": false,
-            "weirdness_amount": 0.0,
-            "weirdness_end": 0.22,
-            "attn_focus_enabled": false,
-            "attn_focus_scale": 1.14,
-            "attn_focus_start": 0.35,
-            "attn_focus_end": 0.85,
-            "pag_enabled": true,
-            "pag_scale": 0.75,
-            "pag_start": 0.35,
-            "pag_end": 0.64,
-            "sag_enabled": false,
-            "sag_scale": 0.0,
-            "sag_blur_sigma": 2.0,
-            "sag_start": 0.35,
-            "sag_end": 0.6,
-            "freeu_enabled": true,
-            "freeu_b1": 1.04,
-            "freeu_b2": 1.04,
-            "freeu_s1": 0.96,
-            "freeu_s2": 0.86,
-            "freeu_start": 0.35,
-            "freeu_end": 0.5,
-            "rescale_cfg_enabled": false,
-            "guidance_mode": "Disabled",
-            "rescale_cfg_multiplier": 0.65,
-            "apg_eta": 0.16,
-            "smart_auto_balance": false,
-            "spectral_dc_scale": 0.55,
-            "spectral_mid_scale": 1.1,
-            "spectral_high_early": 0.72,
-            "spectral_high_late": 1.06,
-            "dit_freeu_enabled": false,
-            "dit_attn_boost": 1.07,
-            "dit_mlp_dampen": 0.85,
-            "dit_mlp_hf_boost": 1.05,
-            "dit_freeu_start": 0.35,
-            "dit_freeu_end": 0.62,
-            "split_brain_enabled": false,
-            "split_brain_tilt": 0.0,
-            "split_brain_start": 0.35,
-            "split_brain_end": 0.82
-        }
-    },
-    "Hardline - Ultra": {
-        "description": "Maximum ink-line and bold contour preset. Applies Detail Daemon (0.30, exp=1.50), highpass PAG (0.90), and FreeU (s2=0.84) while keeping flat cel fills clean.",
-        "values": {
-            "target_architecture": "SDXL",
-            "detail_daemon_enabled": true,
-            "detail_amount": 0.3,
-            "dd_start": 0.35,
-            "dd_end": 0.86,
-            "dd_bias": 0.72,
-            "dd_exponent": 1.5,
-            "dd_start_offset": 0.0,
-            "dd_end_offset": 0.0,
-            "dd_fade": 0.1,
-            "dd_smooth": true,
-            "dd_cfg_scale_override": 0.0,
-            "hf_noise_enabled": false,
-            "hf_noise_amount": 0.0,
-            "hf_noise_seed_offset": 0,
-            "cads_enabled": false,
-            "cads_creativity": 0.12,
-            "cads_end": 0.25,
-            "weirdness_enabled": false,
-            "weirdness_amount": 0.0,
-            "weirdness_end": 0.22,
-            "attn_focus_enabled": false,
-            "attn_focus_scale": 1.18,
-            "attn_focus_start": 0.35,
-            "attn_focus_end": 0.85,
-            "pag_enabled": true,
-            "pag_scale": 0.9,
-            "pag_start": 0.35,
-            "pag_end": 0.65,
-            "sag_enabled": false,
-            "sag_scale": 0.0,
-            "sag_blur_sigma": 2.0,
-            "sag_start": 0.35,
-            "sag_end": 0.6,
-            "freeu_enabled": true,
-            "freeu_b1": 1.05,
-            "freeu_b2": 1.05,
-            "freeu_s1": 0.95,
-            "freeu_s2": 0.84,
-            "freeu_start": 0.35,
-            "freeu_end": 0.52,
-            "rescale_cfg_enabled": false,
-            "guidance_mode": "Disabled",
-            "rescale_cfg_multiplier": 0.68,
-            "apg_eta": 0.15,
-            "smart_auto_balance": false,
-            "spectral_dc_scale": 0.55,
-            "spectral_mid_scale": 1.1,
-            "spectral_high_early": 0.72,
-            "spectral_high_late": 1.06,
-            "dit_freeu_enabled": false,
-            "dit_attn_boost": 1.07,
-            "dit_mlp_dampen": 0.85,
-            "dit_mlp_hf_boost": 1.05,
-            "dit_freeu_start": 0.35,
-            "dit_freeu_end": 0.62,
-            "split_brain_enabled": false,
-            "split_brain_tilt": 0.0,
-            "split_brain_start": 0.35,
-            "split_brain_end": 0.82
-        }
-    },
-    "Backgrounds": {
-        "description": "Dedicated preset for dense architecture, foliage, cityscapes, and environmental scenery. Combines highpass PAG (0.65) + CADS (0.12) + safe FreeU V2 with Detail Daemon (0.22) and zero SAG overhead.",
-        "values": {
-            "target_architecture": "SDXL",
-            "detail_daemon_enabled": true,
-            "detail_amount": 0.22,
-            "dd_start": 0.35,
-            "dd_end": 0.84,
-            "dd_bias": 0.58,
-            "dd_exponent": 1.0,
-            "dd_start_offset": 0.0,
-            "dd_end_offset": 0.0,
-            "dd_fade": 0.1,
-            "dd_smooth": true,
-            "dd_cfg_scale_override": 0.0,
-            "hf_noise_enabled": true,
-            "hf_noise_amount": 0.08,
-            "hf_noise_seed_offset": 0,
-            "cads_enabled": true,
-            "cads_creativity": 0.12,
-            "cads_end": 0.22,
-            "weirdness_enabled": false,
-            "weirdness_amount": 0.0,
-            "weirdness_end": 0.22,
-            "attn_focus_enabled": false,
-            "attn_focus_scale": 1.12,
-            "attn_focus_start": 0.35,
-            "attn_focus_end": 0.85,
-            "pag_enabled": true,
-            "pag_scale": 0.65,
-            "pag_start": 0.35,
-            "pag_end": 0.62,
-            "sag_enabled": false,
-            "sag_scale": 0.0,
-            "sag_blur_sigma": 2.2,
-            "sag_start": 0.35,
-            "sag_end": 0.6,
-            "freeu_enabled": true,
-            "freeu_b1": 1.03,
-            "freeu_b2": 1.03,
-            "freeu_s1": 0.97,
-            "freeu_s2": 0.85,
-            "freeu_start": 0.35,
-            "freeu_end": 0.5,
-            "rescale_cfg_enabled": false,
-            "guidance_mode": "Disabled",
-            "rescale_cfg_multiplier": 0.65,
-            "apg_eta": 0.18,
-            "smart_auto_balance": false,
-            "spectral_dc_scale": 0.55,
-            "spectral_mid_scale": 1.1,
-            "spectral_high_early": 0.72,
-            "spectral_high_late": 1.06,
-            "dit_freeu_enabled": false,
-            "dit_attn_boost": 1.07,
-            "dit_mlp_dampen": 0.85,
-            "dit_mlp_hf_boost": 1.05,
-            "dit_freeu_start": 0.35,
-            "dit_freeu_end": 0.62,
-            "split_brain_enabled": false,
-            "split_brain_tilt": 0.0,
-            "split_brain_start": 0.35,
-            "split_brain_end": 0.82
-        }
-    },
-    "Anima Base Default": {
-        "description": "Clean starting profile for Anima (~2B Cosmos DiT). Configures Flow-Matching Detail Daemon (0.20), PAG (1.0), and APG guidance.",
-        "values": {
-            "target_architecture": "Anima",
-            "detail_daemon_enabled": true,
-            "detail_amount": 0.2,
-            "dd_start": 0.35,
-            "dd_end": 0.85,
-            "dd_bias": 0.56,
-            "dd_exponent": 1.0,
-            "dd_start_offset": 0.0,
-            "dd_end_offset": 0.0,
-            "dd_fade": 0.1,
-            "dd_smooth": true,
-            "dd_cfg_scale_override": 0.0,
-            "hf_noise_enabled": true,
-            "hf_noise_amount": 0.05,
-            "hf_noise_seed_offset": 0,
-            "cads_enabled": false,
-            "cads_creativity": 0.12,
-            "cads_end": 0.25,
-            "weirdness_enabled": false,
-            "weirdness_amount": 0.0,
-            "weirdness_end": 0.22,
-            "attn_focus_enabled": false,
-            "attn_focus_scale": 1.1,
-            "attn_focus_start": 0.35,
-            "attn_focus_end": 0.85,
-            "pag_enabled": true,
-            "pag_scale": 1.0,
-            "pag_start": 0.35,
-            "pag_end": 0.65,
-            "sag_enabled": false,
-            "sag_scale": 0.0,
-            "sag_blur_sigma": 2.0,
-            "sag_start": 0.35,
-            "sag_end": 0.6,
-            "freeu_enabled": false,
-            "freeu_b1": 1.03,
-            "freeu_b2": 1.02,
-            "freeu_s1": 0.98,
-            "freeu_s2": 0.85,
-            "freeu_start": 0.35,
-            "freeu_end": 0.5,
-            "rescale_cfg_enabled": false,
-            "guidance_mode": "Disabled",
-            "rescale_cfg_multiplier": 0.0,
-            "apg_eta": 0.85,
-            "smart_auto_balance": false,
-            "spectral_dc_scale": 0.55,
-            "spectral_mid_scale": 1.1,
-            "spectral_high_early": 0.72,
-            "spectral_high_late": 1.06,
-            "dit_freeu_enabled": false,
-            "dit_attn_boost": 1.07,
-            "dit_mlp_dampen": 0.85,
-            "dit_mlp_hf_boost": 1.05,
-            "dit_freeu_start": 0.35,
-            "dit_freeu_end": 0.62,
-            "split_brain_enabled": false,
-            "split_brain_tilt": 0.0,
-            "split_brain_start": 0.35,
-            "split_brain_end": 0.82
-        }
-    },
-    "Krea 2 RAW Base Default": {
-        "description": "Clean starting profile for Krea 2 RAW (12B MMDiT). Configures Flow-Matching Detail Daemon (0.24), HF Micro-Noise (0.06), and PAG (1.10) with native contrast.",
-        "values": {
-            "target_architecture": "Krea 2 RAW",
-            "detail_daemon_enabled": true,
-            "detail_amount": 0.24,
-            "dd_start": 0.35,
-            "dd_end": 0.85,
-            "dd_bias": 0.58,
-            "dd_exponent": 1.0,
-            "dd_start_offset": 0.0,
-            "dd_end_offset": 0.0,
-            "dd_fade": 0.1,
-            "dd_smooth": true,
-            "dd_cfg_scale_override": 0.0,
-            "hf_noise_enabled": true,
-            "hf_noise_amount": 0.06,
-            "hf_noise_seed_offset": 0,
-            "cads_enabled": false,
-            "cads_creativity": 0.12,
-            "cads_end": 0.25,
-            "weirdness_enabled": false,
-            "weirdness_amount": 0.0,
-            "weirdness_end": 0.22,
-            "attn_focus_enabled": false,
-            "attn_focus_scale": 1.1,
-            "attn_focus_start": 0.35,
-            "attn_focus_end": 0.85,
-            "pag_enabled": true,
-            "pag_scale": 1.1,
-            "pag_start": 0.35,
-            "pag_end": 0.65,
-            "sag_enabled": false,
-            "sag_scale": 0.0,
-            "sag_blur_sigma": 2.0,
-            "sag_start": 0.35,
-            "sag_end": 0.6,
-            "freeu_enabled": false,
-            "freeu_b1": 1.03,
-            "freeu_b2": 1.02,
-            "freeu_s1": 0.98,
-            "freeu_s2": 0.85,
-            "freeu_start": 0.35,
-            "freeu_end": 0.5,
-            "rescale_cfg_enabled": false,
-            "guidance_mode": "Disabled",
-            "rescale_cfg_multiplier": 0.0,
-            "apg_eta": 0.85,
-            "smart_auto_balance": false,
-            "spectral_dc_scale": 0.55,
-            "spectral_mid_scale": 1.1,
-            "spectral_high_early": 0.72,
-            "spectral_high_late": 1.06,
-            "dit_freeu_enabled": false,
-            "dit_attn_boost": 1.07,
-            "dit_mlp_dampen": 0.85,
-            "dit_mlp_hf_boost": 1.05,
-            "dit_freeu_start": 0.35,
-            "dit_freeu_end": 0.62,
-            "split_brain_enabled": false,
-            "split_brain_tilt": 0.0,
-            "split_brain_start": 0.35,
-            "split_brain_end": 0.82
-        }
-    },
-    "Krea 2 Turbo Base Default": {
-        "description": "Clean starting profile for 8-step distilled Krea 2 Turbo. Disables multi-pass guidance (PAG, CADS, Rescale CFG) and uses gentle Detail Daemon (0.10).",
-        "values": {
-            "target_architecture": "Krea 2 Turbo",
-            "detail_daemon_enabled": true,
-            "detail_amount": 0.1,
-            "dd_start": 0.35,
-            "dd_end": 0.75,
-            "dd_bias": 0.55,
-            "dd_exponent": 1.2,
-            "dd_start_offset": 0.0,
-            "dd_end_offset": 0.0,
-            "dd_fade": 0.15,
-            "dd_smooth": true,
-            "dd_cfg_scale_override": 0.0,
-            "hf_noise_enabled": true,
-            "hf_noise_amount": 0.04,
-            "hf_noise_seed_offset": 0,
-            "cads_enabled": false,
-            "cads_creativity": 0.12,
-            "cads_end": 0.25,
-            "weirdness_enabled": false,
-            "weirdness_amount": 0.0,
-            "weirdness_end": 0.22,
-            "attn_focus_enabled": false,
-            "attn_focus_scale": 1.04,
-            "attn_focus_start": 0.35,
-            "attn_focus_end": 0.85,
-            "pag_enabled": false,
-            "pag_scale": 0.5,
-            "pag_start": 0.35,
-            "pag_end": 0.6,
-            "sag_enabled": false,
-            "sag_scale": 0.0,
-            "sag_blur_sigma": 2.0,
-            "sag_start": 0.35,
-            "sag_end": 0.6,
-            "freeu_enabled": false,
-            "freeu_b1": 1.03,
-            "freeu_b2": 1.02,
-            "freeu_s1": 0.98,
-            "freeu_s2": 0.85,
-            "freeu_start": 0.35,
-            "freeu_end": 0.5,
-            "rescale_cfg_enabled": false,
-            "guidance_mode": "Disabled",
-            "rescale_cfg_multiplier": 0.0,
-            "apg_eta": 0.85,
-            "smart_auto_balance": false,
-            "spectral_dc_scale": 0.55,
-            "spectral_mid_scale": 1.1,
-            "spectral_high_early": 0.72,
-            "spectral_high_late": 1.06,
-            "dit_freeu_enabled": false,
-            "dit_attn_boost": 1.07,
-            "dit_mlp_dampen": 0.85,
-            "dit_mlp_hf_boost": 1.05,
-            "dit_freeu_start": 0.35,
-            "dit_freeu_end": 0.62,
-            "split_brain_enabled": false,
-            "split_brain_tilt": 0.0,
-            "split_brain_start": 0.35,
-            "split_brain_end": 0.82
-        }
-    },
-    "Ideogram 4 Base Default": {
-        "description": "Clean starting profile for Ideogram 4 FP8 (`ideogram-ai/ideogram-4-fp8`). Delays Detail Daemon until step 28% (dd_start=0.28) to keep typography and layout crisp.",
-        "values": {
-            "target_architecture": "Ideogram 4 FP8",
-            "detail_daemon_enabled": true,
-            "detail_amount": 0.2,
-            "dd_start": 0.35,
-            "dd_end": 0.86,
-            "dd_bias": 0.65,
-            "dd_exponent": 1.05,
-            "dd_start_offset": 0.0,
-            "dd_end_offset": 0.0,
-            "dd_fade": 0.12,
-            "dd_smooth": true,
-            "dd_cfg_scale_override": 0.0,
-            "hf_noise_enabled": true,
-            "hf_noise_amount": 0.05,
-            "hf_noise_seed_offset": 0,
-            "cads_enabled": false,
-            "cads_creativity": 0.12,
-            "cads_end": 0.25,
-            "weirdness_enabled": false,
-            "weirdness_amount": 0.0,
-            "weirdness_end": 0.22,
-            "attn_focus_enabled": false,
-            "attn_focus_scale": 1.1,
-            "attn_focus_start": 0.35,
-            "attn_focus_end": 0.85,
-            "pag_enabled": true,
-            "pag_scale": 1.0,
-            "pag_start": 0.35,
-            "pag_end": 0.65,
-            "sag_enabled": false,
-            "sag_scale": 0.0,
-            "sag_blur_sigma": 2.0,
-            "sag_start": 0.35,
-            "sag_end": 0.6,
-            "freeu_enabled": false,
-            "freeu_b1": 1.03,
-            "freeu_b2": 1.02,
-            "freeu_s1": 0.98,
-            "freeu_s2": 0.85,
-            "freeu_start": 0.35,
-            "freeu_end": 0.5,
-            "rescale_cfg_enabled": false,
-            "guidance_mode": "Disabled",
-            "rescale_cfg_multiplier": 0.0,
-            "apg_eta": 0.85,
             "smart_auto_balance": false,
             "spectral_dc_scale": 0.55,
             "spectral_mid_scale": 1.1,
@@ -3756,10 +2580,15 @@ function getPresetCatalogForNode(node) {
     if (archVal.includes("Anima") || archVal.includes("Krea") || archVal.includes("Ideogram")) {
         return DIT_PRESET_DATA;
     }
-    return ALL_PRESET_DATA;
+    return SDXL_PRESET_DATA;
 }
 
-function applyArchitectureWidgetLocks(node, arch) {
+function lookupPresetEntry(node, presetName) {
+    const catalog = getPresetCatalogForNode(node);
+    return catalog[presetName] || SDXL_PRESET_DATA[presetName] || DIT_PRESET_DATA[presetName] || null;
+}
+
+function applyArchitectureWidgetLocks(node, arch, mutateBooleans = true) {
     if (!node.widgets) return;
     const disabledList = DISABLED_BY_ARCH[arch] || [];
     const disabledSet = new Set(disabledList);
@@ -3772,8 +2601,8 @@ function applyArchitectureWidgetLocks(node, arch) {
         const shouldDisable = disabledSet.has(w.name);
         w.disabled = shouldDisable;
         if (shouldDisable) {
-            w.label = "[Locked for " + arch.split(" ")[0] + "] " + w._origLabel;
-            if (typeof w.value === "boolean") {
+            w.label = "[Locked for " + String(arch || "").split(" ")[0] + "] " + w._origLabel;
+            if (mutateBooleans && typeof w.value === "boolean") {
                 w.value = false;
             }
         } else {
@@ -3782,397 +2611,52 @@ function applyArchitectureWidgetLocks(node, arch) {
     }
 }
 
-function applyUpscaleReductionJS(p, modeStr) {
-    const out = Object.assign({}, p);
-    const mode = String(modeStr || "None").trim();
-    if (mode.startsWith("None") || mode.startsWith("Off")) {
-        return out;
+const GUIDE_LINES = [
+    ["ULTIMATE REFINER — PARAMETER & WORKFLOW REFERENCE", "#38bdf8", true],
+    ["• Style Tiers (Low / Medium / High / Ultra): Progressively scales Detail Daemon,", "#cbd5e1", false],
+    ["  PAG, FreeU V2, and High-Frequency Micro-Noise for Anime, Realism & Hardline.", "#94a3b8", false],
+    ["• Highres / BBox Reduction (None / Medium / High / Full Bypass): Controls partial-denoise", "#34d399", false],
+    ["  passes (Hires Fix / Detailers) while keeping base passes (denoise = 1.0) identical.", "#94a3b8", false],
+    ["• None: Full schedule (recommended for Base Pass generation).", "#cbd5e1", false],
+    ["• Medium / High Reduction: Tightens windows (0.28–0.82 / 0.38–0.78) for upscales.", "#fbbf24", false],
+    ["• Full Bypass: 100% passthrough — completely bypasses all steering hooks (partial & base).", "#f472b6", false],
+    ["• SDXL (EPS & V-Pred): Compatible with Illustrious, NoobAI, Pony & Photoreal.", "#a855f7", false],
+    ["• DiT Mode: Supports Anima, Krea 2 RAW/Turbo, Ideogram 4 FP8, Qwen & MOSS-Image.", "#94a3b8", false]
+];
+
+function createGuideDrawerElement() {
+    const box = document.createElement("div");
+    box.style.cssText = [
+        "display:none",
+        "box-sizing:border-box",
+        "width:100%",
+        "padding:8px 10px",
+        "background:#090c12",
+        "border:1px solid #263044",
+        "border-radius:6px",
+        "font:10.5px/1.48 system-ui,-apple-system,sans-serif",
+        "overflow:hidden",
+        "user-select:text"
+    ].join(";");
+
+    for (const [txt, col, isBold] of GUIDE_LINES) {
+        const row = document.createElement("div");
+        row.textContent = txt;
+        row.style.color = col;
+        if (isBold) {
+            row.style.fontWeight = "700";
+            row.style.marginBottom = "3px";
+        }
+        box.appendChild(row);
     }
-    if (mode.startsWith("Medium")) {
-        out.detail_amount = out.detail_amount * 0.80;
-        out.dd_start = Math.max(out.dd_start, 0.28);
-        out.dd_end = Math.min(out.dd_end, 0.82);
-        out.dd_fade = Math.max(out.dd_fade, 0.16);
-        out.hf_noise_amount = out.hf_noise_amount * 0.80;
-        out.pag_scale = out.pag_scale * 0.82;
-        out.pag_start = Math.max(out.pag_start, 0.22);
-        out.pag_end = Math.min(out.pag_end, 0.78);
-        out.sag_scale = out.sag_scale * 0.75;
-        out.sag_start = Math.max(out.sag_start, 0.22);
-        out.sag_end = Math.min(out.sag_end, 0.68);
-        out.freeu_b1 = 1.0 + (out.freeu_b1 - 1.0) * 0.75;
-        out.freeu_b2 = 1.0 + (out.freeu_b2 - 1.0) * 0.75;
-        out.freeu_s1 = 1.0 - (1.0 - out.freeu_s1) * 0.70;
-        out.freeu_s2 = 1.0 - (1.0 - out.freeu_s2) * 0.70;
-        out.freeu_start = Math.max(out.freeu_start, 0.08);
-        out.freeu_end = Math.min(out.freeu_end, 0.36);
-        out.cads_creativity = out.cads_creativity * 0.50;
-        out.cads_end = Math.min(out.cads_end, 0.18);
-    } else if (mode.startsWith("High")) {
-        out.detail_amount = out.detail_amount * 0.60;
-        out.dd_start = Math.max(out.dd_start, 0.38);
-        out.dd_end = Math.min(out.dd_end, 0.78);
-        out.dd_fade = Math.max(out.dd_fade, 0.22);
-        out.hf_noise_amount = out.hf_noise_amount * 0.60;
-        out.pag_scale = out.pag_scale * 0.65;
-        out.pag_start = Math.max(out.pag_start, 0.34);
-        out.pag_end = Math.min(out.pag_end, 0.74);
-        out.sag_scale = out.sag_scale * 0.50;
-        out.sag_start = Math.max(out.sag_start, 0.34);
-        out.sag_end = Math.min(out.sag_end, 0.62);
-        out.freeu_b1 = 1.0 + (out.freeu_b1 - 1.0) * 0.50;
-        out.freeu_b2 = 1.0 + (out.freeu_b2 - 1.0) * 0.50;
-        out.freeu_s1 = 1.0 - (1.0 - out.freeu_s1) * 0.45;
-        out.freeu_s2 = Math.max(0.65, 1.0 - (1.0 - out.freeu_s2) * 0.45);
-        out.freeu_start = Math.max(out.freeu_start, 0.12);
-        out.freeu_end = Math.min(out.freeu_end, 0.26);
-        out.cads_enabled = false;
-        out.cads_creativity = 0.0;
-    } else if (mode.startsWith("Full")) {
-        const sign = out.detail_amount < 0 ? -1.0 : 1.0;
-        out.detail_amount = sign * Math.min(0.22, Math.abs(out.detail_amount) * 0.40);
-        out.dd_start = Math.max(out.dd_start, 0.46);
-        out.dd_end = Math.min(out.dd_end, 0.74);
-        out.dd_fade = Math.max(out.dd_fade, 0.28);
-        out.hf_noise_amount = out.hf_noise_amount * 0.45;
-        out.pag_scale = Math.min(1.0, out.pag_scale * 0.45);
-        out.pag_start = Math.max(out.pag_start, 0.44);
-        out.pag_end = Math.min(out.pag_end, 0.70);
-        out.sag_enabled = false;
-        out.sag_scale = 0.0;
-        out.freeu_b1 = 1.0 + (out.freeu_b1 - 1.0) * 0.25;
-        out.freeu_b2 = 1.0 + (out.freeu_b2 - 1.0) * 0.25;
-        out.freeu_s1 = 1.0 - (1.0 - out.freeu_s1) * 0.20;
-        out.freeu_s2 = Math.max(0.85, 1.0 - (1.0 - out.freeu_s2) * 0.20);
-        out.freeu_start = Math.max(out.freeu_start, 0.14);
-        out.freeu_end = Math.min(out.freeu_end, 0.20);
-        out.cads_enabled = false;
-        out.cads_creativity = 0.0;
-    }
-    return out;
+    return box;
 }
 
-function evaluateDetailDaemonAtT(t, start, end, bias, amount, exponent, startOffset, endOffset, fade, smooth) {
-    const s = Math.max(0.0, Math.min(1.0, start));
-    const e = Math.max(s, Math.min(1.0, end));
-    if (e <= s + 1e-6 || Math.abs(amount) < 1e-7 || t < s || t > e) {
-        return 0.0;
-    }
-    const u = Math.max(0.0, Math.min(1.0, (t - s) / (e - s)));
-    const b = Math.max(0.01, Math.min(0.99, bias));
-    const expVal = Math.max(0.05, exponent);
-
-    let curve = u <= b ? Math.pow(u / b, expVal) : Math.pow((1.0 - u) / (1.0 - b), expVal);
-    if (smooth) {
-        curve = 0.5 * (1.0 - Math.cos(Math.PI * curve));
-    }
-    const offsetBase = startOffset + (endOffset - startOffset) * u;
-    let val = curve * amount + offsetBase;
-
-    const fadeClamped = Math.max(0.0, Math.min(0.95, fade));
-    if (fadeClamped > 1e-5) {
-        const edgeDist = Math.min(u, 1.0 - u) * 2.0;
-        if (edgeDist < fadeClamped) {
-            let taper = edgeDist / fadeClamped;
-            if (smooth) {
-                taper = 0.5 * (1.0 - Math.cos(Math.PI * taper));
-            }
-            val *= taper;
-        }
-    }
-    return Math.max(-0.95, Math.min(0.95, val));
-}
-
-function getWidgetValue(node, name, fallback) {
-    const w = node.widgets?.find((w) => w.name === name);
-    return w !== undefined && w.value !== undefined ? w.value : fallback;
-}
-
-function resolveNodeParametersJS(node) {
-    const typeName = node?.comfyClass || node?.type || "SDXLMegaEnhancerAdvanced";
-    const isDiTNode = typeName.startsWith("DiT");
-    const isSimpleNode = typeName.endsWith("Simple");
-
-    const catalog = getPresetCatalogForNode(node);
-    const presetName = String(getWidgetValue(node, "preset", isDiTNode ? "Anima Base Default" : "SDXL Base Default"));
-    const reductionMode = String(getWidgetValue(node, "highres_bbox_reduction", "None"));
-    const steps = Math.max(4, Math.min(120, Number(getWidgetValue(node, "preview_steps", 28))));
-
-    const defaultArch = isDiTNode ? "Anima" : "SDXL";
-    const archWidgetVal = String(getWidgetValue(node, "target_architecture", defaultArch));
-
-    let baseParams = {
-        target_architecture: archWidgetVal,
-        detail_daemon_enabled: true,
-        detail_amount: 0.14,
-        dd_start: 0.20,
-        dd_end: 0.80,
-        dd_bias: 0.58,
-        dd_exponent: 1.0,
-        dd_start_offset: 0.0,
-        dd_end_offset: 0.0,
-        dd_fade: 0.10,
-        dd_smooth: true,
-        hf_noise_enabled: true,
-        hf_noise_amount: 0.05,
-        cads_enabled: false,
-        cads_creativity: 0.12,
-        cads_end: 0.25,
-        pag_enabled: true,
-        pag_scale: 1.20,
-        pag_start: 0.10,
-        pag_end: 0.75,
-        sag_enabled: false,
-        sag_scale: 0.45,
-        sag_start: 0.10,
-        sag_end: 0.70,
-        freeu_enabled: !isDiTNode,
-        freeu_b1: 1.06,
-        freeu_b2: 1.12,
-        freeu_s1: 0.92,
-        freeu_s2: 0.30,
-        freeu_start: 0.0,
-        freeu_end: 0.45,
-        dit_freeu_enabled: false,
-        dit_attn_boost: 1.07,
-        dit_mlp_dampen: 0.85,
-        dit_mlp_hf_boost: 1.05,
-        dit_freeu_start: 0.35,
-        dit_freeu_end: 0.62,
-        split_brain_enabled: false,
-        split_brain_tilt: 0.0,
-        split_brain_start: 0.35,
-        split_brain_end: 0.82,
-        rescale_cfg_enabled: true,
-        guidance_mode: "APG + Rescale Hybrid",
-        rescale_cfg_multiplier: 0.72,
-        apg_eta: 0.20,
-        smart_auto_balance: true
-    };
-
-    const presetEntry = catalog[presetName] || ALL_PRESET_DATA[presetName];
-    if (isSimpleNode && presetEntry && presetEntry.values) {
-        Object.assign(baseParams, presetEntry.values);
-        if (!presetName.includes("Base Default")) {
-            baseParams.target_architecture = archWidgetVal;
-        }
-        const cadsMode = String(getWidgetValue(node, "cads_mode", "Preset Default"));
-        if (cadsMode.startsWith("Off")) {
-            baseParams.cads_enabled = false;
-            baseParams.cads_creativity = 0.0;
-        } else if (cadsMode.startsWith("Subtle")) {
-            baseParams.cads_enabled = true;
-            baseParams.cads_creativity = 0.10;
-            baseParams.cads_end = 0.22;
-        } else if (cadsMode.startsWith("Medium")) {
-            baseParams.cads_enabled = true;
-            baseParams.cads_creativity = 0.16;
-            baseParams.cads_end = 0.25;
-        } else if (cadsMode.startsWith("High")) {
-            baseParams.cads_enabled = true;
-            baseParams.cads_creativity = 0.24;
-            baseParams.cads_end = 0.28;
-        }
-        const ditFuMode = String(getWidgetValue(node, "dit_freeu_mode", "Preset Default (Off)"));
-        if (ditFuMode.startsWith("Off")) {
-            baseParams.dit_freeu_enabled = false;
-        } else if (!ditFuMode.startsWith("Preset")) {
-            baseParams.dit_freeu_enabled = true;
-        }
-        const sbMode = String(getWidgetValue(node, "split_brain_mode", "Preset Default (Off)"));
-        if (sbMode.startsWith("Off")) {
-            baseParams.split_brain_enabled = false;
-        } else if (!sbMode.startsWith("Preset")) {
-            baseParams.split_brain_enabled = true;
-        }
-        const rcfgMode = String(getWidgetValue(node, "rescale_cfg_mode", "Preset Default"));
-        if (rcfgMode.startsWith("Spectral 3-Band")) {
-            baseParams.rescale_cfg_enabled = true;
-            baseParams.guidance_mode = rcfgMode.includes("Strong") ? "Spectral 3-Band + APG Hybrid" : "Spectral 3-Band CFG";
-            baseParams.rescale_cfg_multiplier = 1.0;
-        }
-    } else {
-        for (const k of Object.keys(baseParams)) {
-            baseParams[k] = getWidgetValue(node, k, baseParams[k]);
-        }
-        if (presetName !== "Custom" && presetEntry && presetEntry.values) {
-            Object.assign(baseParams, presetEntry.values);
-            if (!presetName.includes("Base Default") && archWidgetVal !== "Auto-Detect") {
-                baseParams.target_architecture = archWidgetVal;
-            }
-        }
-    }
-
-    if (baseParams.target_architecture.includes("Ideogram") && presetName !== "Custom") {
-        const minStart = presetName.includes("Ultra") ? 0.24 : 0.28;
-        baseParams.dd_start = Math.max(baseParams.dd_start, minStart);
-    } else if (baseParams.target_architecture.includes("Turbo")) {
-        if (presetName !== "Custom" && !presetName.includes("Base Default")) {
-            baseParams.detail_amount = Math.min(0.18, baseParams.detail_amount * 0.45);
-        }
-        baseParams.pag_enabled = false;
-        baseParams.cads_enabled = false;
-        baseParams.rescale_cfg_enabled = false;
-        baseParams.smart_auto_balance = false;
-    }
-
-    const effective = applyUpscaleReductionJS(baseParams, reductionMode);
-    return { effective, presetName, reductionMode, steps, isSimpleNode, catalog };
-}
-
-function computeDiagnosticsJS(node) {
-    const { effective: p, presetName, reductionMode, steps, isSimpleNode, catalog } = resolveNodeParametersJS(node);
-    const arch = String(p.target_architecture || "SDXL");
-    const isUnet = arch === "Auto-Detect" || arch.includes("SDXL") || arch.includes("UNet");
-    const isIdeogram = arch.includes("Ideogram");
-    const isTurbo = arch.includes("Turbo");
-
-    const ddOn = Boolean(p.detail_daemon_enabled);
-    const ddAmt = Number(p.detail_amount);
-    const ddStart = Number(p.dd_start);
-    const ddEnd = Number(p.dd_end);
-    const ddBias = Number(p.dd_bias);
-    const ddExp = Number(p.dd_exponent);
-    const ddStartOff = Number(p.dd_start_offset);
-    const ddEndOff = Number(p.dd_end_offset);
-    const ddFade = Number(p.dd_fade);
-    const ddSmooth = Boolean(p.dd_smooth);
-
-    const hfOn = Boolean(p.hf_noise_enabled);
-    const hfAmt = Number(p.hf_noise_amount);
-
-    const cadsOn = Boolean(p.cads_enabled) && !isTurbo;
-    const cadsCreativity = Number(p.cads_creativity);
-    const cadsEnd = Number(p.cads_end);
-
-    const pagOn = Boolean(p.pag_enabled) && !isTurbo;
-    const pagScale = Number(p.pag_scale);
-    const pagStart = Number(p.pag_start);
-    const pagEnd = Number(p.pag_end);
-
-    const sagOn = Boolean(p.sag_enabled) && isUnet;
-    const sagScale = Number(p.sag_scale);
-    const sagStart = Number(p.sag_start);
-    const sagEnd = Number(p.sag_end);
-
-    const freeuOn = Boolean(p.freeu_enabled) && isUnet;
-    const b1 = Number(p.freeu_b1);
-    const b2 = Number(p.freeu_b2);
-    const freeuStart = Number(p.freeu_start);
-    const freeuEnd = Number(p.freeu_end);
-
-    const ditFreeuOn = Boolean(p.dit_freeu_enabled) && !isUnet && !isTurbo;
-    const ditFreeuStart = Number(p.dit_freeu_start ?? 0.35);
-    const ditFreeuEnd = Number(p.dit_freeu_end ?? 0.62);
-    const splitBrainOn = Boolean(p.split_brain_enabled) && !isTurbo;
-
-    const rcfgOn = Boolean(p.rescale_cfg_enabled) && !isTurbo;
-    const guidanceMode = String(p.guidance_mode);
-    const rcfgMult = Number(p.rescale_cfg_multiplier);
-    const smartBalance = Boolean(p.smart_auto_balance) && !isTurbo;
-
-    let risk = 0.0;
-    const warnings = [];
-
-    if (isIdeogram && ddOn && Math.abs(ddAmt) > 0.05 && ddStart < 0.22) {
-        risk += 26;
-        warnings.push("[Ideogram 4] dd_start (" + ddStart.toFixed(2) + ") < 0.22 may distort rendered text.");
-    }
-    if (isTurbo && ddOn && Math.abs(ddAmt) > 0.18) {
-        risk += 32;
-        warnings.push("[Krea 2 Turbo] detail_amount (" + ddAmt.toFixed(2) + ") > 0.18 exceeds 8-step distillation threshold.");
-    }
-    if (ddOn && isUnet && ddAmt > 0.45) {
-        risk += 28;
-        warnings.push("[Ultra Tier Active] High sigma modulation (" + ddAmt.toFixed(2) + "). Use Highres Reduction if upscaling.");
-    } else if (ddOn && isUnet && ddAmt > 0.30) {
-        risk += 16;
-        warnings.push("[High Detail Tier] (" + ddAmt.toFixed(2) + ") active with APG + Rescale protection.");
-    }
-    if (pagOn && sagOn && isUnet && Math.min(pagEnd, sagEnd) > Math.max(pagStart, sagStart)) {
-        risk += 18;
-        warnings.push("[PAG + SAG Active] Multi-pass structural & self-attention guidance enabled.");
-    }
-
-    const activeBoosters =
-        (ddOn && ddAmt > 0.12 ? 1 : 0) +
-        (pagOn && pagScale > 1.2 ? 1 : 0) +
-        (sagOn && isUnet && sagScale > 0.3 ? 1 : 0) +
-        (freeuOn && isUnet && (b1 > 1.10 || b2 > 1.18) ? 1 : 0);
-
-    const hasProtection = rcfgOn && guidanceMode !== "Disabled";
-    if (activeBoosters >= 2 && !hasProtection && !smartBalance) {
-        risk += 24;
-        warnings.push("[Notice] Multiple enhancers active without APG / Rescale CFG enabled.");
-    } else {
-        if (hasProtection && activeBoosters >= 2) {
-            risk = Math.max(0, risk - (guidanceMode.includes("APG") ? 14 : 11) * rcfgMult);
-        }
-        if (smartBalance && activeBoosters >= 1) {
-            risk = Math.max(0, risk - 6);
-        }
-    }
-
-    const baseCurve = [];
-    const modCurve = [];
-    const ddCurve = [];
-    const stressCurve = [];
-    let peakDeltaPct = 0.0;
-    let peakStress = 0.0;
-
-    for (let i = 0; i <= steps; i++) {
-        const t = i / steps;
-        const baseNorm = isUnet ? Math.pow(1.0 - t, 2.2) : (2.5 * (1.0 - t)) / (1.0 + 1.5 * (1.0 - t));
-        const ddVal = ddOn && i < steps
-            ? evaluateDetailDaemonAtT(t, ddStart, ddEnd, ddBias, ddAmt, ddExp, ddStartOff, ddEndOff, ddFade, ddSmooth)
-            : 0.0;
-        const factor = Math.max(0.05, 1.0 - ddVal * 0.45);
-        const modNorm = baseNorm * factor;
-
-        if (i < steps && Math.abs(ddVal * 100) > Math.abs(peakDeltaPct)) {
-            peakDeltaPct = -ddVal * 100.0;
-        }
-
-        let st = 0.0;
-        if (ddOn) st += Math.abs(ddVal) * (isUnet ? 1.5 : 1.2);
-        if (hfOn && ddOn && t >= ddStart && t <= ddEnd) st += hfAmt * 0.40;
-        if (cadsOn && t < cadsEnd) st += cadsCreativity * (1.0 - t / Math.max(0.01, cadsEnd)) * 0.45;
-        if (pagOn && t >= pagStart && t <= pagEnd) st += (pagScale / 3.0) * 0.30;
-        if (sagOn && isUnet && t >= sagStart && t <= sagEnd) st += (sagScale / 1.5) * 0.25;
-        if (freeuOn && isUnet && t >= freeuStart && t <= freeuEnd) st += (Math.abs(b1 - 1.0) + Math.abs(b2 - 1.0)) * 0.45;
-        if (hasProtection) st *= (1.0 - 0.24 * rcfgMult);
-        if (smartBalance) st *= 0.90;
-        st = Math.min(1.0, st);
-        if (st > peakStress) peakStress = st;
-
-        baseCurve.push(baseNorm);
-        modCurve.push(modNorm);
-        ddCurve.push(ddVal);
-        stressCurve.push(st);
-    }
-
-    risk = Math.min(100, Math.max(0, Math.round(risk + peakStress * 28)));
-    if (reductionMode !== "None") {
-        warnings.unshift("[Upscale Reduction: " + reductionMode + "] Windows & multipliers clamped for tile safety.");
-    }
-    if (warnings.length === 0) {
-        warnings.push("[Ready] " + arch + " | Preset: " + presetName);
-    }
-
-    return {
-        arch, isUnet, steps, risk, peakDeltaPct,
-        presetName, reductionMode, isSimpleNode, catalog,
-        baseCurve, modCurve, ddCurve, stressCurve,
-        ddOn, ddStart, ddEnd,
-        hfOn, hfAmt,
-        cadsOn, cadsEnd,
-        pagOn, pagStart, pagEnd,
-        sagOn, sagStart, sagEnd,
-        freeuOn, freeuStart, freeuEnd,
-        ditFreeuOn, ditFreeuStart, ditFreeuEnd,
-        splitBrainOn,
-        warnings
-    };
+function fitNodeHeightSafely(node, minW, minH) {
+    const computed = typeof node.computeSize === "function" ? node.computeSize() : null;
+    const targetW = Math.max(node.size?.[0] || 0, minW, computed?.[0] || 0);
+    const targetH = Math.max(minH, computed?.[1] || 0);
+    node.setSize([targetW, targetH]);
 }
 
 app.registerExtension({
@@ -4227,7 +2711,7 @@ app.registerExtension({
                 const origArchCb = archWidget.callback;
                 archWidget.callback = function (value) {
                     if (origArchCb) origArchCb.apply(this, arguments);
-                    applyArchitectureWidgetLocks(node, value);
+                    applyArchitectureWidgetLocks(node, value, true);
                     node.setDirtyCanvas(true, true);
                 };
             }
@@ -4236,8 +2720,7 @@ app.registerExtension({
                 const origCallback = presetWidget.callback;
                 presetWidget.callback = function (value) {
                     if (origCallback) origCallback.apply(this, arguments);
-                    const catalog = getPresetCatalogForNode(node);
-                    const presetObj = catalog[value] || ALL_PRESET_DATA[value];
+                    const presetObj = lookupPresetEntry(node, value);
                     if (!isSimpleNode && presetObj && presetObj.values) {
                         node._isApplyingPreset = true;
                         for (const [k, v] of Object.entries(presetObj.values)) {
@@ -4250,7 +2733,7 @@ app.registerExtension({
                             }
                         }
                         const effectiveArch = archWidget ? archWidget.value : (presetObj.values.target_architecture || "SDXL");
-                        applyArchitectureWidgetLocks(node, effectiveArch);
+                        applyArchitectureWidgetLocks(node, effectiveArch, true);
                         node._isApplyingPreset = false;
                     }
                     node.setDirtyCanvas(true, true);
@@ -4279,73 +2762,73 @@ app.registerExtension({
             }
 
             if (!isSimpleNode) {
-                applyArchitectureWidgetLocks(node, archWidget ? archWidget.value : (isDiTNode ? "Anima" : "SDXL"));
+                applyArchitectureWidgetLocks(node, archWidget ? archWidget.value : (isDiTNode ? "Anima" : "SDXL"), false);
             }
 
-            const GUIDE_DRAWER_H = 212;
+            const GUIDE_DRAWER_H = 196;
+            const guideEl = createGuideDrawerElement();
+            let guideDomWidget = null;
+
             const guideBtn = node.addWidget("button", "Reference Guide", null, () => {
                 node._showGuideDrawer = !node._showGuideDrawer;
+                guideEl.style.display = node._showGuideDrawer ? "block" : "none";
+                if (guideDomWidget) {
+                    guideDomWidget.hidden = !node._showGuideDrawer;
+                }
                 const curW = Math.max(node.size?.[0] || 0, isDiTNode ? 500 : 460);
-                const curH = node.size?.[1] || (isSimpleNode ? (isDiTNode ? 450 : 415) : (isDiTNode ? 675 : 895));
-                const targetH = node._showGuideDrawer ? curH + GUIDE_DRAWER_H : Math.max(260, curH - GUIDE_DRAWER_H);
+                const curH = node.size?.[1] || (isSimpleNode ? (isDiTNode ? 450 : 415) : 900);
+                const computed = typeof node.computeSize === "function" ? node.computeSize() : null;
+                const targetH = node._showGuideDrawer
+                    ? Math.max(curH + GUIDE_DRAWER_H, computed?.[1] || 0)
+                    : Math.max(260, curH - GUIDE_DRAWER_H, computed?.[1] || 0);
                 node.setSize([curW, targetH]);
                 node.setDirtyCanvas(true, true);
             });
             guideBtn.serialize = false;
 
-            const guideDrawerWidget = {
-                type: "ultimate_refiner_guide_drawer",
-                name: "reference_guide_drawer",
-                serialize: false,
-                options: { serialize: false },
-                draw(ctx, nodeObj, widgetWidth, y) {
-                    if (!nodeObj._showGuideDrawer) return;
-                    const pad = 12;
-                    const x0 = pad;
-                    const w = widgetWidth - pad * 2;
-                    const boxH = 200;
+            if (typeof node.addDOMWidget === "function") {
+                guideDomWidget = node.addDOMWidget("reference_guide_drawer", "ur_guide_drawer", guideEl, {
+                    serialize: false,
+                    hideOnZoom: false,
+                    getMinHeight: () => (node._showGuideDrawer ? GUIDE_DRAWER_H : 0),
+                    getMaxHeight: () => (node._showGuideDrawer ? GUIDE_DRAWER_H + 24 : 0),
+                });
+                guideDomWidget.serialize = false;
+                guideDomWidget.hidden = true;
+                guideDomWidget.computeSize = (width) => [width, node._showGuideDrawer ? GUIDE_DRAWER_H : 0];
+            }
 
-                    ctx.save();
-                    ctx.fillStyle = "#090c12";
-                    ctx.strokeStyle = "#263044";
-                    ctx.lineWidth = 1;
-                    ctx.beginPath();
-                    ctx.roundRect(x0, y + 4, w, boxH, 5);
-                    ctx.fill();
-                    ctx.stroke();
-
-                    const guideLines = [
-                        ["ULTIMATE REFINER — PARAMETER & WORKFLOW REFERENCE", "#38bdf8", true],
-                        ["• Style Tiers (Low / Medium / High / Ultra): Progressively scales Detail Daemon,", "#cbd5e1", false],
-                        ["  PAG, FreeU V2, and High-Frequency Micro-Noise for Anime, Realism & Hardline.", "#94a3b8", false],
-                        ["• Highres / BBox Reduction (None / Medium / High / Full): Scales down strengths", "#34d399", false],
-                        ["  and tightens start/end windows on partial-denoise passes (Hires Fix / Detailers)", "#94a3b8", false],
-                        ["  while keeping base passes (denoise = 1.0) at 100% seed consistency.", "#94a3b8", false],
-                        ["• None: Full schedule (recommended for Base Pass generation).", "#cbd5e1", false],
-                        ["• Medium / High Reduction: Tightens windows (0.28-0.82 / 0.38-0.78) for upscales.", "#fbbf24", false],
-                        ["• Full Bypass: Strict micro-texture window (0.46-0.74) for small cropped tiles.", "#f472b6", false],
-                        ["• SDXL (EPS & V-Pred): Compatible with Illustrious, NoobAI, Pony & Photoreal.", "#a855f7", false],
-                        ["• DiT Mode: Supports Anima, Krea 2 RAW/Turbo, Ideogram 4 FP8 & Flow-Matching DiTs.", "#94a3b8", false]
-                    ];
-
-                    guideLines.forEach(([txt, col, isBold], idx) => {
-                        ctx.font = isBold ? "bold 10px sans-serif" : "10px sans-serif";
-                        ctx.fillStyle = col;
-                        ctx.fillText(txt, x0 + 10, y + 20 + idx * 16);
-                    });
-
-                    ctx.restore();
-                },
-                computeSize(width) {
-                    return [width, node._showGuideDrawer ? GUIDE_DRAWER_H : 0];
-                }
-            };
-
-            node.addCustomWidget(guideDrawerWidget);
-            const initH = isSimpleNode ? (isDiTNode ? 450 : 415) : (isDiTNode ? 675 : 895);
-            const initW = isSimpleNode ? (isDiTNode ? 500 : 460) : 465;
-            node.setSize([Math.max(node.size?.[0] || 0, initW), initH]);
+            const initW = isSimpleNode ? (isDiTNode ? 500 : 460) : 480;
+            const initH = isSimpleNode ? (isDiTNode ? 450 : 415) : (isDiTNode ? 720 : 920);
+            // Fit safely to computeSize() so 51-56 widget Advanced nodes never clip bottom controls!
+            fitNodeHeightSafely(node, initW, initH);
             return r;
+        };
+
+        // Restore architecture widget locks on workflow load WITHOUT mutating saved boolean values!
+        const origOnConfigure = nodeType.prototype.onConfigure;
+        nodeType.prototype.onConfigure = function () {
+            const r = origOnConfigure ? origOnConfigure.apply(this, arguments) : undefined;
+            const isSimpleNode = nodeData.name.endsWith("Simple");
+            const isDiTNode = nodeData.name.startsWith("DiT");
+            if (!isSimpleNode) {
+                const archW = this.widgets?.find((w) => w.name === "target_architecture");
+                applyArchitectureWidgetLocks(this, archW ? archW.value : (isDiTNode ? "Anima" : "SDXL"), false);
+            }
+            return r;
+        };
+
+        // Clean DOM teardown on node removal
+        const origOnRemoved = nodeType.prototype.onRemoved;
+        nodeType.prototype.onRemoved = function () {
+            if (this.widgets) {
+                for (const w of this.widgets) {
+                    if (w?.name === "reference_guide_drawer" && w.element?.parentNode) {
+                        w.element.parentNode.removeChild(w.element);
+                    }
+                }
+            }
+            return origOnRemoved ? origOnRemoved.apply(this, arguments) : undefined;
         };
     }
 });

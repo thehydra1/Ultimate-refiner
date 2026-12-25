@@ -8,12 +8,18 @@ and downloads are strictly user-triggered from the ComfyUI Settings -> Tag Autoc
 
 from __future__ import annotations
 
+import asyncio
+import ipaddress
 import logging
 import os
 import re
+import socket
+import tempfile
 import urllib.parse
 import urllib.request
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
+
+_LINE_COUNT_CACHE: Dict[Tuple[str, int, int], int] = {}
 
 MAX_UPLOAD_BYTES = 40 * 1024 * 1024  # 40 MB safety cap
 
@@ -55,26 +61,87 @@ def sanitize_tag_filename(raw_name: str, default_name: str = "custom.csv") -> st
     return cleaned[:96]
 
 
-def validate_download_url(url: str) -> str:
+def _is_blocked_ip(ip_obj: Any) -> bool:
+    mapped = getattr(ip_obj, "ipv4_mapped", None)
+    if mapped is not None and _is_blocked_ip(mapped):
+        return True
+    return bool(
+        ip_obj.is_private
+        or ip_obj.is_loopback
+        or ip_obj.is_link_local
+        or ip_obj.is_multicast
+        or ip_obj.is_reserved
+        or ip_obj.is_unspecified
+        or not getattr(ip_obj, "is_global", True)
+    )
+
+
+def validate_download_url(url: str, require_dns: bool = False) -> str:
     raw = str(url or "").strip()
     parsed = urllib.parse.urlparse(raw)
     if parsed.scheme.lower() not in ("https", "http"):
         raise ValueError("Only http:// and https:// URLs are allowed.")
-    host = (parsed.hostname or "").lower()
-    if not host or host in ("localhost", "127.0.0.1", "0.0.0.0", "::1") or host.startswith("169.254."):
-        raise ValueError("Localhost and link-local addresses are not permitted.")
+    host = (parsed.hostname or "").strip().rstrip(".").lower()
+    if not host or host in ("localhost", "ip6-localhost", "ip6-loopback") or host.endswith((".localhost", ".local", ".internal")):
+        raise ValueError("Localhost and internal addresses are not permitted.")
+
+    # Check literal IPv4 / IPv6 addresses (including IPv4-mapped IPv6 and integer-encoded IPs)
+    try:
+        ip_lit = ipaddress.ip_address(host)
+        if _is_blocked_ip(ip_lit):
+            raise ValueError("Private, loopback, and link-local IP addresses are not permitted.")
+        return raw
+    except ValueError as exc:
+        if "not permitted" in str(exc):
+            raise
+
+    # Resolve hostname via DNS and block any private/loopback/link-local/reserved address (SSRF defense)
+    try:
+        infos = socket.getaddrinfo(host, parsed.port or (443 if parsed.scheme.lower() == "https" else 80), proto=socket.IPPROTO_TCP)
+        for info in infos:
+            addr_str = info[4][0]
+            ip_obj = ipaddress.ip_address(addr_str.split("%", 1)[0])
+            if _is_blocked_ip(ip_obj):
+                raise ValueError(f"Host '{host}' resolves to a restricted non-public IP address.")
+    except socket.gaierror:
+        if require_dns:
+            raise ValueError(f"Could not resolve host '{host}'.")
+
     return raw
 
 
+class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Validates every HTTP redirect Location target against SSRF rules before following."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        resolved_target = urllib.parse.urljoin(req.full_url, newurl)
+        validate_download_url(resolved_target, require_dns=True)
+        return super().redirect_request(req, fp, code, msg, headers, resolved_target)
+
+
 def _count_nonempty_lines(path: str) -> int:
+    real = os.path.realpath(path)
+    try:
+        st = os.stat(real)
+        key = (real, int(st.st_mtime_ns), int(st.st_size))
+    except OSError:
+        return 0
+    cached = _LINE_COUNT_CACHE.get(key)
+    if cached is not None:
+        return cached
     count = 0
     try:
-        with open(path, "rb") as f:
+        with open(real, "rb") as f:
             for line in f:
                 if line.strip():
                     count += 1
     except Exception:
         return 0
+    for old_k in [k for k in _LINE_COUNT_CACHE if k[0] == real]:
+        _LINE_COUNT_CACHE.pop(old_k, None)
+    if len(_LINE_COUNT_CACHE) >= 256:
+        _LINE_COUNT_CACHE.clear()
+    _LINE_COUNT_CACHE[key] = count
     return count
 
 
@@ -111,10 +178,21 @@ def save_autocomplete_file(ac_dir: str, filename: str, raw_bytes: bytes) -> Dict
     target = os.path.realpath(os.path.join(ac_dir, safe_name))
     if not target.startswith(ac_dir + os.sep):
         raise ValueError("Invalid filename.")
-    tmp_path = target + ".tmp"
-    with open(tmp_path, "wb") as f:
-        f.write(raw_bytes)
-    os.replace(tmp_path, target)
+    tmp_path = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="wb", dir=ac_dir, prefix=f".{safe_name}.", suffix=".tmp", delete=False
+        ) as f:
+            tmp_path = f.name
+            f.write(raw_bytes)
+        os.replace(tmp_path, target)
+        tmp_path = None
+    finally:
+        if tmp_path and os.path.exists(tmp_path):
+            try:
+                os.remove(tmp_path)
+            except OSError:
+                pass
     return {
         "name": safe_name,
         "size_bytes": len(raw_bytes),
@@ -150,12 +228,13 @@ def find_pysssss_autocomplete_file(pack_root: str) -> Optional[str]:
 
 
 def download_tag_url_bytes(url: str, timeout: float = 30.0) -> bytes:
-    clean_url = validate_download_url(url)
+    clean_url = validate_download_url(url, require_dns=True)
     req = urllib.request.Request(
         clean_url,
         headers={"User-Agent": "UltimateRefiner-ComfyUI-Autocomplete/1.0"},
     )
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
+    opener = urllib.request.build_opener(_SafeRedirectHandler())
+    with opener.open(req, timeout=timeout) as resp:
         chunks: List[bytes] = []
         total = 0
         while True:
@@ -191,7 +270,7 @@ def register_autocomplete_routes(pack_root: str) -> bool:
 
         @server_inst.routes.get("/ultimate_refiner/autocomplete/status")
         async def _ac_status(request):
-            return web.json_response(_build_status())
+            return web.json_response(await asyncio.to_thread(_build_status))
 
         @server_inst.routes.get("/ultimate_refiner/autocomplete/file")
         async def _ac_get_file(request):
@@ -232,11 +311,13 @@ def register_autocomplete_routes(pack_root: str) -> bool:
                 return web.json_response({"error": "No URL or valid preset provided."}, status=400)
 
             try:
-                import asyncio
+                def _dl_and_save():
+                    raw_bytes = download_tag_url_bytes(url)
+                    info = save_autocomplete_file(ac_dir, filename, raw_bytes)
+                    return info, _build_status()
 
-                raw_bytes = await asyncio.to_thread(download_tag_url_bytes, url)
-                info = save_autocomplete_file(ac_dir, filename, raw_bytes)
-                return web.json_response({"ok": True, "file": info, "status": _build_status()})
+                info, status = await asyncio.to_thread(_dl_and_save)
+                return web.json_response({"ok": True, "file": info, "status": status})
             except Exception as exc:
                 logging.warning("[Ultimate Refiner Autocomplete] Download failed for '%s': %s", url, exc)
                 return web.json_response({"error": str(exc)}, status=400)
@@ -254,21 +335,31 @@ def register_autocomplete_routes(pack_root: str) -> bool:
                 return web.json_response({"error": "File content is empty."}, status=400)
 
             try:
-                info = save_autocomplete_file(ac_dir, filename, content.encode("utf-8"))
-                return web.json_response({"ok": True, "file": info, "status": _build_status()})
+                def _save_upload():
+                    info = save_autocomplete_file(ac_dir, filename, content.encode("utf-8"))
+                    return info, _build_status()
+
+                info, status = await asyncio.to_thread(_save_upload)
+                return web.json_response({"ok": True, "file": info, "status": status})
             except Exception as exc:
                 return web.json_response({"error": str(exc)}, status=400)
 
         @server_inst.routes.post("/ultimate_refiner/autocomplete/import_pysssss")
         async def _ac_import_pysssss(request):
-            src = find_pysssss_autocomplete_file(pack_root)
-            if not src:
-                return web.json_response({"error": "No ComfyUI-Custom-Scripts user/autocomplete.txt found."}, status=404)
             try:
-                with open(src, "rb") as f:
-                    raw = f.read(MAX_UPLOAD_BYTES + 1)
-                info = save_autocomplete_file(ac_dir, "custom_scripts_imported.csv", raw)
-                return web.json_response({"ok": True, "file": info, "status": _build_status()})
+                def _do_import():
+                    src = find_pysssss_autocomplete_file(pack_root)
+                    if not src:
+                        return None, None
+                    with open(src, "rb") as f:
+                        raw = f.read(MAX_UPLOAD_BYTES + 1)
+                    info = save_autocomplete_file(ac_dir, "custom_scripts_imported.csv", raw)
+                    return info, _build_status()
+
+                info, status = await asyncio.to_thread(_do_import)
+                if info is None:
+                    return web.json_response({"error": "No ComfyUI-Custom-Scripts user/autocomplete.txt found."}, status=404)
+                return web.json_response({"ok": True, "file": info, "status": status})
             except Exception as exc:
                 return web.json_response({"error": str(exc)}, status=400)
 
@@ -277,8 +368,13 @@ def register_autocomplete_routes(pack_root: str) -> bool:
             fname = request.query.get("name", "")
             if not fname:
                 return web.json_response({"error": "Missing name parameter"}, status=400)
-            deleted = delete_autocomplete_file(ac_dir, fname)
-            return web.json_response({"ok": deleted, "status": _build_status()})
+
+            def _do_del():
+                deleted = delete_autocomplete_file(ac_dir, fname)
+                return deleted, _build_status()
+
+            deleted, status = await asyncio.to_thread(_do_del)
+            return web.json_response({"ok": deleted, "status": status})
 
         server_inst._ur_autocomplete_routes_registered = True
         return True

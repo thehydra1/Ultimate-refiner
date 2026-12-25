@@ -9,7 +9,7 @@ import { app } from "/scripts/app.js";
  */
 const NODE_TYPE = "UltimateRefinerSmartLoader";
 
-const SDXL_ONLY_WIDGETS = ["ckpt_name", "sampling_type", "clip_skip", "torch_compile"];
+const SDXL_ONLY_WIDGETS = ["ckpt_name", "sampling_type", "clip_skip"];
 const DIT_ONLY_WIDGETS = ["unet_name", "weight_dtype", "clip_name", "clip_name_2", "clip_type"];
 const PROMPT_ONLY_WIDGETS = ["trigger_word_mode", "positive", "negative"];
 
@@ -146,12 +146,23 @@ function attachSmartLoaderHooks(node) {
     node.onConfigure = function () {
         const res = origOnConfigure ? origOnConfigure.apply(this, arguments) : undefined;
         syncSmartLoaderWidgets(node, false);
-        requestAnimationFrame(() => syncSmartLoaderWidgets(node, false));
+        node._urSlRaf = requestAnimationFrame(() => {
+            if (!node._urRemoved) syncSmartLoaderWidgets(node, false);
+        });
         return res;
     };
 
+    const origOnRemoved = node.onRemoved;
+    node.onRemoved = function () {
+        this._urRemoved = true;
+        if (this._urSlRaf) cancelAnimationFrame(this._urSlRaf);
+        return origOnRemoved ? origOnRemoved.apply(this, arguments) : undefined;
+    };
+
     syncSmartLoaderWidgets(node, true);
-    requestAnimationFrame(() => syncSmartLoaderWidgets(node, false));
+    node._urSlRaf = requestAnimationFrame(() => {
+        if (!node._urRemoved) syncSmartLoaderWidgets(node, false);
+    });
 }
 
 app.registerExtension({

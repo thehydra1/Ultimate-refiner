@@ -109,6 +109,28 @@ def _extract_think_and_body(generated_text: str, prompt_text: str = "") -> Tuple
     return reasoning.replace("<think>", "", 1).strip(), body.strip()
 
 
+def _resize_vision_reference(reference_image: Any, max_edge: int = 768) -> Any:
+    """Downsamples high-res vision reference tensors to `<= max_edge` so Qwen3.5-VL stays fast and VRAM-safe."""
+    try:
+        import torch
+        import torch.nn.functional as F
+
+        if not isinstance(reference_image, torch.Tensor) or reference_image.ndim != 4:
+            return reference_image
+        _, h, w, _ = reference_image.shape
+        longest = max(int(h), int(w))
+        if longest <= max_edge:
+            return reference_image
+        scale = float(max_edge) / float(longest)
+        nh = max(32, int(round(h * scale)))
+        nw = max(32, int(round(w * scale)))
+        nchw = reference_image[..., :3].permute(0, 3, 1, 2).float()
+        resized = F.interpolate(nchw, size=(nh, nw), mode="area").permute(0, 2, 3, 1).contiguous()
+        return resized.to(dtype=reference_image.dtype)
+    except Exception:
+        return reference_image
+
+
 def _run_embedded_clip_llm(
     clip: Any,
     system_prompt: str,
@@ -137,10 +159,11 @@ def _run_embedded_clip_llm(
 
     images_arg = None
     if reference_image is not None:
+        ref_resized = _resize_vision_reference(reference_image, max_edge=768)
         try:
-            images_arg = [reference_image[i : i + 1] for i in range(reference_image.shape[0])]
+            images_arg = [ref_resized[i : i + 1] for i in range(ref_resized.shape[0])]
         except Exception:
-            images_arg = [reference_image]
+            images_arg = [ref_resized]
 
     tok_kwargs: Dict[str, Any] = {
         "skip_template": False,
@@ -218,6 +241,7 @@ def _run_openai_compatible_api(
     temperature: float,
     seed: int,
     api_provider: str = "",
+    thinking: bool = False,
 ) -> Tuple[str, str]:
     endpoint = base_url.strip().rstrip("/")
     if not endpoint:
@@ -225,7 +249,7 @@ def _run_openai_compatible_api(
     if not endpoint.endswith("/chat/completions"):
         endpoint = f"{endpoint}/chat/completions"
 
-    payload: Dict[str, Any] = {
+    base_payload: Dict[str, Any] = {
         "model": str(model_name or "local-model").strip() or "local-model",
         "messages": [
             {"role": "system", "content": str(system_prompt or "")},
@@ -235,27 +259,48 @@ def _run_openai_compatible_api(
         "max_tokens": int(max_tokens),
         "seed": int(seed) & 0x7FFFFFFF,
     }
+    payload = dict(base_payload)
+    payload["response_format"] = {"type": "json_object"}
+    payload["chat_template_kwargs"] = {"enable_thinking": bool(thinking)}
+
     headers = {"Content-Type": "application/json"}
     resolved_key = _resolve_api_key(api_key, endpoint, api_provider=api_provider)
     if resolved_key:
         headers["Authorization"] = f"Bearer {resolved_key}"
 
-    req = urllib.request.Request(
-        endpoint,
-        data=json.dumps(payload).encode("utf-8"),
-        headers=headers,
-        method="POST",
-    )
-    try:
+    def _post(body_dict: Dict[str, Any]) -> str:
+        req = urllib.request.Request(
+            endpoint,
+            data=json.dumps(body_dict).encode("utf-8"),
+            headers=headers,
+            method="POST",
+        )
         with urllib.request.urlopen(req, timeout=180) as resp:
-            raw_body = resp.read().decode("utf-8", errors="replace")
+            return resp.read().decode("utf-8", errors="replace")
+
+    try:
+        raw_body = _post(payload)
     except urllib.error.HTTPError as exc:
-        err_msg = ""
-        try:
-            err_msg = exc.read().decode("utf-8", errors="replace")[:300]
-        except Exception:
-            pass
-        raise RuntimeError(f"LLM API HTTP {exc.code} from {endpoint}: {err_msg}") from exc
+        if exc.code in (400, 422):
+            # Clean fallback for servers that reject `response_format` or `chat_template_kwargs`
+            try:
+                raw_body = _post(base_payload)
+            except urllib.error.HTTPError as exc2:
+                err_msg = ""
+                try:
+                    err_msg = exc2.read().decode("utf-8", errors="replace")[:300]
+                except Exception:
+                    pass
+                raise RuntimeError(f"LLM API HTTP {exc2.code} from {endpoint}: {err_msg}") from exc2
+            except Exception as exc2:
+                raise RuntimeError(f"Failed to contact LLM API at {endpoint}: {exc2}") from exc2
+        else:
+            err_msg = ""
+            try:
+                err_msg = exc.read().decode("utf-8", errors="replace")[:300]
+            except Exception:
+                pass
+            raise RuntimeError(f"LLM API HTTP {exc.code} from {endpoint}: {err_msg}") from exc
     except Exception as exc:
         raise RuntimeError(f"Failed to contact LLM API at {endpoint}: {exc}") from exc
 
@@ -549,6 +594,7 @@ class UltimateRefinerMossPromptEnhancer:
                 temperature=temperature,
                 seed=seed,
                 api_provider=api_provider,
+                thinking=thinking,
             )
         else:
             raw_out, thinking_trace = _run_embedded_clip_llm(

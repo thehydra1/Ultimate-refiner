@@ -103,12 +103,23 @@ function attachLoraStackerHooks(node) {
     node.onConfigure = function () {
         const res = origOnConfigure ? origOnConfigure.apply(this, arguments) : undefined;
         syncLoraStackerWidgets(node, true);
-        requestAnimationFrame(() => syncLoraStackerWidgets(node, true));
+        node._urLsRaf = requestAnimationFrame(() => {
+            if (!node._urRemoved) syncLoraStackerWidgets(node, true);
+        });
         return res;
     };
 
+    const origOnRemoved = node.onRemoved;
+    node.onRemoved = function () {
+        this._urRemoved = true;
+        if (this._urLsRaf) cancelAnimationFrame(this._urLsRaf);
+        return origOnRemoved ? origOnRemoved.apply(this, arguments) : undefined;
+    };
+
     syncLoraStackerWidgets(node, true);
-    requestAnimationFrame(() => syncLoraStackerWidgets(node, true));
+    node._urLsRaf = requestAnimationFrame(() => {
+        if (!node._urRemoved) syncLoraStackerWidgets(node, true);
+    });
 }
 
 app.registerExtension({

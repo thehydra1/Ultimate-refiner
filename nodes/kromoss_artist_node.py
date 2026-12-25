@@ -236,19 +236,20 @@ class UltimateRefinerKromossArtistEmbeddings:
             or float(strength) <= 0.0
             or str(embeddings_file or "").strip() in ("", NONE_CHOICE)
         ):
+            # Skip blocking HTTP HEAD update checks on bypass; only prefetch if explicitly set to
+            # Auto-Download and the local table does not exist yet.
             if (
                 float(strength) > 0.0
-                and _is_hf_default_selection(str(embeddings_file or ""))
-                and (bool(auto_update) or str(embeddings_file or "").strip().startswith("Auto-Download:"))
+                and str(embeddings_file or "").strip().startswith("Auto-Download:")
             ):
                 try:
                     resolve_kromoss_embedding_path(
                         embeddings_file,
                         allow_download=True,
-                        auto_update=bool(auto_update),
+                        auto_update=False,
                     )
                 except Exception as exc:
-                    logging.warning("[Ultimate Refiner Kromoss Artists] Prefetch/update skipped: %s", exc)
+                    logging.warning("[Ultimate Refiner Kromoss Artists] Prefetch skipped: %s", exc)
             return (positive, eff_hires_in, "")
 
         emb_path = resolve_kromoss_embedding_path(

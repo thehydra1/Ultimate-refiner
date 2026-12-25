@@ -89,13 +89,13 @@ LAYOUT_TEMPLATES: Dict[str, List[Dict[str, Any]]] = {
         {"name": "Full Canvas", "shape": "rect", "rect": {"x": 0.0, "y": 0.0, "w": 1.0, "h": 1.0}, "cutout": False},
     ],
     "2 Columns (Left / Right)": [
-        {"name": "Left Subject", "shape": "rect", "rect": {"x": 0.0, "y": 0.0, "w": 0.5, "h": 1.0}, "cutout": False},
-        {"name": "Right Subject", "shape": "rect", "rect": {"x": 0.5, "y": 0.0, "w": 0.5, "h": 1.0}, "cutout": False},
+        {"name": "Left Subject", "shape": "rect", "rect": {"x": 0.0, "y": 0.0, "w": 0.5, "h": 1.0}, "cutout": False, "moss_label": "character"},
+        {"name": "Right Subject", "shape": "rect", "rect": {"x": 0.5, "y": 0.0, "w": 0.5, "h": 1.0}, "cutout": False, "moss_label": "character"},
     ],
     "3 Columns (Left / Center / Right)": [
-        {"name": "Left", "shape": "rect", "rect": {"x": 0.0, "y": 0.0, "w": 0.34, "h": 1.0}, "cutout": False},
-        {"name": "Center", "shape": "rect", "rect": {"x": 0.33, "y": 0.0, "w": 0.34, "h": 1.0}, "cutout": False},
-        {"name": "Right", "shape": "rect", "rect": {"x": 0.66, "y": 0.0, "w": 0.34, "h": 1.0}, "cutout": False},
+        {"name": "Left", "shape": "rect", "rect": {"x": 0.0, "y": 0.0, "w": 0.34, "h": 1.0}, "cutout": False, "moss_label": "character"},
+        {"name": "Center", "shape": "rect", "rect": {"x": 0.33, "y": 0.0, "w": 0.34, "h": 1.0}, "cutout": False, "moss_label": "character"},
+        {"name": "Right", "shape": "rect", "rect": {"x": 0.66, "y": 0.0, "w": 0.34, "h": 1.0}, "cutout": False, "moss_label": "character"},
     ],
     "2 Rows (Top / Bottom)": [
         {"name": "Upper Half", "shape": "rect", "rect": {"x": 0.0, "y": 0.0, "w": 1.0, "h": 0.5}, "cutout": False},
@@ -108,13 +108,13 @@ LAYOUT_TEMPLATES: Dict[str, List[Dict[str, Any]]] = {
         {"name": "Bottom-Right", "shape": "rect", "rect": {"x": 0.5, "y": 0.5, "w": 0.5, "h": 0.5}, "cutout": False},
     ],
     "Center Subject + Background (Cutout)": [
-        {"name": "Background", "shape": "rect", "rect": {"x": 0.0, "y": 0.0, "w": 1.0, "h": 1.0}, "cutout": False, "feather": 0.06},
-        {"name": "Center Subject", "shape": "rect", "rect": {"x": 0.25, "y": 0.12, "w": 0.50, "h": 0.82}, "cutout": True, "feather": 0.10},
+        {"name": "Background", "shape": "rect", "rect": {"x": 0.0, "y": 0.0, "w": 1.0, "h": 1.0}, "cutout": False, "feather": 0.06, "moss_label": "object"},
+        {"name": "Center Subject", "shape": "rect", "rect": {"x": 0.25, "y": 0.12, "w": 0.50, "h": 0.82}, "cutout": True, "feather": 0.10, "moss_label": "character"},
     ],
     "Two Subjects + Background (Cutout)": [
-        {"name": "Background", "shape": "rect", "rect": {"x": 0.0, "y": 0.0, "w": 1.0, "h": 1.0}, "cutout": False, "feather": 0.06},
-        {"name": "Left Character", "shape": "rect", "rect": {"x": 0.06, "y": 0.14, "w": 0.41, "h": 0.82}, "cutout": True, "feather": 0.10},
-        {"name": "Right Character", "shape": "rect", "rect": {"x": 0.53, "y": 0.14, "w": 0.41, "h": 0.82}, "cutout": True, "feather": 0.10},
+        {"name": "Background", "shape": "rect", "rect": {"x": 0.0, "y": 0.0, "w": 1.0, "h": 1.0}, "cutout": False, "feather": 0.06, "moss_label": "object"},
+        {"name": "Left Character", "shape": "rect", "rect": {"x": 0.06, "y": 0.14, "w": 0.41, "h": 0.82}, "cutout": True, "feather": 0.10, "moss_label": "character"},
+        {"name": "Right Character", "shape": "rect", "rect": {"x": 0.53, "y": 0.14, "w": 0.41, "h": 0.82}, "cutout": True, "feather": 0.10, "moss_label": "character"},
     ],
     "Golden Ratio (Left Focus)": [
         {"name": "Main Focus (Left)", "shape": "rect", "rect": {"x": 0.0, "y": 0.0, "w": 0.618, "h": 1.0}, "cutout": False},
@@ -135,6 +135,7 @@ def make_default_studio_state(width: int = 1024, height: int = 1024) -> Dict[str
         "name": "Left Subject",
         "color": REGION_PALETTE[0],
         "rect": {"x": 0.0, "y": 0.0, "w": 0.5, "h": 1.0},
+        "moss_label": "character",
     })
     r2 = copy.deepcopy(DEFAULT_REGION)
     r2.update({
@@ -142,6 +143,7 @@ def make_default_studio_state(width: int = 1024, height: int = 1024) -> Dict[str
         "name": "Right Subject",
         "color": REGION_PALETTE[1],
         "rect": {"x": 0.5, "y": 0.0, "w": 0.5, "h": 1.0},
+        "moss_label": "character",
     })
     return {
         "version": 1,
@@ -723,8 +725,10 @@ def compute_normalized_attention_weights(
         )
 
     eff_masks = region_masks * region_gates.view(k_count, 1)  # [K, L]
-    # Spatial coverage of active (gated) regions in [0, 1]
-    coverage = eff_masks.max(dim=0).values.clamp(0.0, 1.0)  # [L]
+    # Total spatial coverage of active (gated) regions in [0, 1] via clamped sum so a
+    # 50/50 feathered seam between two adjacent regions (`0.5 + 0.5 = 1.0`) stays at
+    # coverage=1.0 instead of dropping to max=0.5 and causing a 2.5x base-prompt seam spike!
+    coverage = eff_masks.sum(dim=0).clamp(0.0, 1.0)  # [L]
     weighted_regions = eff_masks * region_weights.view(k_count, 1)  # [K, L]
 
     # Uncovered canvas gets full 1.0 base weight; covered canvas gets `base_weight`

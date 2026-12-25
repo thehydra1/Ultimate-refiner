@@ -25,6 +25,8 @@ from collections import OrderedDict
 import copy
 import logging
 import math
+import os
+import threading
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import torch
@@ -184,24 +186,43 @@ def _extract_progress_from_extra_options(
     sigma_max: float,
     sigma_min: float,
 ) -> float:
-    """Extracts normalized sampling progress `t in [0.0, 1.0]` from `extra_options["sigmas"]`."""
+    """
+    Extracts normalized sampling progress `t in [0.0, 1.0]` from `extra_options["sigmas"]`
+    with at most ONE GPU->CPU scalar read per step across all 70 SDXL blocks.
+    """
     sigmas = extra_options.get("sigmas", None)
     if sigmas is None:
         return 0.0
+    sig_ver = (
+        int(sigmas._version)
+        if (isinstance(sigmas, torch.Tensor) and not sigmas.is_inference())
+        else 0
+    )
+    # Fast path 1: reuse step progress already computed by Ultimate Refiner Detail Daemon / Patchers
+    step_info = extra_options.get("_ur_step_info", None)
+    if step_info is not None and len(step_info) >= 7 and step_info[5] is sigmas and step_info[6] == sig_ver:
+        return float(step_info[2])
+    # Fast path 2: reuse per-step regional progress cached on this step's extra_options dict
+    cached_reg = extra_options.get("_ur_reg_step_prog", None)
+    if cached_reg is not None and cached_reg[0] is sigmas and cached_reg[1] == sig_ver:
+        return float(cached_reg[2])
     try:
         if isinstance(sigmas, torch.Tensor):
             s_val = float(sigmas.detach().reshape(-1)[0].item())
         else:
             s_val = float(sigmas)
-        return float(
+        prog = float(
             estimate_step_progress_from_sigma(
                 s_val,
                 is_flow_matching=False,
                 sample_sigmas=extra_options.get("sample_sigmas"),
                 s_max=sigma_max,
                 s_min=sigma_min,
+                transformer_options=extra_options,
             )
         )
+        extra_options["_ur_reg_step_prog"] = (sigmas, sig_ver, prog)
+        return prog
     except Exception:
         return 0.0
 
@@ -248,16 +269,65 @@ def _discover_unet_transformer_blocks(model) -> List[Tuple[str, int]]:
     return fallback
 
 
+def _expand_cond_or_uncond(cond_or_uncond: Any, batch_size: int) -> List[int]:
+    """
+    Expands ComfyUI's chunk-level `cond_or_uncond` (e.g. `[0, 1]` for `batch_size=2` CFG
+    with 4 total samples -> `[0, 0, 1, 1]`) to match the tensor's actual batch dimension.
+    Prevents `batch_size > 1` CFG cancellation where uncond samples mistakenly received
+    positive regional conditioning!
+    """
+    bs = int(batch_size)
+    if bs <= 0:
+        return []
+    if not cond_or_uncond:
+        return [0] * bs
+    flags = [int(f) for f in cond_or_uncond]
+    n = len(flags)
+    if n == bs:
+        return flags
+    if n > 0 and bs % n == 0:
+        chunk = bs // n
+        out: List[int] = []
+        for f in flags:
+            out.extend([f] * chunk)
+        return out
+    return [0] * bs
+
+
 # ---------------------------------------------------------------------------
 # Built-In Global & Per-Region LoRA Stacker Engine
 # ---------------------------------------------------------------------------
 
-_LORA_FILE_CACHE: "OrderedDict[str, Dict[str, torch.Tensor]]" = OrderedDict()
+# Maps real_path -> (mtime_ns, file_size, mem_bytes, state_dict)
+_LORA_FILE_CACHE: "OrderedDict[str, Tuple[int, int, int, Dict[str, torch.Tensor]]]" = OrderedDict()
+_LORA_FILE_CACHE_LOCK = threading.Lock()
 _LORA_FILE_CACHE_MAX = 8
+_LORA_FILE_CACHE_MAX_BYTES = int(1.5 * (1024 ** 3))  # 1.5 GB total RAM budget
+_LORA_FILE_CACHE_TOTAL_BYTES = 0
+
+
+def clear_regional_lora_cache() -> None:
+    """Clears the cached LoRA state dicts (invoked on ComfyUI model unload / memory free)."""
+    global _LORA_FILE_CACHE_TOTAL_BYTES
+    with _LORA_FILE_CACHE_LOCK:
+        _LORA_FILE_CACHE.clear()
+        _LORA_FILE_CACHE_TOTAL_BYTES = 0
+
+
+def _estimate_state_dict_bytes(sd: Dict[str, Any]) -> int:
+    total = 0
+    for v in sd.values():
+        if isinstance(v, torch.Tensor):
+            total += int(v.numel()) * int(v.element_size())
+    return total
 
 
 def _load_lora_file_cached(lora_name: str) -> Optional[Dict[str, torch.Tensor]]:
-    """Loads a ComfyUI LoRA file by name with a small bounded LRU cache."""
+    """
+    Loads a ComfyUI LoRA file by name with mtime/size validation and a bounded LRU cache
+    (<= 8 entries and <= 1.5 GB total bytes).
+    """
+    global _LORA_FILE_CACHE_TOTAL_BYTES
     if not lora_name or str(lora_name).lower() == "none":
         return None
     try:
@@ -271,15 +341,39 @@ def _load_lora_file_cached(lora_name: str) -> Optional[Dict[str, torch.Tensor]]:
         logging.warning("[Ultimate Refiner Regional] LoRA not found: %s", lora_name)
         return None
 
-    cached = _LORA_FILE_CACHE.get(lora_path)
-    if cached is not None:
-        _LORA_FILE_CACHE.move_to_end(lora_path)
-        return cached
+    real_path = os.path.realpath(lora_path)
+    try:
+        st = os.stat(real_path)
+        mtime_ns = int(st.st_mtime_ns)
+        file_size = int(st.st_size)
+    except OSError:
+        mtime_ns, file_size = 0, 0
 
-    lora = comfy.utils.load_torch_file(lora_path, safe_load=True)
-    _LORA_FILE_CACHE[lora_path] = lora
-    while len(_LORA_FILE_CACHE) > _LORA_FILE_CACHE_MAX:
-        _LORA_FILE_CACHE.popitem(last=False)
+    with _LORA_FILE_CACHE_LOCK:
+        cached = _LORA_FILE_CACHE.get(real_path)
+        if cached is not None:
+            c_mtime, c_size, c_bytes, c_sd = cached
+            if c_mtime == mtime_ns and c_size == file_size:
+                _LORA_FILE_CACHE.move_to_end(real_path)
+                return c_sd
+            _LORA_FILE_CACHE.pop(real_path, None)
+            _LORA_FILE_CACHE_TOTAL_BYTES = max(0, _LORA_FILE_CACHE_TOTAL_BYTES - c_bytes)
+
+    lora = comfy.utils.load_torch_file(real_path, safe_load=True)
+    mem_bytes = _estimate_state_dict_bytes(lora)
+
+    with _LORA_FILE_CACHE_LOCK:
+        old = _LORA_FILE_CACHE.pop(real_path, None)
+        if old is not None:
+            _LORA_FILE_CACHE_TOTAL_BYTES = max(0, _LORA_FILE_CACHE_TOTAL_BYTES - old[2])
+        _LORA_FILE_CACHE[real_path] = (mtime_ns, file_size, mem_bytes, lora)
+        _LORA_FILE_CACHE_TOTAL_BYTES += mem_bytes
+        while len(_LORA_FILE_CACHE) > 1 and (
+            len(_LORA_FILE_CACHE) > _LORA_FILE_CACHE_MAX
+            or _LORA_FILE_CACHE_TOTAL_BYTES > _LORA_FILE_CACHE_MAX_BYTES
+        ):
+            _, (_, _, evicted_bytes, _) = _LORA_FILE_CACHE.popitem(last=False)
+            _LORA_FILE_CACHE_TOTAL_BYTES = max(0, _LORA_FILE_CACHE_TOTAL_BYTES - evicted_bytes)
     return lora
 
 
@@ -377,12 +471,18 @@ def build_region_lora_hooks_and_clip(
                 else:
                     combined_hooks = new_h
 
-            # Apply CLIP LoRA weights ONLY to this region's private CLIP clone for trigger-word fidelity
+            # Apply CLIP / DiT text-encoder LoRA weights ONLY to this region's private CLIP clone
             # Filter to text-encoder keys only so ComfyUI never spams `lora key not loaded: lora_unet_*` warnings
             if abs(sc) >= 1e-6 and reg_clip is not None:
                 clip_only_lora = {
                     k: v for k, v in lora.items()
-                    if any(tok in k.lower() for tok in ("lora_te", "clip", "text_model", "text_encoder"))
+                    if any(
+                        tok in k.lower()
+                        for tok in (
+                            "lora_te", "clip", "text_model", "text_encoder",
+                            "t5", "qwen", "gemma", "llama", "umt5",
+                        )
+                    )
                 }
                 if clip_only_lora:
                     _, reg_clip = comfy.sd.load_lora_for_models(None, reg_clip, clip_only_lora, 0.0, sc)
@@ -542,6 +642,7 @@ def build_regional_execution_plan(
     neg_tracks: List[Optional[torch.Tensor]] = []
     hooked_conds: List[List[Any]] = []
     hooked_masks: List[torch.Tensor] = []
+    hooked_start_steps: List[float] = []
     hooked_end_steps: List[float] = []
     hooked_fingerprints: List[Tuple[int, torch.Tensor]] = []
     has_any_custom_negative = False
@@ -605,6 +706,7 @@ def build_regional_execution_plan(
                     _he[1]["ur_regional_hook"] = True
             hooked_conds.extend(hooked_entry)
             hooked_masks.append(composed_masks[active_i])
+            hooked_start_steps.append(r_start)
             hooked_end_steps.append(r_end)
             hooked_fingerprints.append(_compute_context_fingerprint(pos_tensor))
 
@@ -616,17 +718,31 @@ def build_regional_execution_plan(
         hooked_union = torch.stack(hooked_masks, dim=0).max(dim=0).values.clamp(0.0, 1.0)
         base_w = float(max(0.0, min(1.0, studio_state.get("base_weight", 0.25))))
         comp_base_mask = ((1.0 - hooked_union) + hooked_union * base_w).clamp(0.0, 1.0)
+        min_hook_start = min(hooked_start_steps) if hooked_start_steps else 0.0
         max_hook_end = max(hooked_end_steps) if hooked_end_steps else 1.0
+
+        final_positive: List[List[Any]] = []
+        if min_hook_start > 1e-4:
+            final_positive.extend(
+                _attach_mask_and_hooks_to_cond(
+                    base_pos_cond,
+                    mask_2d=torch.ones_like(comp_base_mask),
+                    strength=1.0,
+                    start_step=0.0,
+                    end_step=min_hook_start,
+                    hooks=None,
+                )
+            )
 
         base_during = _attach_mask_and_hooks_to_cond(
             base_pos_cond,
             mask_2d=comp_base_mask,
             strength=1.0,
-            start_step=0.0,
+            start_step=min_hook_start,
             end_step=max_hook_end,
             hooks=None,
         )
-        final_positive = list(base_during)
+        final_positive.extend(base_during)
         final_positive.extend(hooked_conds)
 
         # After hooked regions release (max_hook_end -> 1.0), keep Base active unmasked at 100%
@@ -768,6 +884,10 @@ def apply_regional_attention_patch(
     resized_masks_cache: Dict[Tuple[int, int, str], torch.Tensor] = {}
     device_tracks_cache: Dict[Tuple[str, str], Tuple[List[torch.Tensor], List[Optional[torch.Tensor]]]] = {}
     anti_bleed_bias_cache: Dict[Tuple[int, int, int, str, str], torch.Tensor] = {}
+    # Step-level spatial blending weight cache: avoids recomputing weights 70x/step across SDXL blocks!
+    step_weights_cache: Dict[Tuple[Any, ...], Tuple[torch.Tensor, torch.Tensor]] = {}
+    step_weights_gate_sig: List[Any] = [None]
+    reg_weights_dev_cache: Dict[str, torch.Tensor] = {}
 
     def _get_resized_masks(h: int, w: int, device: torch.device) -> torch.Tensor:
         key = (h, w, str(device))
@@ -819,12 +939,7 @@ def apply_regional_attention_patch(
             return q, context, value
 
         batch_size = context.shape[0]
-        cond_or_uncond = extra_options.get("cond_or_uncond", None)
-        if not cond_or_uncond or len(cond_or_uncond) != batch_size:
-            # Default: assume all batch items are positive cond if unspecified
-            cond_flags = [0] * batch_size
-        else:
-            cond_flags = list(cond_or_uncond)
+        cond_flags = _expand_cond_or_uncond(extra_options.get("cond_or_uncond", None), batch_size)
 
         pos_dev, neg_dev = _get_device_tracks(context.device, context.dtype)
         # Check if ANY batch item actually needs regional expansion
@@ -967,9 +1082,18 @@ def apply_regional_attention_patch(
             for idx_in_grp, (_, t_idx) in enumerate(pairs):
                 track_outputs[t_idx] = out_grp[idx_in_grp]  # [L, inner_dim]
 
-        # Recombine spatially masked outputs per batch item
+        # Recombine spatially masked outputs per batch item (weights cached 2x/step across 70 blocks!)
         final_outputs: List[torch.Tensor] = []
-        reg_weights_dev = region_weights_cpu.to(device=q.device, dtype=torch.float32)
+        dev_str = str(q.device)
+        reg_weights_dev = reg_weights_dev_cache.get(dev_str)
+        if reg_weights_dev is None:
+            reg_weights_dev = region_weights_cpu.to(device=q.device, dtype=torch.float32)
+            reg_weights_dev_cache[dev_str] = reg_weights_dev
+
+        gates_sig = tuple(round(float(g), 5) for g in gates_list)
+        if step_weights_gate_sig[0] != gates_sig:
+            step_weights_cache.clear()
+            step_weights_gate_sig[0] = gates_sig
 
         for b, spec in enumerate(per_batch_specs):
             base_out = track_outputs[spec["base_track_idx"]]  # [L, inner_dim]
@@ -978,23 +1102,33 @@ def apply_regional_attention_patch(
                 continue
 
             reg_entries: List[Tuple[int, int, int]] = spec["reg_tracks"]
-            reg_indices = [e[0] for e in reg_entries]
-            sub_masks = resized_masks[reg_indices]  # [K_sub, L]
-            sub_weights = reg_weights_dev[reg_indices]  # [K_sub]
-            sub_gates = torch.tensor(
-                [gates_list[i] for i in reg_indices], device=q.device, dtype=torch.float32
-            )
+            reg_indices = tuple(e[0] for e in reg_entries)
+            is_neg_spec = bool(spec.get("is_neg", False))
+            w_key = (h, w, reg_indices, is_neg_spec, dev_str, str(base_out.dtype))
+            cached_w = step_weights_cache.get(w_key)
+            if cached_w is None:
+                reg_idx_list = list(reg_indices)
+                sub_masks = resized_masks[reg_idx_list]  # [K_sub, L]
+                sub_weights = reg_weights_dev[reg_idx_list]  # [K_sub]
+                sub_gates = torch.tensor(
+                    [gates_list[i] for i in reg_idx_list], device=q.device, dtype=torch.float32
+                )
+                eff_base_w = max(0.35, base_weight) if is_neg_spec else base_weight
+                base_alpha, reg_alphas = compute_normalized_attention_weights(
+                    sub_masks, sub_weights, sub_gates, base_weight=eff_base_w
+                )
+                cached_w = (
+                    base_alpha.to(base_out.dtype).unsqueeze(-1),
+                    reg_alphas.to(base_out.dtype).unsqueeze(-1),
+                )
+                if len(step_weights_cache) > 16:
+                    step_weights_cache.clear()
+                step_weights_cache[w_key] = cached_w
 
-            # For negative passes, keep global negative weight at >= 0.35 so global
-            # quality negatives are never completely erased inside a region
-            eff_base_w = max(0.35, base_weight) if spec.get("is_neg", False) else base_weight
-            base_alpha, reg_alphas = compute_normalized_attention_weights(
-                sub_masks, sub_weights, sub_gates, base_weight=eff_base_w
-            )
-
-            acc = base_out * base_alpha.to(base_out.dtype).unsqueeze(-1)
+            base_alpha_cast, reg_alphas_cast = cached_w
+            acc = base_out * base_alpha_cast
             for local_i, (_, t_idx, _) in enumerate(reg_entries):
-                acc = acc + track_outputs[t_idx] * reg_alphas[local_i].to(base_out.dtype).unsqueeze(-1)
+                acc = acc + track_outputs[t_idx] * reg_alphas_cast[local_i]
             final_outputs.append(acc)
 
         return torch.stack(final_outputs, dim=0)
@@ -1091,3 +1225,15 @@ def apply_regional_attention_patch(
             m.set_model_attn1_replace(_make_anti_bleed_attn1_replace(prev_fn), block_name, block_idx)
 
     return m
+
+
+try:
+    from ..nodes.smart_loader_node import register_unload_cleanup_callback as _register_reg_lora_cleanup
+except Exception:
+    try:
+        from nodes.smart_loader_node import register_unload_cleanup_callback as _register_reg_lora_cleanup
+    except Exception:
+        _register_reg_lora_cleanup = None
+
+if _register_reg_lora_cleanup is not None:
+    _register_reg_lora_cleanup(clear_regional_lora_cache)

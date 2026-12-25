@@ -6,9 +6,13 @@ SAM3 Smart Detailer, Smart Loader, LoRA Stacker, and GPU Color & Lighting for SD
 Krea 2 RAW / Turbo, Flux 1 / Flux 2, Qwen-Image, Anima, Lumina 2, SD3.5, Wan).
 """
 
+import mimetypes
 import os
 
-try:
+# Ensure `.mjs` lazy ES modal modules serve as valid JavaScript on Windows Python (<3.11) too
+mimetypes.add_type("application/javascript", ".mjs")
+
+if __package__:
     from .core.template_routes import register_workflow_template_routes
     from .core.autocomplete_routes import register_autocomplete_routes
     from .core.inpaint_studio import register_inpaint_studio_routes
@@ -49,7 +53,7 @@ try:
     from .nodes.kromoss_artist_node import (
         UltimateRefinerKromossArtistEmbeddings,
     )
-except ImportError:
+else:
     from core.template_routes import register_workflow_template_routes
     from core.autocomplete_routes import register_autocomplete_routes
     from core.inpaint_studio import register_inpaint_studio_routes
